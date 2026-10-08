@@ -58,16 +58,16 @@ def rank_answers(frame, scores):
     return pd.Series(position[hit], index=f.qidx.to_numpy()[hit])
 
 
-def lgb_dataset(frame, weights_by_q, reference=None):
+def lgb_dataset(frame, weights_by_q, used, reference=None):
     f = frame.sort_values(["qidx"], kind="stable")
     groups = f.groupby("qidx", sort=False).size().to_numpy()
-    return lgb.Dataset(f[FEATURES], label=f.is_answer.astype(int).to_numpy(), group=groups,
+    return lgb.Dataset(f[used], label=f.is_answer.astype(int).to_numpy(), group=groups,
                        weight=weights_by_q.reindex(f.qidx).to_numpy(), reference=reference, free_raw_data=False)
 
 
-def fit(train, dev, weights_by_q, rounds, log):
-    d_train = lgb_dataset(train, weights_by_q)
-    d_dev = lgb_dataset(dev, weights_by_q, reference=d_train)
+def fit(train, dev, weights_by_q, rounds, used, log):
+    d_train = lgb_dataset(train, weights_by_q, used)
+    d_dev = lgb_dataset(dev, weights_by_q, used, reference=d_train)
     params = dict(PARAMS, num_threads=available_cpus())
     model = lgb.train(params, d_train, num_boost_round=rounds, valid_sets=[d_dev], valid_names=["dev"],
                       callbacks=[lgb.early_stopping(100, verbose=False), lgb.log_evaluation(0)])
@@ -83,7 +83,13 @@ def main():
     parser.add_argument("--rounds", type=int, default=3000)
     parser.add_argument("--final", action="store_true")
     parser.add_argument("--sample-queries", type=int, default=0, help="random subset of queries (smoke tests; no cache)")
+    parser.add_argument("--drop-features", default="", help="comma-separated features to leave out (one-variable tests)")
     args = parser.parse_args()
+    dropped = [f for f in args.drop_features.split(",") if f]
+    unknown = sorted(set(dropped) - set(FEATURES))
+    if unknown:
+        raise SystemExit(f"Unknown features: {unknown}")
+    used = [f for f in FEATURES if f not in dropped]
     started = time.monotonic()
     out = paths.runs_dir() / f"m3_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
     out.mkdir(parents=True, exist_ok=True)
@@ -134,17 +140,17 @@ def main():
         print(f"[fold {fold}]", flush=True)
         train_mask = (features.fold.to_numpy() != fold) & has_answer
         model = fit(features[train_mask & ~features.dev.to_numpy()], features[train_mask & features.dev.to_numpy()],
-                    weights_by_q, args.rounds, lambda m: print(m, flush=True))
+                    weights_by_q, args.rounds, used, lambda m: print(m, flush=True))
         model.save_model(str(out / f"fold_{fold}.txt"), num_iteration=model.best_iteration)
         best_iterations[int(fold)] = int(model.best_iteration)
         test = features[features.fold.to_numpy() == fold]
-        scores = model.predict(test[FEATURES], num_iteration=model.best_iteration)
+        scores = model.predict(test[used], num_iteration=model.best_iteration)
         ranks.update(rank_answers(test, scores))
-        importance.append(pd.Series(model.feature_importance("gain"), index=FEATURES))
+        importance.append(pd.Series(model.feature_importance("gain"), index=used))
     if args.final:
         print("[final]", flush=True)
         model = fit(features[has_answer & ~features.dev.to_numpy()], features[has_answer & features.dev.to_numpy()],
-                    weights_by_q, args.rounds, lambda m: print(m, flush=True))
+                    weights_by_q, args.rounds, used, lambda m: print(m, flush=True))
         model.save_model(str(out / "final.txt"), num_iteration=model.best_iteration)
         best_iterations["final"] = int(model.best_iteration)
     base = pd.read_parquet(m1_run / f"score_{args.m1_tag}" / "results.parquet")
@@ -159,13 +165,13 @@ def main():
     rep["best_iterations"] = best_iterations
     results.to_parquet(out / "results.parquet", index=False)
     write_json_atomic(out / "report.json", rep)
-    text = markdown({m: rep[m] for m in methods}, f"M3 CV report — {out.name}")
+    text = markdown({m: rep[m] for m in methods}, f"M3 CV report — {out.name}" + (f" (without {', '.join(dropped)})" if dropped else ""))
     text += "\nPaired differences (component bootstrap 95% CI):\n\n" + markdown_paired(pairs)
     text += "\nFeature gain (mean over folds): " + ", ".join(f"{k} {v:.0f}" for k, v in gain.items()) + "\n"
     text += f"\nBest iterations: {json.dumps(best_iterations)}; total {(time.monotonic() - started) / 60:.1f} min.\n"
     (out / "report.md").write_text(text, encoding="utf-8")
     write_json_atomic(out / "config.json", {"m1_run": str(m1_run), "m1_tag": args.m1_tag, "m2_run": args.m2_run,
-                                            "features": FEATURES, "params": PARAMS, "dev_percent": DEV_PERCENT,
+                                            "features": used, "dropped": dropped, "params": PARAMS, "dev_percent": DEV_PERCENT,
                                             "weights": {"f1": F1, "f2rho": F2RHO}, **run_cv.git_state()})
     print(text, flush=True)
 
