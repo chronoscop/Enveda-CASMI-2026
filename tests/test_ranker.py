@@ -1,0 +1,52 @@
+import numpy as np
+import pandas as pd
+
+from casmi.ranker.features import FEATURES, analog_features, build_features
+
+
+def _fp(rng, n):
+    return np.packbits(rng.random((n, 2048)) < 0.05, axis=1, bitorder="little")
+
+
+def test_analog_features_exclude_the_candidate_itself():
+    rng = np.random.default_rng(0)
+    ecfp = _fp(rng, 6)
+    ecfp[1] = ecfp[0]                                   # candidate 1 is a structural twin of analog 0
+    g, own = analog_features(np.array([0, 1, 2]), np.array([0, 3]), np.array([0.9, 0.4], np.float32), ecfp)
+    assert own.tolist() == [np.float32(0.9), 0.0, 0.0]  # only candidate 0 is itself an analog
+    assert g[1] == np.float32(0.9)                      # twin: Tanimoto 1 with analog 0
+    assert g[0] < 0.9                                   # its own entry is excluded
+
+
+def test_build_features_ranks_and_query_columns():
+    rng = np.random.default_rng(1)
+    ecfp = _fp(rng, 8)
+    queries = pd.DataFrame({"qidx": [0, 1], "s_star": [0.9, 0.2], "top_analog_sim": [0.8, 0.5], "n_candidates": [3, 2],
+                            "n_spectra": [2, 1], "mass": [300.0, 400.0], "query_instrument": ["timstof", "qtof"]})
+    candidates = pd.DataFrame({"qidx": [0, 0, 0, 1, 1], "pool_id": [0, 1, 2, 3, 4], "s_lib": [0.9, 0.3, 0.0, 0.0, 0.2],
+                               "mass_ppm": [1.0, 5.0, 1.0, 2.0, 0.5], "in_lib": [True, True, False, False, True],
+                               "is_answer": [True, False, False, True, False]})
+    analogs = pd.DataFrame({"qidx": [0, 0, 1], "pool_id": [5, 6, 7], "sim": np.array([0.8, 0.6, 0.5], np.float32)})
+    pool = pd.DataFrame({"formula": ["C10H10O2", "C10H10O2", "C11H14O", "C12H14O3", "C12H14O3", "X", "Y", "Z"],
+                         "heavy_atoms": np.arange(8, dtype=np.int32)})
+    f = build_features(queries, candidates, analogs, pool, ecfp, m2=np.array([1.0, 3.0, 2.0, 0.5, 0.1]), log=lambda *a, **k: None)
+    assert set(FEATURES) <= set(f.columns) and len(f) == len(candidates)
+    assert f.lib_rank.tolist()[:3] == [1.0, 2.0, 3.0] and f.lib_gap.tolist()[0] == 0.0
+    assert f.m2_rank.tolist() == [3.0, 1.0, 2.0, 1.0, 2.0]
+    assert f.formula_rank.tolist()[:3] == [1.0, 1.0, 1.0]           # C10H10O2 (best err 1.0) ties C11H14O (1.0)
+    assert f.formula_size.tolist()[:3] == [2.0, 2.0, 1.0]
+    assert f.q_tims.tolist() == [1, 1, 1, 0, 0] and f.q_s_star.tolist()[3] == np.float32(0.2)
+
+
+def test_build_features_with_non_contiguous_query_ids():
+    rng = np.random.default_rng(2)
+    ecfp = _fp(rng, 6)
+    ecfp[2] = ecfp[4]
+    queries = pd.DataFrame({"qidx": [7, 42], "s_star": [0.5, 0.5], "top_analog_sim": [0.9, 0.9], "n_candidates": [1, 1],
+                            "n_spectra": [1, 1], "mass": [300.0, 300.0], "query_instrument": ["timstof", "timstof"]})
+    candidates = pd.DataFrame({"qidx": [7, 42], "pool_id": [1, 2], "s_lib": [0.0, 0.0], "mass_ppm": [1.0, 1.0],
+                               "in_lib": [False, False], "is_answer": [True, True]})
+    analogs = pd.DataFrame({"qidx": [42], "pool_id": [4], "sim": np.array([0.7], np.float32)})
+    pool = pd.DataFrame({"formula": ["A"] * 6, "heavy_atoms": np.zeros(6, np.int32)})
+    f = build_features(queries, candidates, analogs, pool, ecfp, log=lambda *a, **k: None)
+    assert f.g.tolist() == [0.0, np.float32(0.7)]       # query 42's analog (twin of candidate 2), none for query 7
