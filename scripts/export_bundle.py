@@ -49,9 +49,12 @@ def main():
         copy(run / "folds" / "fold_0" / "model" / "molecule_results.parquet",
              target / "folds" / "fold_0" / "model" / "molecule_results.parquet")
     user = os.environ.get("KAGGLE_USERNAME")
-    if not user:
-        config = Path(os.environ.get("KAGGLE_CONFIG_DIR", Path.home() / ".kaggle")) / "kaggle.json"
-        user = json.loads(config.read_text())["username"] if config.is_file() else "<kaggle-username>"
+    # Legacy API key file, then the OAuth login saved by scripts/download_data.sh.
+    for config in [Path(os.environ.get("KAGGLE_CONFIG_DIR", Path.home() / ".kaggle")) / "kaggle.json",
+                   Path.home() / ".kaggle" / "credentials.json"]:
+        if not user and config.is_file():
+            user = json.loads(config.read_text()).get("username")
+    user = user or "<kaggle-username>"
     slug = args.slug or bundle.name.replace("_", "-").lower()
     (bundle / "dataset-metadata.json").write_text(json.dumps(
         {"title": slug, "id": f"{user}/{slug}", "licenses": [{"name": "CC0-1.0"}]}, indent=2), encoding="utf-8")

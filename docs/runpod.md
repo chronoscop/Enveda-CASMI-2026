@@ -9,7 +9,7 @@
 3. **SSH 登录后**：
    ```bash
    cd /workspace && git clone <repo-url> casmi26 && cd casmi26
-   mkdir -p /workspace/.secrets   # 从本地上传 kaggle.json 到这里（scp），不要放进 git
+   mkdir -p /workspace/.secrets   # 其他密钥放这里，不要放进 git；Kaggle 下载用浏览器授权，见下面的 download_data.sh
    bash scripts/setup_runpod.sh && source /workspace/env.sh
    bash scripts/download_data.sh
    pytest
