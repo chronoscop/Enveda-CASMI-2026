@@ -16,9 +16,12 @@ from ..retrieval.m1 import m2_candidate_scores
 from .features import build_features
 
 
-def m3_tables(m1, bundles, analog_rows, analog_sims, bundle_logits, instrument="timstof"):
+def m3_tables(m1, bundles, analog_rows, analog_sims, bundle_logits, instruments):
     """bundles: list of bundle spectra lists; analog_rows/sims: per bundle [n_spectra, K] arrays;
-    bundle_logits: per bundle mean M2 logits. Returns (queries, candidates, analogs, m2 scores)."""
+    bundle_logits: per bundle mean M2 logits; instruments: per bundle instrument family (observation).
+    Returns (queries, candidates, analogs, m2 scores)."""
+    if isinstance(instruments, str):
+        instruments = [instruments] * len(bundles)
     q_records, c_parts, a_parts, m2_parts = [], [], [], []
     for i, bundle in enumerate(bundles):
         ranked = m1.ranker.rank(bundle, "library")
@@ -30,7 +33,7 @@ def m3_tables(m1, bundles, analog_rows, analog_sims, bundle_logits, instrument="
         q_records.append({"qidx": i, "s_star": float(ranked.library_sim[0]) if len(ids) else 0.0,
                           "top_analog_sim": float(analogs["sim"][0]) if len(analogs["sim"]) else 0.0,
                           "n_candidates": int(ranked.n_candidates), "n_spectra": len(bundle),
-                          "mass": float(finite.mean()) if len(finite) else float("nan"), "query_instrument": instrument,
+                          "mass": float(finite.mean()) if len(finite) else float("nan"), "query_instrument": instruments[i],
                           "window": ranked.window})
         c_parts.append(pd.DataFrame({"qidx": np.full(len(ids), i, np.int32), "pool_id": ids.astype(np.int32),
                                      "s_lib": ranked.library_sim.astype(np.float32), "mass_ppm": ranked.mass_ppm.astype(np.float64),

@@ -81,7 +81,7 @@ def main():
         starts = np.concatenate(([0], np.cumsum([len(b) for b in bundles])))
         logits = [predict_logits(m2_model, csr, cond, r).mean(dim=0).cpu().numpy() for r in rows]
         tables = m3_tables(m1, bundles, [a_rows[starts[i]:starts[i + 1]] for i in range(len(bundles))],
-                           [a_sims[starts[i]:starts[i + 1]] for i in range(len(bundles))], logits)
+                           [a_sims[starts[i]:starts[i + 1]] for i in range(len(bundles))], logits, block.query_instrument.tolist())
         orders, _ = m3_orders(booster, used, *tables, pool, fps["ecfp"])
         for q, order in zip(block.itertuples(index=False), orders):
             live = position(order, q.answer_pool_id)

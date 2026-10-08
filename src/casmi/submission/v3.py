@@ -27,7 +27,7 @@ import numpy as np
 import pandas as pd
 
 from ..assets import available_cpus
-from ..data.library import Library, build_library, curate_lists
+from ..data.library import Library, build_library, curate_lists, instrument_family
 from ..metric.checks import configure_rdkit, metric_self_check
 from ..retrieval.analog import AnalogParams
 from ..retrieval.entropy import SearchParams, search_view
@@ -196,8 +196,11 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
         from ..ranker.inference import m3_orders, m3_tables
         t_m3 = time.monotonic()
         molecule_rows = list(rows_by_molecule.values())
+        family = np.array([instrument_family(v) for v in test.instrument_type.reset_index(drop=True)], dtype=object) \
+            if "instrument_type" in test else np.full(len(test), "unknown", dtype=object)
         tables = m3_tables(m1, [[spectra[i] for i in rows] for rows in molecule_rows], [analog_rows[rows] for rows in molecule_rows],
-                           [analog_sims[rows] for rows in molecule_rows], [spectrum_logits[rows].mean(axis=0) for rows in molecule_rows])
+                           [analog_sims[rows] for rows in molecule_rows], [spectrum_logits[rows].mean(axis=0) for rows in molecule_rows],
+                           [family[rows[0]] for rows in molecule_rows])
         booster = lgb.Booster(model_file=str(bundle / config["m3"]["model"]))
         orders, _ = m3_orders(booster, config["m3"]["features"], *tables, pool, fingerprints["ecfp"])
         m3_lists = dict(zip(rows_by_molecule.keys(), zip(orders, tables[0].to_dict("records"))))
