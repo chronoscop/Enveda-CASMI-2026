@@ -8,7 +8,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-F1, F2RHO = 0.16, 0.45
+F1, F2RHO = 0.15, 0.45   # f1 refit from the M0 submission (LB 0.184) on 2026-10-08
 F1_RANGE, F2RHO_RANGE = (0.11, 0.21), (0.40, 0.55)
 
 
