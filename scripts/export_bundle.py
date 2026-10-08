@@ -3,6 +3,7 @@
 
     python scripts/export_bundle.py outputs/bundles/casmi-v3-m0
     python scripts/export_bundle.py outputs/bundles/casmi-v3-m1 --m1-run runs/m1_<UTC> --m1-tag top300
+    python scripts/export_bundle.py outputs/bundles/casmi-v3-m1 --m1-run runs/m1_<UTC> --m1-tag m2 --m2-run runs/m2_<UTC> --list2-mode mix
     .venv-kaggle-tools/bin/kaggle datasets create -p outputs/bundles/casmi-v3-m0          # first upload (private)
     .venv-kaggle-tools/bin/kaggle datasets version -p outputs/bundles/casmi-v3-m0 -m "…"  # later versions
 
@@ -11,7 +12,9 @@ Contents: pool.parquet (official key, submitted SMILES, exact mass; sorted by ma
 casmi_bundle.json (method, search parameters, asset keys, git commit). The spectral library itself is
 rebuilt in the notebook from train.parquet with the CV's own code. With --m1-run, the method is "m1":
 the bundle adds the pool's ECFP array and takes the analog parameters from the run's stage1.json and the
-score parameters and final dispatch rule from its score_<tag>/report.json.
+score parameters and final dispatch rule from its score_<tag>/report.json. With --m2-run, the bundle adds
+the final M2 model (m2_final.pt) and the MACCS array, and list 2 orders its non-library structures by
+--list2-mode ("m2" or "mix"), with that mode's final dispatch rule from the report.
 """
 import argparse
 from datetime import datetime, timezone
@@ -46,6 +49,8 @@ def main():
     parser.add_argument("--slug", help="Kaggle dataset slug (default: bundle folder name)")
     parser.add_argument("--m1-run", help="M1 CV run (runs/m1_<UTC>) whose parameters the bundle uses")
     parser.add_argument("--m1-tag", default="default", help="score_<tag> report inside --m1-run")
+    parser.add_argument("--m2-run", help="M2 run (runs/m2_<UTC>) whose final model the bundle uses")
+    parser.add_argument("--list2-mode", default="mix", choices=["m2", "mix"], help="with --m2-run")
     args = parser.parse_args()
     cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
     s_spec = B.structures_spec(cfg)
@@ -75,6 +80,22 @@ def main():
               "cv_reference": {"run": str(run_dir), "tag": args.m1_tag, "lb_hat": rep["m1"]["composite"]["lb_hat"],
                                "lb_hat_range": rep["m1"]["composite"]["range"], "rules_per_fold": rep["rules"]["m1"],
                                "stage1_git_commit": stage1.get("git_commit"), "stage1_git_dirty": stage1.get("git_dirty")}}
+        if args.m2_run:
+            m2_run = Path(args.m2_run)
+            m2_config = json.loads((m2_run / "config.json").read_text(encoding="utf-8"))
+            weights = m2_run / "final" / "best.pt"
+            if not weights.is_file():
+                raise SystemExit(f"No final M2 model at {weights} (train_m2.py --final)")
+            rule = rep["rules"].get("final_rules", {}).get(f"m1_{args.list2_mode}")
+            if rule is None:
+                raise SystemExit(f"score_{args.m1_tag} has no final rule for m1_{args.list2_mode}; score with --m2 first")
+            shutil.copyfile(weights, out / "m2_final.pt")
+            shutil.copyfile(p_dir / "maccs167.npy", out / "maccs167.npy")
+            m1.update({"list2_mode": args.list2_mode, "dispatch_rule": rule,
+                       "m2": {"weights": "m2_final.pt", "train_params": m2_config["train_params"],
+                              "feature_params": m2_config["feature_spec"]["params"], "run": str(m2_run),
+                              "final_best": json.loads((m2_run / "final" / "done.json").read_text(encoding="utf-8"))["best"]}})
+            m1["cv_reference"]["lb_hat"] = rep[f"m1_{args.list2_mode}"]["composite"]["lb_hat"]
     commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, cwd=paths.repo_root()).stdout.strip()
     dirty = bool(subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True, cwd=paths.repo_root()).stdout.strip())
     config = {"format": "casmi-v3", "method": args.method, "search_params": v_spec["params"],

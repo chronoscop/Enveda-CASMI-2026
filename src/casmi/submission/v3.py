@@ -57,7 +57,8 @@ def find_bundle(bundle_dir=None):
 
 
 def _test_bundles(test, params):
-    """Curate test spectra exactly like the library, then build each molecule's search-view bundle."""
+    """Curate test spectra exactly like the library, then build each molecule's search-view bundle.
+    Also returns the curated peaks (mz, intensity, offsets, precursor) for the M2 features."""
     precursor = pd.to_numeric(test.precursor_mz, errors="coerce").to_numpy(dtype=np.float64)
     mz32, in32, offsets, removed, hashes = curate_lists(test.ms2_mzs.tolist(), test.ms2_normalized_intensities.tolist(), precursor)
     v_mz, v_in, v_off, _ = search_view(mz32, in32, offsets, precursor, params)
@@ -65,7 +66,23 @@ def _test_bundles(test, params):
     for i in range(len(test)):
         mass, sign = neutral_mass(precursor[i], str(test.adduct.iat[i]))
         spectra.append((mass, sign, v_mz[v_off[i]:v_off[i + 1]], v_in[v_off[i]:v_off[i + 1]]))
-    return spectra, hashes, int(removed.sum())
+    return spectra, hashes, int(removed.sum()), (mz32, in32, offsets, precursor)
+
+
+def m2_logits(bundle, m2_config, test, curated):
+    """Per-spectrum M2 logits of the test spectra on the CPU (models/features.py + models/fingerprint.py)."""
+    import torch
+    from ..data.library import spectrum_metadata
+    from ..models.features import FeatureParams, binned_csr, condition_vector
+    from ..models.fingerprint import GpuCSR, TrainParams, load_model, predict_logits
+    params = FeatureParams(**m2_config["feature_params"])
+    mz, intensity, offsets, precursor = curated
+    indptr, indices, values = binned_csr(mz, intensity, offsets, precursor, params)
+    cond = condition_vector(spectrum_metadata(test.reset_index(drop=True), {}))
+    device = torch.device("cpu")
+    csr = GpuCSR(indptr, indices, values, params.n_bins, device)
+    model = load_model(bundle / m2_config["weights"], params.n_bins, cond.shape[1], TrainParams(**m2_config["train_params"]), device)
+    return predict_logits(model, csr, torch.as_tensor(cond), np.arange(len(test))).numpy()
 
 
 def matched_training_keys(test, hashes, library):
@@ -138,7 +155,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     pool = pd.read_parquet(bundle / "pool.parquet")
     ranker = Ranker(pool, library, view, params.tolerance_da, window_ppm=float(config["window_ppm"]))
     test = pd.read_parquet(data / "test.parquet")
-    spectra, hashes, removed = _test_bundles(test, params)
+    spectra, hashes, removed, curated = _test_bundles(test, params)
     keep, masked = None, 0
     if mask_test_structures:  # dry runs only: hide the placeholder's own structures (class-2-like run)
         hidden = matched_training_keys(test, hashes, library)
@@ -150,16 +167,24 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     if method == "m1":
         t_index = time.monotonic()
         fingerprints = {"ecfp": np.load(bundle / "ecfp4_2048.npy")}
-        if len(fingerprints["ecfp"]) != len(pool):
-            raise AssertionError("ecfp4_2048.npy is not aligned with pool.parquet")
+        if "m2" in config:
+            fingerprints["maccs"] = np.load(bundle / "maccs167.npy")
+        if any(len(v) != len(pool) for v in fingerprints.values()):
+            raise AssertionError("Fingerprint arrays are not aligned with pool.parquet")
         m1 = M1Ranker(ranker, library.meta, view, fingerprints, AnalogParams(**config["analog_params"]),
-                      ScoreParams(**config["score_params"]), Dispatch(**config["dispatch_rule"]))
+                      ScoreParams(**config["score_params"]), Dispatch(**config["dispatch_rule"]),
+                      list2_mode=config.get("list2_mode", "G"))
         if keep is not None:
             m1.set_keep(keep)
         timings["analog_index_seconds"] = round(time.monotonic() - t_index, 1)
         t_search = time.monotonic()
         analog_rows, analog_sims = m1.search(spectra, pd.to_numeric(test.precursor_mz, errors="coerce").to_numpy(dtype=np.float64))
         timings["analog_search_seconds"] = round(time.monotonic() - t_search, 1)
+    spectrum_logits = None
+    if m1 is not None and "m2" in config:
+        t_m2 = time.monotonic()
+        spectrum_logits = m2_logits(bundle, config["m2"], test, curated)
+        timings["m2_seconds"] = round(time.monotonic() - t_m2, 1)
     rows_by_molecule = test.reset_index(drop=True).groupby(test.molecule_id.astype(str).to_numpy()).indices
     smiles = pool.output_smiles.to_numpy()
     keys = pool.official_key.to_numpy()
@@ -167,7 +192,9 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     for molecule_id, rows in rows_by_molecule.items():
         bundle_spectra = [spectra[i] for i in rows]
         if m1 is not None:
-            final, _, _, s_star, n_candidates, window = m1.rank_bundle(bundle_spectra, analog_rows[rows], analog_sims[rows])
+            bundle_logits = spectrum_logits[rows].mean(axis=0) if spectrum_logits is not None else None
+            final, _, _, s_star, n_candidates, window = m1.rank_bundle(bundle_spectra, analog_rows[rows], analog_sims[rows],
+                                                                       bundle_logits)
             route = "library_first" if s_star >= m1.rule.hi else ("analog_only" if s_star < m1.rule.lo else "interleaved")
         else:
             ranked = ranker.rank(bundle_spectra, "library")

@@ -129,3 +129,34 @@ def test_m1_specialist_lists_match_manual_scores():
     empty = {k: v[:0] for k, v in analogs.items()}
     _, l2_mass = specialist_lists(ids, lib_sim, mass, in_lib, empty, fps, ScoreParams())
     assert l2_mass.tolist() == [2, 1, 0, 3]                # no analogs: non-library by mass error
+
+
+def test_list2_modes_and_m2_candidate_scores():
+    from casmi.models.fingerprint import N_TARGETS, unpack_fingerprints
+    from casmi.retrieval.m1 import LIST2_MODES, desc_rank, m2_candidate_scores, specialist_lists, specialist_variants
+    rng = np.random.default_rng(5)
+    n_pool = 12
+    ecfp = np.packbits(_bits(rng, n_pool), axis=1, bitorder="little")
+    maccs = np.packbits(rng.random((n_pool, 168)) < 0.2, axis=1, bitorder="little")
+    fps = {"ecfp": ecfp, "maccs": maccs}
+    ids = np.array([0, 1, 2, 3, 4, 5])
+    in_lib = np.array([True, False, False, False, True, False])
+    lib_sim = np.array([0.5, 0, 0, 0, 0.2, 0], np.float32)
+    mass = np.array([1.0, 2.0, 0.5, 0.1, 3.0, 1.5])
+    analogs = {"pool_id": np.array([8, 9, 10]), "sim": np.array([0.9, 0.5, 0.3], np.float32),
+               "sim_tims": np.zeros(3, np.float32), "sim_other": np.array([0.9, 0.5, 0.3], np.float32)}
+    logits = rng.normal(size=N_TARGETS).astype(np.float32)
+    m2 = m2_candidate_scores(ids, ecfp, maccs, logits)
+    manual = unpack_fingerprints(ecfp[ids], maccs[ids]).astype(np.float64) @ logits.astype(np.float64)
+    assert m2 == pytest.approx(manual, rel=1e-5, abs=1e-4)
+    l1, variants = specialist_variants(ids, lib_sim, mass, in_lib, analogs, fps, ScoreParams(), m2)
+    assert set(variants) == set(LIST2_MODES)
+    for mode in LIST2_MODES:
+        one_l1, one_l2 = specialist_lists(ids, lib_sim, mass, in_lib, analogs, fps, ScoreParams(), m2, mode)
+        assert one_l1.tolist() == l1.tolist() and one_l2.tolist() == variants[mode].tolist()
+        assert set(one_l2[-2:].tolist()) == {0, 4}                 # library structures always last
+    non = ~in_lib
+    assert variants["m2"][:4].tolist() == ids[non][np.argsort(-m2[non], kind="stable")].tolist()
+    assert desc_rank([3.0, 1.0, 3.0]).tolist() == [1.5, 3.0, 1.5]
+    with pytest.raises(ValueError):
+        specialist_lists(ids, lib_sim, mass, in_lib, analogs, fps, ScoreParams(), None, "mix")
