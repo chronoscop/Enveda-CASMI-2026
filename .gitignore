@@ -1,0 +1,31 @@
+# Competition data, experiment outputs and local history never go to git.
+# Root-anchored so the src/casmi/data package is not ignored.
+/data/*
+!/data/README.md
+/archive/
+/runs/
+/artifacts/
+/outputs/
+/build/
+/.local_packages/
+
+# Large binaries anywhere
+*.parquet
+*.npy
+*.npz
+*.pt
+*.ckpt
+*.zip
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Secrets and local tool state
+kaggle.json
+.env
+.claude/settings.local.json
