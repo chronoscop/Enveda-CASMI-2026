@@ -2,13 +2,13 @@
 
 Kaggle 比赛 [Enveda CASMI 2026 – Molecule ID From Mass Spectra](https://www.kaggle.com/competitions/enveda-CASMI26-molecule-id-mass-spectra) 的完整代码，覆盖以下环节：
 
-- 数据处理
-- 按结构分组的五折交叉验证
-- 谱→指纹模型训练
-- 候选检索与排序
+- 结构身份（官方 v14 key）与候选库（训练结构 ∪ COCONUT）
+- 参考谱库与熵相似度检索
+- 模拟三类测试分子的交叉验证（视图 A/B/C/M）
+- 候选排序，以及后续的谱→指纹模型与排序器
 - 生成离线 Kaggle 提交 notebook
 
-训练和交叉验证在 GPU 服务器上跑（我们用 RunPod A40）。Kaggle 只用来跑这个仓库生成的离线提交 notebook。
+构建和交叉验证在 GPU 服务器上跑（我们用 RunPod A40）。Kaggle 只用来跑这个仓库生成的离线提交 notebook。
 
 ## 目录
 
@@ -16,7 +16,7 @@ Kaggle 比赛 [Enveda CASMI 2026 – Molecule ID From Mass Spectra](https://www.
 - [当前进展](#当前进展)
 - [环境要求](#环境要求)
 - [快速开始](#快速开始)
-- [从训练结果到 Kaggle 提交](#从训练结果到-kaggle-提交)
+- [从 CV 结果到 Kaggle 提交](#从-cv-结果到-kaggle-提交)
 - [常见问题](#常见问题)
 - [项目结构](#项目结构)
 - [实验规范](#实验规范)
@@ -35,21 +35,19 @@ Kaggle 比赛 [Enveda CASMI 2026 – Molecule ID From Mass Spectra](https://www.
 
 ## 当前进展
 
-| 版本 | 设置 | 分数 |
-|---|---|---|
-| DeepSets 基线（casmi05） | 完整五折 OOF，闭集候选库（答案一定在库里） | OOF MRR@25 0.5582；NP 子集 0.486；测试 adduct 子集 0.602 |
-| v1 提交 | 五折集成，候选库只有训练标签 | public LB 0.106 |
+Pipeline v3（[docs/plan.md](docs/plan.md)）：检索 + 重排，CV 按测试的三类分子构造。
 
-闭集 OOF 的候选库里一定有答案，所以会明显高估 LB。下一步：
-- 加入 COCONUT 扩展候选库；
-- 建立和隐藏测试三类分子对应的 CV（结构见过 / 结构在库中 / 结构不在库中）；
-- 依次做谱库检索、谱→指纹 Transformer 和排序器。
+| 版本 | 设置 | 第①类 A_np | 第②类 B_tims_np | 合成预测 LB_hat | LB |
+|---|---|---:|---:|---:|---:|
+| v1 | DeepSets，候选库只有训练标签 | — | — | — | 0.106 |
+| M0 | 谱库直搜（熵相似度）+ 质量，无学习 | 0.931 (0.904–0.954) | 0.093 (0.071–0.119) | 0.191 (0.140–0.247) | 待提交 |
 
-详见 [docs/plan.md](docs/plan.md)。
+第①类（有公开参考谱）已接近上限；第②类（结构在库中但没有参考谱）是接下来 M1–M3 的重点。每次运行的记录见 [docs/experiments.md](docs/experiments.md)。
 
 ## 环境要求
 
-- Linux，NVIDIA GPU（驱动支持 CUDA 12.8 及以上）。训练和提交推理都要求 GPU；没有 GPU 只能跑单元测试。
+- Linux。M0 只用 CPU；从 M2 起训练模型需要 NVIDIA GPU（驱动支持 CUDA 12.8 及以上）。
+- 内存至少 32 GB（谱库约 3.6 GB，构建时峰值约 12 GB）。容器的 CPU/内存上限以 cgroup 为准（`/sys/fs/cgroup/cpu.max`、`memory.max`），不要看 `nproc`/`free`。
 - [uv](https://docs.astral.sh/uv/)，用来安装 Python 3.13 和依赖。
 - Kaggle 账号，并且已经在比赛页面接受规则。
 - 磁盘：比赛数据约 3 GB，缓存和运行目录另外还要留出空间。
@@ -120,81 +118,80 @@ bash scripts/download_data.sh            # 默认下载到 data/raw/；也可以
 ### 4. 运行测试
 
 ```bash
-pytest                         # 官方评分器自检、化学、检索、模型与排序损失的冒烟测试
+pytest                         # 官方评分器自检、结构身份、谱库与熵相似度、CV 设计
 pyflakes src scripts tests     # 静态检查
 ```
 
-### 5. 训练基线
+### 5. 构建资产
 
-长时间任务建议放在 `tmux` 里跑，SSH 断开也不会中断：先 `tmux new -s train`，之后用 `tmux attach -t train` 回来。
+长时间任务建议放在 `screen` 或 `tmux` 里跑，SSH 断开也不会中断。
 
 ```bash
-# 只跑第 0 折，快速实验用（参考：第 0 折 MRR@25 ≈ 0.5622，折间标准差约 0.004）
-python scripts/train_baseline.py --folds 0
-
-# 在同一个运行目录里补跑其余四折
-python scripts/train_baseline.py --resume runs/baseline_deepsets_<时间戳> --folds 1,2,3,4
-
-# 一次跑完整五折
-python scripts/train_baseline.py
-
-# pod 或进程中断后续跑：已完成的折直接复用，没跑完的折从最后一个完整 epoch 继续
-python scripts/train_baseline.py --resume runs/baseline_deepsets_<时间戳>
+mkdir -p runs/logs
+python scripts/build_assets.py pool 2>&1 | tee runs/logs/s1_pool.log          # 结构身份 + 候选库（8 核约 2.3 小时）
+python scripts/build_assets.py verify-pool 2>&1 | tee runs/logs/s1_verify.log  # 用官方函数重算 10% 的 key，必须 0 处不一致
+python scripts/build_assets.py library 2>&1 | tee runs/logs/s2_library.log    # 谱库 + 搜索视图 + 自检索（约 2 分钟）
+python scripts/build_assets.py cv 2>&1 | tee runs/logs/s3_cv.log              # 分折、角色、查询束（约 1 分钟）
 ```
 
-- 运行目录名会打印在第一行，格式是 `runs/baseline_deepsets_<UTC 时间戳>/`。
-- 第一次运行会先在运行目录的 `assets/` 下构建身份映射、候选库、五折划分和峰缓存，所以开头要多花一些时间。
-- 每折结束时会打印一行 `Fold k: final MRR@25=… ; mass=…`。其中 `mass` 是只按质量排序的对照分数。
+产物在 `artifacts/<种类>/<哈希>/`，每个目录有 `manifest.json`。哈希由输入文件、参数、代码和 RDKit 版本决定：没变就直接复用，变了自动建新目录。中断后重跑同一条命令即可续上。
 
-主要输出：
+| 步骤 | 成功的标志 |
+|---|---|
+| pool | 候选库约 71 万个结构；NP 样本在 COCONUT 中约 249/250 |
+| verify-pool | `"mismatches": 0` |
+| library | 自检索 `own_structure_rank1` ≥ 0.99 |
+| cv | 查询约 2.6 万个（A 约 2,500，B 约 2.4 万），5 折大小相近 |
+
+需要先下载 COCONUT（CC0）：`data/external/coconut/coconut_csv_lite-10-2026.zip`，见 [data/README.md](data/README.md)。
+
+### 6. 交叉验证
+
+```bash
+python scripts/run_cv.py m0 2>&1 | tee runs/logs/m0.log          # 全部 5 折、两个角色种子（约 2 分钟）
+python scripts/run_cv.py m0 --folds 0                             # 只跑第 0 折，快速检查
+```
+
+输出在 `runs/m0_<UTC 时间>/`：
 
 | 文件 | 内容 |
 |---|---|
-| `folds/fold_k/complete.json` | 该折的模型分数、质量对照分数、泄漏检查结果 |
-| `folds/fold_k/history.csv` | 每个 epoch 的 loss 和监控指标 |
-| `oof_model/metrics.json` | 合并后的 OOF 指标。五折都跑完时，`full_oof_mrr_at_25` 才有值 |
-| `oof_comparison.csv` | 模型和质量对照的 OOF 对比 |
-| `training_curves.png` | 各折的训练曲线 |
-| `oof_report.md` | 本次运行的说明 |
+| `report.md` / `report.json` | 各视图 MRR@25、95% 置信区间（按组件自助抽样）、Recall@k、合成预测 LB_hat、官方评分器抽样核对 |
+| `results.parquet` | 每个查询的排名、候选数、谱库相似度 |
+| `config.json` | 用到的资产目录和 git commit |
 
-## 从训练结果到 Kaggle 提交
+## 从 CV 结果到 Kaggle 提交
 
-这一部分需要一次**完整五折**的运行。
-
-### 1. 本地干跑
+### 1. 导出 bundle
 
 ```bash
-python scripts/predict.py --run runs/<运行目录> --out outputs/dryrun
+python scripts/export_bundle.py outputs/bundles/casmi-v3-m0
 ```
 
-这一步和 Kaggle notebook 走的是同一套代码（`casmi.submission.run`），输入是 `data/raw/test.parquet`。
+bundle 只有几十 MB：候选库（官方 key、提交用的 SMILES、质量）、训练标签到官方 key 的映射，以及 `casmi_bundle.json`（方法、检索参数、资产哈希、git commit）。谱库不上传，notebook 里用同一套代码从 `train.parquet` 现建（Kaggle 上约几分钟）。
 
-- 正式预测之前，会先拿第 0 折的 300 个 OOF 分子做一致性检查：用推理流程重新排序，结果必须复现保存下来的排名（一致率 ≥ 0.97），否则不会写出提交文件。
-- 输出在 `outputs/dryrun/` 下：`submission.csv`、`submission_diagnostics.csv` 和 `submission_manifest.json`。
-
-### 2. 导出模型包，上传为 Kaggle Dataset
+### 2. 本地干跑
 
 ```bash
-python scripts/export_bundle.py runs/<运行目录> outputs/bundles/<名称>
-.venv-kaggle-tools/bin/kaggle datasets create -p outputs/bundles/<名称>    # 第一次上传
-.venv-kaggle-tools/bin/kaggle datasets version -p outputs/bundles/<名称> -m "说明"   # 之后更新
+python scripts/predict.py --bundle outputs/bundles/casmi-v3-m0 --threads 4
 ```
 
-- 模型包里只有五折的最终 checkpoint、冻结的候选库和运行清单。
-- 加 `--parity` 会把峰缓存也打包进去，这样 Kaggle 上也能跑一致性检查，但体积有几个 GB。
+和 Kaggle notebook 走同一段代码（`casmi.submission.v3.run`），输入是 `data/raw/test.parquet`。公开的 test 文件是训练谱的拷贝，所以 `placeholder_check` 的 MRR 应接近 1；隐藏测试集不会有这种匹配。`--threads 4` 模拟 Kaggle 的 CPU 数，用来估计耗时。输出在 `outputs/dryrun/`。
 
-### 3. 生成提交 notebook
+### 3. 上传 bundle，生成 notebook
 
 ```bash
-python scripts/build_submission.py       # 生成 build/kaggle_submission.ipynb
+.venv-kaggle-tools/bin/kaggle datasets create -p outputs/bundles/casmi-v3-m0                 # 第一次（私有）
+.venv-kaggle-tools/bin/kaggle datasets version -p outputs/bundles/casmi-v3-m0 -m "说明"       # 之后更新
+python scripts/build_submission.py                                                          # 生成 build/kaggle_submission.ipynb
 ```
 
 ### 4. 在 Kaggle 上提交
 
 1. 新建 notebook，导入 `build/kaggle_submission.ipynb`。
-2. 用 Add Input 加三个输入：比赛数据、上一步上传的模型包、一个包含 `rdkit==2026.3.3` wheel 的 Dataset。
-3. Accelerator 选 GPU（T4 或 P100），关闭 Internet。
-4. 点 Run All，确认最后打印出 `submission.csv validated`，然后 Submit。整个 notebook 必须在 9 小时内跑完。
+2. 用 Add Input 加三个输入：比赛数据、上一步上传的 bundle、一个包含 `rdkit==2026.3.3` wheel 的 Dataset。
+3. 关闭 Internet（M0 不需要 GPU）。
+4. 点 Run All，确认打印出 `submission.csv validated`，然后 Submit。整个 notebook 必须在 9 小时内跑完。
 
 ## 常见问题
 
@@ -210,28 +207,31 @@ Kaggle 更新了训练数据。`data_contracts/` 里的行级账本只对审计�
 **`Resume contract mismatch` 或 `Previous Output uses different data/folds/model settings`**
 代码、配置或数据和旧运行不一样了。去掉 `--resume` 开一个新运行，不要混用两次运行的结果。
 
+**多进程任务报 `pthread_create failed` 或 `BrokenProcessPool`**
+容器的线程上限（`/sys/fs/cgroup/pids.max`）被打满了。构建脚本已经把子进程的 BLAS/OMP 线程设为 1，进程数按容器 CPU 配额取；自己写多进程代码时也要这样做。
+
 **训练提示没有 GPU**
-基线配置要求 GPU（`require_gpu: true`）。先检查 `nvidia-smi` 和 `torch.cuda.is_available()`。
+先检查 `nvidia-smi` 和 `torch.cuda.is_available()`。
 
 ## 项目结构
 
 ```
-configs/            实验配置（JSON），每类运行一个
+configs/            配置（JSON）：assets_v3.json 是 v3 资产与检索参数
 data_contracts/     与 train.parquet 指纹绑定的行级审计账本（冲突谱、近重复谱）
-data/raw/           比赛数据（自行下载，git 忽略）
+data/raw/           比赛数据；data/external/ 放 COCONUT（都不进 git）
 docs/               计划、RunPod 手册、实验记录
-scripts/            命令行入口：环境、数据、训练、预测、导出、提交 notebook
+scripts/            build_assets.py（资产）、run_cv.py（CV）、export_bundle.py、predict.py、build_submission.py
 src/casmi/
-  chem/             adduct 解析、官方身份、训练/扩展候选库、COCONUT
-  data/             元数据扫描、测量条件编码、身份注册表、五折划分、峰缓存
-  models/           DeepSets 编码器、checkpoint 加载与预测
-  training/         单折训练器、候选排序损失、按 GPU 调度的折 worker
-  retrieval/        质量窗口候选检索与打分
-  evaluation/       MRR@25、OOF 汇总、分层指标
+  assets.py         资产目录、哈希、manifest、容器 CPU 配额
+  chem/             adduct 解析、结构身份（structures.py）、候选库（pool.py）、COCONUT
+  data/             谱库（library.py）、身份注册表与账本
+  cv/               CV 设计：分折、角色、查询束、屏蔽（design.py）
+  retrieval/        熵相似度（entropy.py）、共用排序器（rank.py）
+  evaluation/       视图指标与置信区间（views.py）
   metric/           官方评分器 v14（原样，不修改）和环境检查
-  pipelines/        五折编排
-  submission/       离线推理和 Kaggle 入口
-tests/              pytest（缺少 RDKit 或 torch 时自动跳过相关测试）
+  submission/       Kaggle 入口（v3.py）
+  models/ training/ pipelines/   v1 的 DeepSets 代码（legacy，M5 时作对照）
+tests/              pytest
 ```
 
 `data/`、`runs/`、`artifacts/`、`outputs/`、`build/` 和 `archive/` 都只在本地，不进 git。
@@ -239,8 +239,9 @@ tests/              pytest（缺少 RDKit 或 torch 时自动跳过相关测试�
 ## 实验规范
 
 - **防泄漏**：按结构组件分折。同一身份（官方 key、提供的 InChIKey14、已知冲突谱和近重复谱，经并查集连成的一组）的所有谱只会出现在一折里。
-- **固定 epoch**：从不用留出折挑 checkpoint、做早停或调参。
-- **推理只读观测列**：不读标签 SMILES、分子式、`precursor_error_ppm` 或 `ingest_lib`。
+- **三类视图**：A（第①类，只拿掉查询所在的测量组）、B（第②类，整个结构离开谱库，只能经 COCONUT 找到）、C（答案不在库中）、M（A ∪ B 混合）。每个数字附按组件自助抽样的 95% 置信区间。
+- **选择只在训练折内部做**：报告折从不参与挑 checkpoint、早停或调参；需要选择时用训练折内部按结构分组的 dev 集。
+- **推理只读观测列**：不把标签 SMILES、分子式、`precursor_error_ppm` 或 `ingest_lib` 当特征；后两者只用来按官方测试规则筛选哪些训练谱能当 CV 查询。
 - **一次只改一个变量**：快速消融用第 0 折，有效之后再跑完整五折。
 - **每次运行都要记录**：写进 [docs/experiments.md](docs/experiments.md)，失败的也记。
 - **外部数据**：可以用 COCONUT 这类公开数据。禁止使用 NIST 谱库，也禁止使用在 NIST 上训练过的权重。
@@ -249,7 +250,7 @@ tests/              pytest（缺少 RDKit 或 torch 时自动跳过相关测试�
 
 | 文档 | 内容 |
 |---|---|
-| [docs/plan.md](docs/plan.md) | Pipeline v2 计划：CV 怎样对上 LB、里程碑 |
+| [docs/plan.md](docs/plan.md) | Pipeline v3 计划：已核实事实、LB 分解、CV 视图、里程碑 M0–M8 |
 | [docs/runpod.md](docs/runpod.md) | RunPod 开机、续跑、关机操作手册 |
 | [docs/experiments.md](docs/experiments.md) | 实验记录 |
 | [data/README.md](data/README.md) | 比赛数据和校验值 |

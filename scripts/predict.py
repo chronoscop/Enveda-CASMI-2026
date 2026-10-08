@@ -1,26 +1,29 @@
 #!/usr/bin/env python
-"""Dry-run the submission on the server before uploading anything to Kaggle.
+"""Dry-run the v3 submission on the pod before uploading anything to Kaggle.
 
-    python scripts/predict.py --run runs/baseline_deepsets_<stamp> --out outputs/dryrun
+    python scripts/predict.py --bundle outputs/bundles/casmi-v3-m0 --threads 4
 
-Uses exactly the code the Kaggle notebook runs (casmi.submission.run) on data/raw/test.parquet.
+Runs exactly the code the Kaggle notebook runs (casmi.submission.v3.run) on data/raw/test.parquet.
+The released test file is made of training spectra, so the placeholder check should report an MRR
+near 1. --threads 4 mimics the Kaggle CPU count for the timing estimate.
 """
 import argparse
+import json
 
 from casmi import paths
-from casmi.submission.run import run
+from casmi.submission.v3 import run
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--run", required=True, help="five-fold run directory or exported bundle")
+    parser.add_argument("--bundle", required=True, help="bundle folder written by scripts/export_bundle.py")
     parser.add_argument("--out", default=str(paths.repo_root() / "outputs" / "dryrun"))
     parser.add_argument("--data-dir", default=str(paths.data_dir()))
-    parser.add_argument("--parity", type=int, default=300, help="fold-0 molecules for the parity check (0 = skip)")
+    parser.add_argument("--threads", type=int, help="numba threads (default: container CPU quota)")
     args = parser.parse_args()
-    summary = run(args.run, args.data_dir, out_dir=args.out, work_dir=f"{args.out}/_work",
-                  parity_molecules=args.parity)
-    print({k: summary[k] for k in ["validation", "parity", "official_merged_skipped", "seconds"]})
+    summary = run(args.bundle, args.data_dir, out_dir=args.out, work_dir=f"{args.out}/_work", threads=args.threads)
+    print(json.dumps({k: summary[k] for k in ["validation", "placeholder_check", "windows", "candidates_median", "timings"]},
+                     indent=2, default=str))
 
 
 if __name__ == "__main__":

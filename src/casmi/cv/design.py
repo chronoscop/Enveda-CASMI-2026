@@ -87,7 +87,7 @@ def build_design(meta, pool, conflicts=None, nearcopies=None, n_folds=5, seed=20
     structures = structures.join(components(meta, conflicts, nearcopies))
     pool_flags = pool.set_index("official_key").in_coconut
     structures["in_pool"] = structures.index.isin(pool_flags.index)
-    structures["in_coconut"] = pool_flags.reindex(structures.index).fillna(False).astype(bool).to_numpy()
+    structures["in_coconut"] = pool_flags.reindex(structures.index, fill_value=False).astype(bool).to_numpy()
     groups = (meta[meta.eligible].groupby(["official_key", "group", "instrument_family"]).size()
               .rename("n_eligible").reset_index())
     groups["h"] = [stable_hash(g, seed + 2) for g in groups.group]
@@ -173,8 +173,10 @@ def _summary(structures, queries, meta):
 
 
 def library_mask(meta, structures, fold, role_seed):
-    """Boolean mask over library rows (True = usable as reference) for one fold and role seed,
-    plus the number of extra rows removed because they are exact copies of masked spectra."""
+    """Boolean mask over library rows (True = usable as reference) for one fold and role seed, plus the
+    number of extra rows removed because they repeat a masked spectrum of the same leakage component
+    (a re-deposited measurement). Identical curated peaks of different structures are coincidences
+    (mostly single-peak spectra) and stay, as they would in the real library."""
     role = structures[f"role_{role_seed}"]
     in_fold = structures.fold.eq(fold)
     held_components = set(structures.loc[in_fold & role.eq("B"), "component_id"])
@@ -183,8 +185,15 @@ def library_mask(meta, structures, fold, role_seed):
     keep = ~meta.official_key.isin(held_keys).to_numpy()
     keep &= ~group_ids(meta).isin(a_groups).to_numpy()
     nonempty = meta.n_peaks.to_numpy() > 0
-    masked_hashes = set(meta.peak_hash.to_numpy()[~keep & nonempty])
-    copies = meta.peak_hash.isin(masked_hashes).to_numpy() & keep & nonempty
+    masked = meta.loc[~keep & nonempty, ["peak_hash", "official_key"]]
+    candidates = np.flatnonzero(keep & nonempty & meta.peak_hash.isin(set(masked.peak_hash)).to_numpy())
+    copies = np.zeros(len(meta), dtype=bool)
+    if len(candidates):
+        component = structures.set_index("official_key").component_id
+        masked_pairs = set(zip(masked.peak_hash, masked.official_key.map(component)))
+        rows = meta.iloc[candidates]
+        same = [(h, c) in masked_pairs for h, c in zip(rows.peak_hash, rows.official_key.map(component))]
+        copies[candidates[np.asarray(same, dtype=bool)]] = True
     return keep & ~copies, int(copies.sum())
 
 

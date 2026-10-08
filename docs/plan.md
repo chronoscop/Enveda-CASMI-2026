@@ -136,6 +136,8 @@ LB = f1·A + f2·ρ·B + f3·C
 | S4 | M0 打分 + 报告 | 仅谱库 / 仅质量 / 融合三种；先 fold 0 再全量 |
 | S5 | 提交路径 | 样例干跑；计时；决定谱库在 Kaggle 上现建还是上传私有 Dataset；首次提交前先问 |
 
+状态（2026-10-08）：S1–S4 完成，结果见 [experiments.md](experiments.md)。M0 谱库直搜在 A_np 上为 0.931，B_tims_np 为 0.093（比仅质量的 0.161 更差，是 M1–M3 要解决的融合问题），LB_hat = 0.191。S5 进行中。
+
 产物目录：`artifacts/<kind>/<key>/`，kind ∈ {structures, pool, library, cv}；key = 输入文件 sha256、参数、相关代码 sha256、RDKit 版本的哈希前 16 位；每个目录有 `manifest.json`。
 
 ## 7. 红线

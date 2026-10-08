@@ -19,6 +19,12 @@ the row-level ledgers in `data_contracts/` only apply to that file.
 spectra (verified 2026-10-08). The hidden test set replaces it at the scoring rerun, so use it only
 to check the submission format and runtime, never as an evaluation set.
 
-External structure databases go under `data/external/` (e.g. `data/external/coconut/`).
+External structure databases go under `data/external/`. The v3 candidate pool uses the COCONUT 2026-10 lite
+snapshot (CC0):
+
+```bash
+mkdir -p data/external/coconut && cd data/external/coconut
+curl -L -o coconut_csv_lite-10-2026.zip https://coconut.s3.uni-jena.de/prod/downloads/2026-10/coconut_csv_lite-10-2026.zip
+```
 
 Everything in `data/` except this README is git-ignored.

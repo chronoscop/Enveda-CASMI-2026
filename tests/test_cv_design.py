@@ -69,11 +69,13 @@ def test_roles_bundles_and_masks():
     assert summary["eligible_query_spectra"] == int(eligible_query_rows(meta).sum())
 
 
-def test_exact_copies_of_masked_spectra_are_removed():
+def test_exact_copies_only_within_the_same_component_are_removed():
     meta = _meta()
     structures, queries, _ = build_design(meta, POOL, n_folds=5, seed=1)
-    query = queries[(queries.view == "B") & (queries.official_key == "COCO0000000003")].iloc[0]
-    copy = meta.official_key.eq("GNPS0000000005").idxmax()
-    meta.loc[copy, "peak_hash"] = meta.loc[meta.official_key.eq("COCO0000000003"), "peak_hash"].iloc[0]
+    query = queries[(queries.view == "A") & (queries.official_key == "SYNTH000000002")].iloc[0]
+    tims = meta.index[meta.official_key.eq("SYNTH000000002") & meta.instrument_family.eq("timstof")][0]
+    same = meta.index[meta.official_key.eq("SYNTH000000002") & meta.ingest_lib.eq("massbank")][0]
+    other = meta.index[meta.official_key.eq("GNPS0000000005")][0]
+    meta.loc[[same, other], "peak_hash"] = meta.loc[tims, "peak_hash"]  # a re-deposit and a coincidence
     keep, copies = library_mask(meta, structures, query.fold, query.role_seed)
-    assert copies == 1 and not keep[copy]
+    assert copies == 1 and not keep[same] and keep[other]
