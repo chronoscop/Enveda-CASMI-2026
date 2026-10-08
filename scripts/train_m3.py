@@ -31,8 +31,12 @@ from casmi import paths
 from casmi.assets import available_cpus, read_json, write_json_atomic
 from casmi.chem.pool import load_pool
 from casmi.evaluation.views import F1, F2RHO, markdown, markdown_paired, paired, report
+from casmi.data.library import Library
 from casmi.ranker.features import FEATURES, build_features
+from casmi.retrieval.rank import neutral_mass
 from casmi.utils import stable_hash
+
+FEATURE_VERSION = 2   # 2: q_mass from the observed precursor masses (1 used the answer's formula mass)
 
 DEV_SEED, DEV_PERCENT = 20261010, 10
 PARAMS = {"objective": "lambdarank", "metric": "map", "eval_at": [25], "learning_rate": 0.05, "num_leaves": 31,
@@ -104,7 +108,12 @@ def main():
         keep_rows = np.isin(candidates.qidx.to_numpy(), queries.qidx.to_numpy())
         candidates = candidates[keep_rows].reset_index(drop=True)
     tag = Path(args.m2_run).name if args.m2_run else "no_m2"
-    cache = m1_run / f"m3_features_{tag}.parquet"
+    cache = m1_run / f"m3_features_v{FEATURE_VERSION}_{tag}.parquet"
+    # Observation-only query mass: mean neutral mass of the bundle spectra (the stage-1 "mass" is a label).
+    meta = Library(stage1["dirs"]["library"]).meta
+    cv_rows = pd.read_parquet(Path(stage1["dirs"]["cv"]) / "queries.parquet", columns=["query_id", "row_ids"]).set_index("query_id").row_ids
+    precursor, adduct = meta.precursor_mz.to_numpy(), meta.adduct.to_numpy()
+    queries["mass"] = [float(np.nanmean([neutral_mass(precursor[r], adduct[r])[0] for r in cv_rows[q]])) for q in queries.query_id]
     if cache.is_file() and not args.sample_queries:
         features = pd.read_parquet(cache)
         print("Features from cache:", cache, flush=True)

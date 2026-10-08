@@ -9,7 +9,8 @@ Candidate features: s_lib (best library similarity of its own reference spectra)
 best library candidate, G (max over analogs other than itself of s_a * Tanimoto), its own hybrid
 similarity when it is an analog, M2 score, |mass error|, formula rank by mass error and formula group
 size, heavy atoms; ranks and gaps within the query for s_lib, G, M2 and mass. Query features: s*,
-best analog similarity, number of candidates and spectra, timsTOF flag, mass.
+best analog similarity, number of candidates and spectra, timsTOF flag, and the observed neutral mass (mean
+of the bundle spectra's precursor + adduct masses; queries["mass"] must hold that, never a label mass).
 """
 from __future__ import annotations
 

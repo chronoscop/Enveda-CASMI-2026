@@ -9,7 +9,8 @@ written under /tmp, because everything under /kaggle/working is saved as noteboo
 Methods (casmi_bundle.json "method"): "m0_library_search" ranks by library similarity then mass;
 "m1" adds the analog search, the two specialists and the dispatcher (retrieval/m1.py), with the analog,
 score and dispatch parameters chosen on the CV and written into the bundle; it also needs the pool's
-ECFP array (ecfp4_2048.npy).
+ECFP array (ecfp4_2048.npy). "m3" ranks the window candidates with the learned ranker (ranker/inference.py:
+the CV's feature builder on live candidates, analog lists and M2 scores; LightGBM model m3_model.txt).
 
 Sanity check: test spectra whose curated peaks and precursor equal a training spectrum are matched to
 that structure. The released placeholder test is made of training copies, so its MRR against those
@@ -136,7 +137,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     bundle, data = find_bundle(bundle_dir), find_competition_dir(data_dir)
     config = json.loads((bundle / BUNDLE_MARKER).read_text(encoding="utf-8"))
     method = config["method"]
-    if method not in ("m0_library_search", "m1"):
+    if method not in ("m0_library_search", "m1", "m3"):
         raise ValueError(f"Unknown method {method}")
     params = SearchParams(**config["search_params"])
     print(f"Bundle {bundle} ({method}); data {data}; numba threads {numba.get_num_threads()}", flush=True)
@@ -164,7 +165,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
         ranker.set_keep(keep)
         print(f"Masked {masked} test structures ({int((~keep).sum()):,} library rows)", flush=True)
     m1 = None
-    if method == "m1":
+    if method in ("m1", "m3"):
         t_index = time.monotonic()
         fingerprints = {"ecfp": np.load(bundle / "ecfp4_2048.npy")}
         if "m2" in config:
@@ -189,9 +190,24 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     smiles = pool.output_smiles.to_numpy()
     keys = pool.official_key.to_numpy()
     records, ranked_keys = [], {}
+    m3_lists = None
+    if method == "m3":
+        import lightgbm as lgb
+        from ..ranker.inference import m3_orders, m3_tables
+        t_m3 = time.monotonic()
+        molecule_rows = list(rows_by_molecule.values())
+        tables = m3_tables(m1, [[spectra[i] for i in rows] for rows in molecule_rows], [analog_rows[rows] for rows in molecule_rows],
+                           [analog_sims[rows] for rows in molecule_rows], [spectrum_logits[rows].mean(axis=0) for rows in molecule_rows])
+        booster = lgb.Booster(model_file=str(bundle / config["m3"]["model"]))
+        orders, _ = m3_orders(booster, config["m3"]["features"], *tables, pool, fingerprints["ecfp"])
+        m3_lists = dict(zip(rows_by_molecule.keys(), zip(orders, tables[0].to_dict("records"))))
+        timings["m3_seconds"] = round(time.monotonic() - t_m3, 1)
     for molecule_id, rows in rows_by_molecule.items():
         bundle_spectra = [spectra[i] for i in rows]
-        if m1 is not None:
+        if m3_lists is not None:
+            final, query = m3_lists[molecule_id]
+            s_star, n_candidates, window, route = query["s_star"], query["n_candidates"], query["window"], "m3"
+        elif m1 is not None:
             bundle_logits = spectrum_logits[rows].mean(axis=0) if spectrum_logits is not None else None
             final, _, _, s_star, n_candidates, window = m1.rank_bundle(bundle_spectra, analog_rows[rows], analog_sims[rows],
                                                                        bundle_logits)

@@ -4,6 +4,7 @@
     python scripts/export_bundle.py outputs/bundles/casmi-v3-m0
     python scripts/export_bundle.py outputs/bundles/casmi-v3-m1 --m1-run runs/m1_<UTC> --m1-tag top300
     python scripts/export_bundle.py outputs/bundles/casmi-v3-m1 --m1-run runs/m1_<UTC> --m1-tag m2 --m2-run runs/m2_<UTC> --list2-mode mix
+    python scripts/export_bundle.py outputs/bundles/casmi-v3-m3 --m1-run runs/m1_<UTC> --m1-tag top300 --m2-run runs/m2_<UTC> --m3-run runs/m3_<UTC>
     .venv-kaggle-tools/bin/kaggle datasets create -p outputs/bundles/casmi-v3-m0          # first upload (private)
     .venv-kaggle-tools/bin/kaggle datasets version -p outputs/bundles/casmi-v3-m0 -m "…"  # later versions
 
@@ -51,6 +52,7 @@ def main():
     parser.add_argument("--m1-tag", default="default", help="score_<tag> report inside --m1-run")
     parser.add_argument("--m2-run", help="M2 run (runs/m2_<UTC>) whose final model the bundle uses")
     parser.add_argument("--list2-mode", default="mix", choices=["m2", "mix"], help="with --m2-run")
+    parser.add_argument("--m3-run", help="M3 run (runs/m3_<UTC>) whose final ranker the bundle uses (needs --m1-run, --m2-run)")
     args = parser.parse_args()
     cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
     s_spec = B.structures_spec(cfg)
@@ -61,7 +63,7 @@ def main():
         raise SystemExit("Build the structures and pool first: python scripts/build_assets.py pool")
     out = Path(args.bundle_dir)
     out.mkdir(parents=True, exist_ok=True)
-    pool = pd.read_parquet(p_dir / "pool.parquet", columns=["official_key", "output_smiles", "exact_mass"])
+    pool = pd.read_parquet(p_dir / "pool.parquet", columns=["official_key", "output_smiles", "exact_mass", "formula", "heavy_atoms"])
     pool.to_parquet(out / "pool.parquet", index=False)
     labels = pd.read_parquet(s_dir / "structures.parquet", columns=["source", "input_smiles", "official_key"])
     labels = labels[labels.source.eq("train")].dropna(subset=["official_key"])
@@ -87,15 +89,29 @@ def main():
             if not weights.is_file():
                 raise SystemExit(f"No final M2 model at {weights} (train_m2.py --final)")
             rule = rep["rules"].get("final_rules", {}).get(f"m1_{args.list2_mode}")
-            if rule is None:
+            if rule is None and not args.m3_run:
                 raise SystemExit(f"score_{args.m1_tag} has no final rule for m1_{args.list2_mode}; score with --m2 first")
             shutil.copyfile(weights, out / "m2_final.pt")
             shutil.copyfile(p_dir / "maccs167.npy", out / "maccs167.npy")
-            m1.update({"list2_mode": args.list2_mode, "dispatch_rule": rule,
+            m1.update({"list2_mode": args.list2_mode, "dispatch_rule": rule or m1["dispatch_rule"],
                        "m2": {"weights": "m2_final.pt", "train_params": m2_config["train_params"],
                               "feature_params": m2_config["feature_spec"]["params"], "run": str(m2_run),
                               "final_best": json.loads((m2_run / "final" / "done.json").read_text(encoding="utf-8"))["best"]}})
-            m1["cv_reference"]["lb_hat"] = rep[f"m1_{args.list2_mode}"]["composite"]["lb_hat"]
+            if f"m1_{args.list2_mode}" in rep:
+                m1["cv_reference"]["lb_hat"] = rep[f"m1_{args.list2_mode}"]["composite"]["lb_hat"]
+        if args.m3_run:
+            if not args.m2_run:
+                raise SystemExit("--m3-run needs --m2-run (M2 scores are ranker features)")
+            m3_run = Path(args.m3_run)
+            m3_config = json.loads((m3_run / "config.json").read_text(encoding="utf-8"))
+            m3_report = json.loads((m3_run / "report.json").read_text(encoding="utf-8"))
+            if not (m3_run / "final.txt").is_file():
+                raise SystemExit(f"No final ranker in {m3_run} (train_m3.py --final)")
+            shutil.copyfile(m3_run / "final.txt", out / "m3_model.txt")
+            m1.update({"method": "m3", "m3": {"model": "m3_model.txt", "features": m3_config["features"], "run": str(m3_run),
+                                             "best_iterations": m3_report.get("best_iterations")}})
+            m1["cv_reference"].update({"m3_lb_hat": m3_report["m3"]["composite"]["lb_hat"],
+                                       "m3_lb_hat_range": m3_report["m3"]["composite"]["range"]})
     commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, cwd=paths.repo_root()).stdout.strip()
     dirty = bool(subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True, cwd=paths.repo_root()).stdout.strip())
     config = {"format": "casmi-v3", "method": args.method, "search_params": v_spec["params"],

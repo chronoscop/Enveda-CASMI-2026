@@ -6,7 +6,7 @@
 
 kernel-metadata.json attaches the competition data, the bundle dataset (its id is read from the
 bundle's dataset-metadata.json) and the hosts' rdkit 2026.3.3 wheel dataset, with Internet and GPU off,
-so `kaggle kernels push -p build` runs it as is. The v3 M0 pipeline needs no GPU.
+so `kaggle kernels push -p build` runs it as is. No GPU: M2 and the M3 ranker run on the CPU.
 """
 import argparse
 import ast
@@ -58,10 +58,11 @@ def main():
         """),
         code_cell("""
         import importlib.util, sys
-        missing = [name for name in ("numba", "pyarrow", "pandas", "numpy") if importlib.util.find_spec(name) is None]
+        missing = [name for name in ("numba", "pyarrow", "pandas", "numpy", "torch", "lightgbm") if importlib.util.find_spec(name) is None]
         assert not missing, f"Missing packages in this image: {missing}"
-        import numba, numpy, pandas
-        print(sys.version, "| numba", numba.__version__, "| numpy", numpy.__version__, "| pandas", pandas.__version__)
+        import lightgbm, numba, numpy, pandas, torch
+        print(sys.version, "| numba", numba.__version__, "| numpy", numpy.__version__, "| pandas", pandas.__version__,
+              "| torch", torch.__version__, "| lightgbm", lightgbm.__version__)
         """),
         code_cell(f"""
         import hashlib, json, sys
