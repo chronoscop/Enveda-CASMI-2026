@@ -64,7 +64,8 @@ def _task(item):
                                target_smiles=answer_smiles)
     keys = [k for k, _, _, _ in final]
     return {"qidx": qidx, "pc_rank": keys.index(answer_key) + 1 if answer_key in keys else 0, "pc_listed": len(keys),
-            "top_cid": final[0][3] if final else -1, "seconds": round(time.monotonic() - started, 2), **diag}
+            "top_cid": final[0][3] if final else -1, "seconds": round(time.monotonic() - started, 2),
+            **{f"pc_{k}": v for k, v in diag.items()}}
 
 
 def bundle_logits(m2_run, folds_needed, row_lists, fold_of, device):
@@ -115,6 +116,7 @@ def main():
     parser.add_argument("--b-other", type=int, default=1000, help="B-other queries sampled (B-timsTOF: all)")
     parser.add_argument("--top-k", type=int, default=100)
     parser.add_argument("--workers", type=int, default=0)
+    parser.add_argument("--max-queries", type=int, default=0, help="random subset (smoke tests)")
     parser.add_argument("--config", default=str(paths.repo_root() / "configs" / "assets_v3.json"))
     args = parser.parse_args()
     started = time.monotonic()
@@ -134,6 +136,8 @@ def main():
     b = queries[queries.view.eq("B") & queries.answer_pool_id.ge(0)]
     other = b[b.query_instrument.ne("timstof")]
     b = pd.concat([b[b.query_instrument.eq("timstof")], other.sample(min(args.b_other, len(other)), random_state=0)])
+    if args.max_queries:
+        b = b.sample(min(args.max_queries, len(b)), random_state=0)
     b = b.sort_values("qidx").reset_index(drop=True)
     m1_rank = pd.read_parquet(m1_run / f"score_{args.m1_tag}" / "results.parquet", columns=["qidx", "rank_m1"]).set_index("qidx").rank_m1
     b["rank_m1"] = m1_rank.reindex(b.qidx).to_numpy()
@@ -171,8 +175,8 @@ def main():
             continue
         rr = reciprocal_rank(f.pc_rank.to_numpy())
         ci = bootstrap_ci(rr, f.component_id.to_numpy())
-        lines.append(f"| {name} | {len(f)} | {f.window.median():.0f} / {f.window.quantile(0.9):.0f} | {f.distinct.median():.0f} | "
-                     f"{(f.target_pass1_rank > 0).mean():.3f} | {((f.target_pass1_rank > 0) & (f.target_pass1_rank <= args.top_k)).mean():.3f} | "
+        lines.append(f"| {name} | {len(f)} | {f.pc_window.median():.0f} / {f.pc_window.quantile(0.9):.0f} | {f.pc_distinct.median():.0f} | "
+                     f"{(f.pc_target_pass1_rank > 0).mean():.3f} | {((f.pc_target_pass1_rank > 0) & (f.pc_target_pass1_rank <= args.top_k)).mean():.3f} | "
                      f"{rr.mean():.4f} ({ci[0]:.4f}–{ci[1]:.4f}) | {(f.pc_rank == 1).mean():.3f} | {((f.pc_rank > 0) & (f.pc_rank <= 25)).mean():.3f} |")
     lines += ["", "*present among the pass-1 structures by stereo-free canonical SMILES (lower bound).", "",
               "Merged lists (MRR@25): B_pc = answer only through PubChem; B = answer in the pool at its M1 rank.", "",
@@ -185,7 +189,7 @@ def main():
             cells.append(f"{reciprocal_rank(merged_rank(np.zeros(len(f), int), f.rank_m1, rule)).mean():.4f}")
         lines.append(f"| {rule} | " + " | ".join(cells) + " |")
     lines += ["", f"Seconds per query: p50 {res.seconds.median():.2f}, p90 {res.seconds.quantile(0.9):.2f}; "
-              f"window truncated for {int(res.truncated.sum())} queries; total {(time.monotonic() - started) / 60:.1f} min."]
+              f"window truncated for {int(res.pc_truncated.sum())} queries; total {(time.monotonic() - started) / 60:.1f} min."]
     (out / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     write_json_atomic(out / "config.json", {"m1_run": str(m1_run), "m1_tag": args.m1_tag, "m2_run": str(m2_run),
                                             "pubchem_dir": str(pc_dir), "b_other": args.b_other, "top_k": args.top_k,
