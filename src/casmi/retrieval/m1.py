@@ -13,8 +13,8 @@ from .analog import AnalogIndex, AnalogParams, bundle_analogs, is_timstof
 from .fusion import ScoreParams, analog_scores, analog_similarity, class1_order, class2_order, dispatch
 
 
-def specialist_lists(ids, library_sim, mass_ppm, in_library, analogs, fingerprints, params):
-    """(list 1, list 2) as pool-id arrays. analogs: dict from bundle_analogs (or the stage-1 cache)."""
+def analog_score_vector(ids, in_library, analogs, fingerprints, params):
+    """Analog score G per candidate; 0 for structures with library spectra (they are ordered by library sim)."""
     ids = np.asarray(ids)
     in_library = np.asarray(in_library, bool)
     score = np.zeros(len(ids), np.float32)
@@ -22,6 +22,14 @@ def specialist_lists(ids, library_sim, mass_ppm, in_library, analogs, fingerprin
     if non.any() and len(analogs["pool_id"]):
         s_a = analog_similarity(analogs["sim"], analogs["sim_tims"], analogs["sim_other"], params)
         score[non] = analog_scores(ids[non], analogs["pool_id"], s_a, fingerprints, params)
+    return score
+
+
+def specialist_lists(ids, library_sim, mass_ppm, in_library, analogs, fingerprints, params):
+    """(list 1, list 2) as pool-id arrays. analogs: dict from bundle_analogs (or the stage-1 cache)."""
+    ids = np.asarray(ids)
+    in_library = np.asarray(in_library, bool)
+    score = analog_score_vector(ids, in_library, analogs, fingerprints, params)
     list1 = ids[class1_order(ids, library_sim, mass_ppm)]
     list2 = ids[class2_order(ids, in_library, score, library_sim, mass_ppm)]
     return list1, list2

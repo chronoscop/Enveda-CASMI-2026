@@ -6,6 +6,7 @@
     python scripts/build_assets.py structures           # identity table only
     python scripts/build_assets.py library              # curated spectral library + search view + self-search check
     python scripts/build_assets.py cv                   # folds, roles and query bundles for views A/B/C/M
+    python scripts/build_assets.py binned               # binned spectrum features for M2 (models/features.py)
 
 Outputs go to artifacts/<kind>/<key>/ (structures, pool, library); the key hashes the inputs,
 parameters, code and RDKit version, so a finished asset is reused and any change makes a new one.
@@ -29,6 +30,7 @@ from casmi.chem.structures import build_structure_table, resolve_workers
 from casmi.cv.design import build_design
 from casmi.data.contract import KNOWN_TRAIN_SHA256, contracts_dir, ledger_config
 from casmi.data.library import Library, build_library
+from casmi.models.features import FeatureParams, binned_csr, condition_vector
 from casmi.retrieval.entropy import SearchParams, search_view, similarities_to_rows
 
 
@@ -285,9 +287,46 @@ def build_cv_asset(cfg):
     return out
 
 
+def binned_spec(cfg, l_spec):
+    return {"kind": "binned", "version": 1, "library_key": spec_key(l_spec),
+            "params": FeatureParams(**cfg.get("features", {})).as_dict(), "code": code_sha256(["models/features.py"])}
+
+
+def build_binned_asset(cfg):
+    s_spec = structures_spec(cfg)
+    l_spec = library_spec(cfg, s_spec)
+    l_dir = asset_dir("library", l_spec)
+    if not is_complete(l_dir):
+        raise SystemExit("Build the library first: python scripts/build_assets.py library")
+    spec = binned_spec(cfg, l_spec)
+    out = asset_dir("binned", spec)
+    if is_complete(out):
+        print("Reusing binned features:", out, flush=True)
+        print(json.dumps(read_json(out / "manifest.json")["stats"], indent=1), flush=True)
+        return out
+    started = time.monotonic()
+    params = FeatureParams(**spec["params"])
+    meta = pd.read_parquet(l_dir / "spectra.parquet")
+    indptr, indices, values = binned_csr(np.load(l_dir / "mz.npy"), np.load(l_dir / "intensity.npy"),
+                                         np.load(l_dir / "offsets.npy"), meta.precursor_mz.to_numpy(), params)
+    cond = condition_vector(meta)
+    out.mkdir(parents=True, exist_ok=True)
+    for name, array in (("indptr", indptr), ("indices", indices), ("values", values), ("cond", cond)):
+        np.save(out / f"{name}.npy", array, allow_pickle=False)
+    nnz = np.diff(indptr)
+    stats = {"rows": int(len(nnz)), "entries": int(indptr[-1]), "empty_rows": int((nnz == 0).sum()),
+             "n_bins": params.n_bins, "cond_dims": int(cond.shape[1]),
+             "nnz_by_family": {str(f): [int(x) for x in np.percentile(nnz[meta.instrument_family.eq(f).to_numpy()], [50, 90, 99])]
+                               for f in meta.instrument_family.value_counts().index[:6]}}
+    write_json_atomic(out / "manifest.json", {"status": "complete", "key": spec_key(spec), "spec": spec, "created_utc": _now(),
+                                              "wall_seconds": round(time.monotonic() - started, 1), "stats": stats})
+    print("Binned features:", out, json.dumps(stats), flush=True)
+    return out
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["structures", "pool", "verify-pool", "library", "cv"])
+    parser.add_argument("command", choices=["structures", "pool", "verify-pool", "library", "cv", "binned"])
     parser.add_argument("--config", default=str(paths.repo_root() / "configs" / "assets_v3.json"))
     parser.add_argument("--workers", type=int, help="worker processes (default: config; 0 = the container CPU quota)")
     parser.add_argument("--fraction", type=float, default=0.1,
@@ -305,6 +344,8 @@ def main():
         build_library_asset(cfg, workers)
     elif args.command == "cv":
         build_cv_asset(cfg)
+    elif args.command == "binned":
+        build_binned_asset(cfg)
     else:
         s_spec = structures_spec(cfg)
         out = asset_dir("pool", pool_spec(cfg, s_spec))
