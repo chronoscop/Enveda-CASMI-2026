@@ -23,7 +23,7 @@ The user writes in Chinese. Write docs and replies in Chinese. They want rigorou
 - `scripts/`: `setup_runpod.sh` (volume layout, not used on this pod), `download_data.sh`, `train_baseline.py`, `predict.py`, `export_bundle.py`, `build_submission.py`.
 - `configs/baseline_deepsets.json`: the casmi05 hyperparameters (v1 era; its 50 ppm window is too wide, see plan).
 - `data_contracts/`: row-level ledgers bound to the train.parquet SHA256. They are verified on load.
-- `docs/plan.md` is the current plan (v3, 2026-10-08). `docs/runpod.md` covers operations. `docs/experiments.md` logs every run.
+- `docs/handoff.md` is the session handoff (state, asset keys, next step, pitfalls); read it first. `docs/plan.md` is the current plan (v3, 2026-10-08). `docs/runpod.md` covers operations. `docs/experiments.md` logs every run.
 - `data/raw/` holds the competition files; `data/external/` holds COCONUT. Only the READMEs are tracked.
 - `runs/` (experiment outputs) and `artifacts/` (reusable derived assets) sit at the repo root and are git-ignored.
 - `archive/` is local-only Kaggle-era history. It is git-ignored and not on the pod.
