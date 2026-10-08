@@ -108,3 +108,24 @@ def test_nested_dispatch_never_uses_the_reported_fold():
         assert rules_altered[k] == rule
     hard = dispatch_grid([0.2, 0.4], merge=False)
     assert all(r.lo == r.hi for r in hard)
+
+
+def test_m1_specialist_lists_match_manual_scores():
+    from casmi.retrieval.m1 import specialist_lists
+    rng = np.random.default_rng(4)
+    bits = _bits(rng, 8)
+    fps = {"ecfp": np.packbits(bits, axis=1, bitorder="little")}
+    ids = np.array([0, 1, 2, 3])
+    in_lib = np.array([True, False, False, True])
+    lib_sim = np.array([0.8, 0.0, 0.0, 0.3], np.float32)
+    mass = np.array([1.0, 2.0, 0.5, 0.1])
+    analogs = {"pool_id": np.array([5, 6, 7]), "sim": np.array([0.9, 0.6, 0.3], np.float32),
+               "sim_tims": np.zeros(3, np.float32), "sim_other": np.array([0.9, 0.6, 0.3], np.float32)}
+    l1, l2 = specialist_lists(ids, lib_sim, mass, in_lib, analogs, fps, ScoreParams())
+    g = (tanimoto_packed(fps["ecfp"][[1, 2]], fps["ecfp"][[5, 6, 7]]) * analogs["sim"][None, :]).max(axis=1)
+    non_order = [1, 2] if (g[0] > g[1] or (g[0] == g[1] and 2.0 < 0.5)) else [2, 1]
+    assert l1.tolist() == [0, 3, 2, 1]                     # library sim, then mass error
+    assert l2.tolist() == non_order + [0, 3]               # non-library by G; library structures last
+    empty = {k: v[:0] for k, v in analogs.items()}
+    _, l2_mass = specialist_lists(ids, lib_sim, mass, in_lib, empty, fps, ScoreParams())
+    assert l2_mass.tolist() == [2, 1, 0, 3]                # no analogs: non-library by mass error

@@ -6,9 +6,15 @@ the candidate pool and the training-label -> official-key map. The spectral libr
 train.parquet with the same functions the CV used, so nothing derived from it has to be uploaded. It is
 written under /tmp, because everything under /kaggle/working is saved as notebook output.
 
+Methods (casmi_bundle.json "method"): "m0_library_search" ranks by library similarity then mass;
+"m1" adds the analog search, the two specialists and the dispatcher (retrieval/m1.py), with the analog,
+score and dispatch parameters chosen on the CV and written into the bundle; it also needs the pool's
+ECFP array (ecfp4_2048.npy).
+
 Sanity check: test spectra whose curated peaks and precursor equal a training spectrum are matched to
 that structure. The released placeholder test is made of training copies, so its MRR against those
-matches must be ~1; the hidden test should have no matches.
+matches must be ~1; the hidden test should have no matches. Dry runs only: mask_test_structures=True
+hides those matched structures from the reference library (a class-2-like run of the placeholder).
 """
 from __future__ import annotations
 
@@ -22,7 +28,10 @@ import pandas as pd
 from ..assets import available_cpus
 from ..data.library import Library, build_library, curate_lists
 from ..metric.checks import configure_rdkit, metric_self_check
+from ..retrieval.analog import AnalogParams
 from ..retrieval.entropy import SearchParams, search_view
+from ..retrieval.fusion import Dispatch, ScoreParams
+from ..retrieval.m1 import M1Ranker
 from ..retrieval.rank import Ranker, neutral_mass
 
 BUNDLE_MARKER = "casmi_bundle.json"
@@ -59,6 +68,15 @@ def _test_bundles(test, params):
     return spectra, hashes, int(removed.sum())
 
 
+def matched_training_keys(test, hashes, library):
+    """Official keys of training spectra identical (curated peaks + precursor) to test spectra."""
+    meta = library.meta
+    lookup = pd.DataFrame({"peak_hash": meta.peak_hash.to_numpy(), "precursor": meta.precursor_mz.round(4).to_numpy(),
+                           "official_key": meta.official_key.to_numpy()})
+    found = pd.DataFrame({"peak_hash": hashes, "precursor": pd.to_numeric(test.precursor_mz, errors="coerce").round(4).to_numpy()})
+    return set(found.merge(lookup, on=["peak_hash", "precursor"], how="inner").official_key.dropna())
+
+
 def placeholder_check(test, hashes, library, ranked_keys):
     """MRR against training spectra identical to test spectra (expected ~1 on the placeholder test)."""
     meta = library.meta
@@ -89,7 +107,7 @@ def validate_submission(submission, test, top_k=25):
 
 
 def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tmp/casmi_work", top_k=25,
-        threads=None):
+        threads=None, mask_test_structures=False):
     import numba
     timings, started = {}, time.monotonic()
     out_dir, work = Path(out_dir), Path(work_dir)
@@ -100,8 +118,11 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     numba.set_num_threads(max(1, min(int(threads or available_cpus()), numba.config.NUMBA_NUM_THREADS)))
     bundle, data = find_bundle(bundle_dir), find_competition_dir(data_dir)
     config = json.loads((bundle / BUNDLE_MARKER).read_text(encoding="utf-8"))
+    method = config["method"]
+    if method not in ("m0_library_search", "m1"):
+        raise ValueError(f"Unknown method {method}")
     params = SearchParams(**config["search_params"])
-    print(f"Bundle {bundle} ({config['method']}); data {data}; numba threads {numba.get_num_threads()}", flush=True)
+    print(f"Bundle {bundle} ({method}); data {data}; numba threads {numba.get_num_threads()}", flush=True)
 
     t = time.monotonic()
     labels = pd.read_parquet(bundle / "label_keys.parquet")
@@ -110,38 +131,70 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     library = Library(work / "library")
     view_mz, view_in, view_off, _ = search_view(np.load(work / "library" / "mz.npy"), np.load(work / "library" / "intensity.npy"),
                                                 np.load(work / "library" / "offsets.npy"), library.meta.precursor_mz.to_numpy(), params)
+    view = {"mz": view_mz, "intensity": view_in, "offsets": view_off}
     timings["library_seconds"] = round(time.monotonic() - t, 1)
 
     t = time.monotonic()
     pool = pd.read_parquet(bundle / "pool.parquet")
-    ranker = Ranker(pool, library, {"mz": view_mz, "intensity": view_in, "offsets": view_off}, params.tolerance_da,
-                    window_ppm=float(config["window_ppm"]))
+    ranker = Ranker(pool, library, view, params.tolerance_da, window_ppm=float(config["window_ppm"]))
     test = pd.read_parquet(data / "test.parquet")
     spectra, hashes, removed = _test_bundles(test, params)
+    keep, masked = None, 0
+    if mask_test_structures:  # dry runs only: hide the placeholder's own structures (class-2-like run)
+        hidden = matched_training_keys(test, hashes, library)
+        keep = ~library.meta.official_key.isin(hidden).to_numpy()
+        masked = len(hidden)
+        ranker.set_keep(keep)
+        print(f"Masked {masked} test structures ({int((~keep).sum()):,} library rows)", flush=True)
+    m1 = None
+    if method == "m1":
+        t_index = time.monotonic()
+        fingerprints = {"ecfp": np.load(bundle / "ecfp4_2048.npy")}
+        if len(fingerprints["ecfp"]) != len(pool):
+            raise AssertionError("ecfp4_2048.npy is not aligned with pool.parquet")
+        m1 = M1Ranker(ranker, library.meta, view, fingerprints, AnalogParams(**config["analog_params"]),
+                      ScoreParams(**config["score_params"]), Dispatch(**config["dispatch_rule"]))
+        if keep is not None:
+            m1.set_keep(keep)
+        timings["analog_index_seconds"] = round(time.monotonic() - t_index, 1)
+        t_search = time.monotonic()
+        analog_rows, analog_sims = m1.search(spectra, pd.to_numeric(test.precursor_mz, errors="coerce").to_numpy(dtype=np.float64))
+        timings["analog_search_seconds"] = round(time.monotonic() - t_search, 1)
     rows_by_molecule = test.reset_index(drop=True).groupby(test.molecule_id.astype(str).to_numpy()).indices
     smiles = pool.output_smiles.to_numpy()
     keys = pool.official_key.to_numpy()
     records, ranked_keys = [], {}
     for molecule_id, rows in rows_by_molecule.items():
-        ranked = ranker.rank([spectra[i] for i in rows], "library")
-        top = ranked.pool_ids[:top_k]
+        bundle_spectra = [spectra[i] for i in rows]
+        if m1 is not None:
+            final, _, _, s_star, n_candidates, window = m1.rank_bundle(bundle_spectra, analog_rows[rows], analog_sims[rows])
+            route = "library_first" if s_star >= m1.rule.hi else ("analog_only" if s_star < m1.rule.lo else "interleaved")
+        else:
+            ranked = ranker.rank(bundle_spectra, "library")
+            final, n_candidates, window = ranked.pool_ids, ranked.n_candidates, ranked.window
+            s_star = float(ranked.library_sim[0]) if len(final) else 0.0
+            route = "library"
+        top = np.asarray(final[:top_k], dtype=np.int64)
         ranked_keys[molecule_id] = keys[top].tolist()
         records.append({"molecule_id": molecule_id, "smiles": ";".join(smiles[top]) if len(top) else FALLBACK_SMILES,
-                        "n_spectra": int(len(rows)), "n_candidates": ranked.n_candidates, "window": ranked.window,
-                        "top1_library_sim": float(ranked.library_sim[0]) if len(top) else 0.0})
+                        "n_spectra": int(len(rows)), "n_candidates": n_candidates, "window": window,
+                        "top1_library_sim": s_star, "route": route})
     timings["ranking_seconds"] = round(time.monotonic() - t, 1)
     ranked = pd.DataFrame(records)
     submission = ranked[["molecule_id", "smiles"]]
     report = validate_submission(submission, test, top_k)
     submission.to_csv(out_dir / "submission.csv", index=False)
     ranked.drop(columns=["smiles"]).to_csv(out_dir / "submission_diagnostics.csv", index=False)
-    summary = {"method": config["method"], "bundle": config, "rdkit": rdkit, "validation": report,
+    summary = {"method": method, "bundle": config, "rdkit": rdkit, "validation": report,
                "test_spectra": int(len(test)), "test_molecules": int(len(rows_by_molecule)),
                "test_peaks_removed_above_precursor_plus_2da": removed,
-               "windows": ranked.window.value_counts().to_dict(), "candidates_median": float(ranked.n_candidates.median()),
+               "windows": ranked.window.value_counts().to_dict(), "routes": ranked.route.value_counts().to_dict(),
+               "candidates_median": float(ranked.n_candidates.median()),
                "top1_library_sim_quantiles": ranked.top1_library_sim.quantile([0.1, 0.5, 0.9]).round(3).tolist(),
+               "masked_test_structures": masked,
                "placeholder_check": placeholder_check(test, hashes, library, ranked_keys),
                "timings": {**timings, "total_seconds": round(time.monotonic() - started, 1)}}
     (out_dir / "submission_manifest.json").write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
-    print("submission.csv validated:", json.dumps({k: summary[k] for k in ("validation", "placeholder_check", "timings")}), flush=True)
+    print("submission.csv validated:", json.dumps({k: summary[k] for k in ("validation", "routes", "placeholder_check", "timings")}),
+          flush=True)
     return summary

@@ -27,8 +27,9 @@ import run_cv
 from casmi.assets import available_cpus, read_json, write_json_atomic
 from casmi.chem.pool import load_pool
 from casmi.evaluation.views import F1, F2RHO, markdown, markdown_paired, paired, report
-from casmi.retrieval.fusion import (ScoreParams, analog_scores, analog_similarity, answer_ranks, class1_order, class2_order,
-                                    dispatch, dispatch_grid, dispatch_ranks, nested_dispatch, position, select_dispatch)
+from casmi.retrieval.fusion import (ScoreParams, answer_ranks, class2_order, dispatch, dispatch_grid, dispatch_ranks,
+                                    nested_dispatch, position, select_dispatch)
+from casmi.retrieval.m1 import specialist_lists as m1_lists
 
 METHODS = ("mass", "library", "c2", "gate_mass", "gate", "m1", "oracle")
 
@@ -47,16 +48,11 @@ def bounds(qidx, n):
 
 
 def specialist_lists(c, a, i, cb, ab, fps, params):
-    """list 1, list 2 (G) and list 2 ordered by mass, as pool-id arrays, for query i."""
+    """list 1, list 2 (G) and list 2 ordered by mass, as pool-id arrays, for query i of the stage-1 cache."""
     cs, as_ = slice(cb[i], cb[i + 1]), slice(ab[i], ab[i + 1])
     ids, s_lib, mass, in_lib = c["pool_id"][cs], c["s_lib"][cs], c["mass_ppm"][cs], c["in_lib"][cs]
-    score = np.zeros(len(ids), np.float32)
-    non = ~in_lib
-    if non.any() and ab[i + 1] > ab[i]:
-        s_a = analog_similarity(a["sim"][as_], a["sim_tims"][as_], a["sim_other"][as_], params)
-        score[non] = analog_scores(ids[non], a["pool_id"][as_], s_a, fps, params)
-    l1 = ids[class1_order(ids, s_lib, mass)]
-    l2 = ids[class2_order(ids, in_lib, score, s_lib, mass)]
+    analogs = {k: a[k][as_] for k in ("pool_id", "sim", "sim_tims", "sim_other")}
+    l1, l2 = m1_lists(ids, s_lib, mass, in_lib, analogs, fps, params)
     l2m = ids[class2_order(ids, in_lib, np.zeros(len(ids), np.float32), s_lib, mass)]
     return l1, l2, l2m
 

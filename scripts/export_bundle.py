@@ -2,19 +2,23 @@
 """Write the private Kaggle bundle for the v3 submission.
 
     python scripts/export_bundle.py outputs/bundles/casmi-v3-m0
+    python scripts/export_bundle.py outputs/bundles/casmi-v3-m1 --m1-run runs/m1_<UTC> --m1-tag top300
     .venv-kaggle-tools/bin/kaggle datasets create -p outputs/bundles/casmi-v3-m0          # first upload (private)
     .venv-kaggle-tools/bin/kaggle datasets version -p outputs/bundles/casmi-v3-m0 -m "…"  # later versions
 
 Contents: pool.parquet (official key, submitted SMILES, exact mass; sorted by mass), label_keys.parquet
 (training label SMILES -> official key, so the notebook rebuilds the library with the same keys) and
 casmi_bundle.json (method, search parameters, asset keys, git commit). The spectral library itself is
-rebuilt in the notebook from train.parquet with the CV's own code.
+rebuilt in the notebook from train.parquet with the CV's own code. With --m1-run, the method is "m1":
+the bundle adds the pool's ECFP array and takes the analog parameters from the run's stage1.json and the
+score parameters and final dispatch rule from its score_<tag>/report.json.
 """
 import argparse
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 
 import pandas as pd
@@ -40,6 +44,8 @@ def main():
     parser.add_argument("--config", default=str(paths.repo_root() / "configs" / "assets_v3.json"))
     parser.add_argument("--method", default="m0_library_search", help="recorded in casmi_bundle.json")
     parser.add_argument("--slug", help="Kaggle dataset slug (default: bundle folder name)")
+    parser.add_argument("--m1-run", help="M1 CV run (runs/m1_<UTC>) whose parameters the bundle uses")
+    parser.add_argument("--m1-tag", default="default", help="score_<tag> report inside --m1-run")
     args = parser.parse_args()
     cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
     s_spec = B.structures_spec(cfg)
@@ -56,6 +62,19 @@ def main():
     labels = labels[labels.source.eq("train")].dropna(subset=["official_key"])
     labels.rename(columns={"input_smiles": "normalized_smiles"})[["normalized_smiles", "official_key"]].to_parquet(
         out / "label_keys.parquet", index=False)
+    m1 = {}
+    if args.m1_run:
+        run_dir = Path(args.m1_run)
+        stage1 = json.loads((run_dir / "stage1.json").read_text(encoding="utf-8"))
+        rep = json.loads((run_dir / f"score_{args.m1_tag}" / "report.json").read_text(encoding="utf-8"))
+        if Path(stage1["dirs"]["pool"]).resolve() != p_dir.resolve():
+            raise SystemExit("The M1 run used a different pool asset than this config")
+        shutil.copyfile(p_dir / "ecfp4_2048.npy", out / "ecfp4_2048.npy")
+        m1 = {"method": "m1", "analog_params": stage1["analog_params"], "score_params": rep["score_params"],
+              "dispatch_rule": rep["rules"]["final_rule"],
+              "cv_reference": {"run": str(run_dir), "tag": args.m1_tag, "lb_hat": rep["m1"]["composite"]["lb_hat"],
+                               "lb_hat_range": rep["m1"]["composite"]["range"], "rules_per_fold": rep["rules"]["m1"],
+                               "stage1_git_commit": stage1.get("git_commit"), "stage1_git_dirty": stage1.get("git_dirty")}}
     commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, cwd=paths.repo_root()).stdout.strip()
     dirty = bool(subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True, cwd=paths.repo_root()).stdout.strip())
     config = {"format": "casmi-v3", "method": args.method, "search_params": v_spec["params"],
@@ -65,6 +84,7 @@ def main():
                          "search_view": spec_key(v_spec)},
               "pool_size": int(len(pool)), "label_strings": int(len(labels)),
               "git_commit": commit, "git_dirty": dirty, "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    config.update(m1)
     (out / BUNDLE_MARKER).write_text(json.dumps(config, indent=2), encoding="utf-8")
     slug = args.slug or out.name.replace("_", "-").lower()
     (out / "dataset-metadata.json").write_text(json.dumps(
