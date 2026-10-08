@@ -1,4 +1,4 @@
-# 交接：当前状态与下一步（2026-10-08 21:30 UTC）
+# 交接：当前状态与下一步（2026-10-08 22:40 UTC）
 
 新会话先读：`CLAUDE.md` → 本文 → `docs/plan.md` → `docs/experiments.md`。用户偏好在 Claude 的记忆目录里（中文回复；命令由用户来跑；方法引用赢家和论文而不是公开 notebook；结论标 [证据]/[建议]/[待验]）。
 
@@ -8,9 +8,10 @@
 |---|---|
 | M0 谱库直搜 | ✅ LB 0.184 |
 | M1 类似物传播 + 两位专家 + 共用名单调度 | ✅ CV `runs/m1_20261008T190411Z`（score_top300：LB_hat 0.410）→ **LB 0.229**，复盘见 plan.md §9 |
-| M2 谱 → 指纹 MLP | 🔄 训练中，`runs/m2_<UTC>`（5 折 + final）；特征资产 `artifacts/binned/394d5b4a3af8a385` |
-| PubChem 通道 | 代码就绪（commit 0a39a3e）；待 `build_assets.py pubchem`，再跑 `eval_pubchem.py` |
-| M3 排序器 / 调度器、生成候选 | 之后（plan.md §9 骨架顺序） |
+| M2 谱 → 指纹 MLP | ✅ `runs/m2_20261008T210853Z`（5 折 + final，dev MRR 0.46–0.48）；特征资产 `artifacts/binned/394d5b4a3af8a385` |
+| PubChem 通道 | ✅ CV `runs/pc_20261008T215030Z`（只在 PubChem 里的第②类，MRR 0.22–0.31；第 1 遍前 100 只留住一半答案）；索引 `artifacts/pubchem/c9945d167739e1cf`（1.07 亿个化合物）；**未接入提交**（要上传约 7 GB 的索引，还要让 M3 一起排 PubChem 候选） |
+| M3 排序器（LightGBM） | ✅ `runs/m3_20261008T221721Z`，CV LB_hat 0.417（M1 0.410）；已接入提交，notebook v3 = M3（数据集 `chronoscop/casmi-v3-m0` 最新版） |
+| 生成候选（第③类） | 未开始 |
 
 ## 2. 关键事实
 
@@ -22,10 +23,13 @@
 
 ## 3. 下一步
 
-1. M2 训练完：`runs/logs/m2_score.log` 里看 c2_m2、c2_mix、m1_mix 相对 M1 的变化。
-2. 建 PubChem 索引：`python scripts/build_assets.py pubchem`（数据在 `data/external/pubchem/`，CID-Mass.gz 和 CID-SMILES.gz，2026-09-27 版）。
-3. `python scripts/eval_pubchem.py --m1-run runs/m1_20261008T190411Z --m2-run runs/m2_<UTC> --b-other 1000`：B_pc 视图下的覆盖率、M2 排名、合并规则的得失。
-4. 骨架剩下的部分：PubChem 通道接进提交路径，M3 排序器。
+1. M3 提交（notebook v3）的 LB 结果出来后记进 experiments.md。
+2. 骨架剩下的部分：PubChem 候选交给 M3 一起排（训练和评估都要有 B_pc 查询），再接入提交（上传索引）；然后是第③类的生成候选。
+3. 已知要做的细节：
+   - CV 里补充 NP 类的第①类查询，这样 M3 就不用依赖 q_tims 这个假信号；
+   - 更强的 M2（M2 v1 在任何近亲密度下都不如类似物得分）；
+   - 第 1 遍粗排的召回（目前一半答案进不了前 100）；
+   - 密度匹配的 CV 口径（存在 git stash 里）。
 
 ## 4. 必须知道的坑
 
