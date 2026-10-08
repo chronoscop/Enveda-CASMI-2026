@@ -7,6 +7,7 @@
     python scripts/build_assets.py library              # curated spectral library + search view + self-search check
     python scripts/build_assets.py cv                   # folds, roles and query bundles for views A/B/C/M
     python scripts/build_assets.py binned               # binned spectrum features for M2 (models/features.py)
+    python scripts/build_assets.py pubchem              # PubChem mass index (chem/pubchem.py) from data/external/pubchem
 
 Outputs go to artifacts/<kind>/<key>/ (structures, pool, library); the key hashes the inputs,
 parameters, code and RDKit version, so a finished asset is reused and any change makes a new one.
@@ -25,6 +26,7 @@ from casmi import paths
 from casmi.assets import (asset_dir, available_cpus, cached_sha256, code_sha256, is_complete, read_json, spec_key,
                           write_json_atomic)
 from casmi.chem.coconut import read_coconut_smiles
+from casmi.chem.pubchem import build_pubchem_index
 from casmi.chem.pool import build_pool, load_pool, save_pool, verify_pool, window_counts
 from casmi.chem.structures import build_structure_table, resolve_workers
 from casmi.cv.design import build_design
@@ -324,9 +326,36 @@ def build_binned_asset(cfg):
     return out
 
 
+def pubchem_spec(cfg):
+    directory = paths.repo_root() / cfg.get("pubchem_dir", "data/external/pubchem")
+    files = {name: directory / name for name in ("CID-Mass.gz", "CID-SMILES.gz")}
+    missing = [str(p) for p in files.values() if not p.is_file()]
+    if missing:
+        raise SystemExit(f"Missing PubChem files: {missing}")
+    return {"kind": "pubchem", "version": 1, "files": {name: cached_sha256(p) for name, p in files.items()},
+            "mass_range": [float(x) for x in cfg.get("pool_mass_range", [100.0, 1500.0])],
+            "code": code_sha256(["chem/pubchem.py"])}
+
+
+def build_pubchem_asset(cfg):
+    spec = pubchem_spec(cfg)
+    out = asset_dir("pubchem", spec)
+    if is_complete(out):
+        print("Reusing PubChem index:", out, flush=True)
+        print(json.dumps(read_json(out / "manifest.json")["stats"], indent=1), flush=True)
+        return out
+    started = time.monotonic()
+    directory = paths.repo_root() / cfg.get("pubchem_dir", "data/external/pubchem")
+    stats = build_pubchem_index(directory / "CID-Mass.gz", directory / "CID-SMILES.gz", out, tuple(spec["mass_range"]))
+    write_json_atomic(out / "manifest.json", {"status": "complete", "key": spec_key(spec), "spec": spec, "created_utc": _now(),
+                                              "wall_seconds": round(time.monotonic() - started, 1), "stats": stats})
+    print("PubChem index:", out, json.dumps(stats, indent=1), flush=True)
+    return out
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["structures", "pool", "verify-pool", "library", "cv", "binned"])
+    parser.add_argument("command", choices=["structures", "pool", "verify-pool", "library", "cv", "binned", "pubchem"])
     parser.add_argument("--config", default=str(paths.repo_root() / "configs" / "assets_v3.json"))
     parser.add_argument("--workers", type=int, help="worker processes (default: config; 0 = the container CPU quota)")
     parser.add_argument("--fraction", type=float, default=0.1,
@@ -346,6 +375,8 @@ def main():
         build_cv_asset(cfg)
     elif args.command == "binned":
         build_binned_asset(cfg)
+    elif args.command == "pubchem":
+        build_pubchem_asset(cfg)
     else:
         s_spec = structures_spec(cfg)
         out = asset_dir("pool", pool_spec(cfg, s_spec))
