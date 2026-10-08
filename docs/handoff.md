@@ -1,4 +1,4 @@
-# 交接：当前状态与下一步（2026-10-08 结束时）
+# 交接：当前状态与下一步（2026-10-08 21:30 UTC）
 
 新会话先读：`CLAUDE.md` → 本文 → `docs/plan.md` → `docs/experiments.md`。用户偏好在 Claude 的记忆目录里（中文回复；命令由用户来跑；方法引用赢家和论文而不是公开 notebook；结论标 [证据]/[建议]/[待验]）。
 
@@ -6,36 +6,26 @@
 
 | 里程碑 | 状态 |
 |---|---|
-| M0 S1 结构身份 + 候选库 | ✅ `artifacts/structures/122c7d310005d68f`、`artifacts/pool/5af2c82e445b5e69`（709,867 个结构；10% key 用官方函数复核 0 不一致） |
-| M0 S2 谱库 + 熵相似度 | ✅ `artifacts/library/b9625c65ef8c5c80`，搜索视图 `search/96dc83a2f1175c19`（自检索 99.6%） |
-| M0 S3 CV 设计 | ✅ `artifacts/cv/ae10ec8b3e29071c`（26,473 个查询；`6faa3ab…` 是有副本屏蔽缺陷的旧版，可删） |
-| M0 S4 评估 | ✅ `runs/m0_20261008T162246Z`：A_np 0.931、B_tims_np 0.093、LB_hat 0.191 |
-| M0 S5 提交 | ✅ LB **0.184**（提交 56963042）。f1 反推为 0.152，合成分数改用 f1 = 0.15 |
-| **M1 类似物传播 + 融合规则** | ⏭ 下一步（见第 3 节） |
-| M2 分箱 MLP、M3 LightGBM 排序器 | 之后；M3 完成后做第 2 次提交 |
+| M0 谱库直搜 | ✅ LB 0.184 |
+| M1 类似物传播 + 两位专家 + 共用名单调度 | ✅ CV `runs/m1_20261008T190411Z`（score_top300：LB_hat 0.410）→ **LB 0.229**，复盘见 plan.md §9 |
+| M2 谱 → 指纹 MLP | 🔄 训练中，`runs/m2_<UTC>`（5 折 + final）；特征资产 `artifacts/binned/394d5b4a3af8a385` |
+| PubChem 通道 | 代码就绪（commit 0a39a3e）；待 `build_assets.py pubchem`，再跑 `eval_pubchem.py` |
+| M3 排序器 / 调度器、生成候选 | 之后（plan.md §9 骨架顺序） |
 
-`runs/m0_20261008T072045Z`（v1，有缺陷）和 `m0_20261008T161749Z`（v2 的一次重复运行）可以忽略。
+## 2. 关键事实
 
-## 2. 关键事实（细节见 plan.md §1–2）
+- 用户决定（2026-10-08）：LB 只是参考；先把完整骨架搭起来，再抠细节。复盘用的密度加权口径和权重重拟合存在 `git stash` 里（stash@{0..1}），先不用。
+- 第②类的两个缺口：①候选库覆盖率（PubChem-only 的答案不在 train ∪ COCONUT 里）；②真实第②类的近亲比 CV 稀疏，类似物得分不够用，需要学出来的打分器（M2）。
+- 公开方案的核心约 0.358：引擎 + FPNet + 生成 + 带门控的 PubChem 通道。ICEBERG/GLACIER 是 NIST 血统，我们不能用。
+- 提交：notebook `chronoscop/casmi26-v3-submission` v2 = M1；数据集 `chronoscop/casmi-v3-m0`（已更新为 M1 bundle）。
+- 提交信息里不加 Claude 署名行；本地 commit 不用问，push 由用户在自己终端执行（pod 上没有 GitHub 凭据）。
 
-- 结论：第①类已接近上限（0.931 × f1 ≈ 0.14）。**之后的分数只能来自第②类**：第②类 CV 每提高 0.1，LB 约提高 0.045。
-- 第②类的短板：答案在库里没有参考谱，谱库直搜会把**有参考谱的错误异构体**排到前面。所以谱库直搜得 0.093，比只按质量排序（0.161）还低。用 top-1 谱库相似度区分第①类和第②类，AUC 为 0.884。
-- 第②类按官方定义还包括"只在 PubChem 中"的结构，train ∪ COCONUT 覆盖不到，所以 ρ < 1。扩大候选库是 M8 的事。
+## 3. 下一步
 
-## 3. 下一步：M1 设计要点（尚未写代码，先给用户实施方案，确认后再写）
-
-- **类似物传播**：参考 Flash Entropy（Li & Fiehn, Nat. Methods 2023）的 hybrid search 和 GNPS 分子网络。
-  - 在 ±200 Da 范围内找"碎片直接匹配，或按前体质量差平移后匹配"的参考谱，即 modified/hybrid 熵相似度。
-  - 候选得分 = max over 类似物 [ sim(类似物)^p × Tanimoto(候选, 类似物结构) ]。
-  - 指纹已有：`artifacts/pool/<key>/ecfp4_2048.npy` 和 `maccs167.npy`，按 pool 行序打包。训练结构也在 pool 里。
-- **工程**：±200 Da 窗口太大，逐条算不可行，要按 Flash Entropy 建碎片/中性丢失的倒排索引。按折屏蔽时，只能用该折可见的参考谱。
-- **融合规则**：top-1 同结构谱库相似度 ≥ τ 时信任谱库，否则用类似物得分。τ 不能在报告折上选：报告第 k 折时，只用其他折的查询选 τ（训练折内部按结构分组的嵌套选择）。**这个机制还没写**。
-- **验收**：B_tims_np 和 B_other 相对仅质量（0.161 / 0.248）显著提高，A_np 不下降，两个 CV 都附置信区间。[待验] 公开报告是 0.52 对 0.16。
-- 公开 notebook 的坑（全部 [待验]）：
-  - 候选数上限会丢掉 24% 的第②类答案，不要截断候选；
-  - 整体加 PubChem 会稀释候选库；
-  - 类似物应该优先选同仪器的谱；
-  - 指纹模型 1–2 万步后会退化，选 checkpoint 必须用嵌套 dev。
+1. M2 训练完：`runs/logs/m2_score.log` 里看 c2_m2、c2_mix、m1_mix 相对 M1 的变化。
+2. 建 PubChem 索引：`python scripts/build_assets.py pubchem`（数据在 `data/external/pubchem/`，CID-Mass.gz 和 CID-SMILES.gz，2026-09-27 版）。
+3. `python scripts/eval_pubchem.py --m1-run runs/m1_20261008T190411Z --m2-run runs/m2_<UTC> --b-other 1000`：B_pc 视图下的覆盖率、M2 排名、合并规则的得失。
+4. 骨架剩下的部分：PubChem 通道接进提交路径，M3 排序器。
 
 ## 4. 必须知道的坑
 
@@ -54,6 +44,11 @@
 cd /root/Enveda-CASMI-2026 && source .venv/bin/activate && K=.venv-kaggle-tools/bin/kaggle
 python scripts/build_assets.py {pool|verify-pool|library|cv}     # 资产，已建好的直接复用
 python scripts/run_cv.py m0 [--folds 0]                            # 评估 → runs/m0_<UTC>/report.md
+python scripts/run_cv.py m1 [--max-b-other 2000]                    # M1 阶段 1（类似物检索），约 25 分钟全量
+python scripts/score_m1.py runs/m1_<UTC> [--m2 runs/m2_<UTC>] --tag <名称>   # 阶段 2：打分、调度、报告
+python scripts/build_assets.py {binned|pubchem}                     # M2 特征 / PubChem 索引
+python scripts/train_m2.py --m1-run runs/m1_<UTC> --final           # M2（GPU），--resume runs/m2_<UTC> 续跑
+python scripts/eval_pubchem.py --m1-run ... --m2-run ...            # PubChem 通道 CV
 python scripts/export_bundle.py outputs/bundles/<名称>             # bundle，几十 MB
 python scripts/predict.py --bundle outputs/bundles/<名称> --threads 4   # 本地干跑，和 Kaggle 逐字节一致
 python scripts/build_submission.py --bundle outputs/bundles/<名称>      # notebook + kernel-metadata.json
