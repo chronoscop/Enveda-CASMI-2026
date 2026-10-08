@@ -178,20 +178,28 @@ python scripts/predict.py --bundle outputs/bundles/casmi-v3-m0 --threads 4
 
 和 Kaggle notebook 走同一段代码（`casmi.submission.v3.run`），输入是 `data/raw/test.parquet`。公开的 test 文件是训练谱的拷贝，所以 `placeholder_check` 的 MRR 应接近 1；隐藏测试集不会有这种匹配。`--threads 4` 模拟 Kaggle 的 CPU 数，用来估计耗时。输出在 `outputs/dryrun/`。
 
-### 3. 上传 bundle，生成 notebook
+### 3. 上传 bundle，生成并推送 notebook
 
 ```bash
-.venv-kaggle-tools/bin/kaggle datasets create -p outputs/bundles/casmi-v3-m0                 # 第一次（私有）
-.venv-kaggle-tools/bin/kaggle datasets version -p outputs/bundles/casmi-v3-m0 -m "说明"       # 之后更新
-python scripts/build_submission.py                                                          # 生成 build/kaggle_submission.ipynb
+K=.venv-kaggle-tools/bin/kaggle
+$K datasets create -p outputs/bundles/casmi-v3-m0          # 第一次上传（私有）；之后用 datasets version -m "说明"
+$K datasets status chronoscop/casmi-v3-m0                  # 等到显示 ready
+python scripts/build_submission.py --bundle outputs/bundles/casmi-v3-m0   # build/kaggle_submission.ipynb + kernel-metadata.json
+$K kernels push -p build                                   # 在 Kaggle 上运行（私有、无网络、无 GPU）
+$K kernels status chronoscop/casmi26-v3-submission         # 等到 COMPLETE
+$K kernels output chronoscop/casmi26-v3-submission -p runs/kaggle_v3_m0   # 下载 submission.csv 和运行日志核对
 ```
 
-### 4. 在 Kaggle 上提交
+`kernel-metadata.json` 已经挂好三个输入：比赛数据、bundle、主办方的 `metric/rdkit-2026-3-3-wheel`。
 
-1. 新建 notebook，导入 `build/kaggle_submission.ipynb`。
-2. 用 Add Input 加三个输入：比赛数据、上一步上传的 bundle、一个包含 `rdkit==2026.3.3` wheel 的 Dataset。
-3. 关闭 Internet（M0 不需要 GPU）。
-4. 点 Run All，确认打印出 `submission.csv validated`，然后 Submit。整个 notebook 必须在 9 小时内跑完。
+### 4. 提交
+
+```bash
+$K competitions submit enveda-CASMI26-molecule-id-mass-spectra -k chronoscop/casmi26-v3-submission -v <版本号> -f submission.csv -m "说明"
+$K competitions submissions enveda-CASMI26-molecule-id-mass-spectra | head     # 查看分数
+```
+
+提交后 Kaggle 会用隐藏测试集重跑这个 notebook，分数要等重跑结束才出现。也可以在网页上打开 notebook，点 Submit。
 
 ## 常见问题
 

@@ -1,11 +1,12 @@
 #!/usr/bin/env python
 """Generate the offline Kaggle submission notebook: the casmi package embedded + one run() call.
 
-    python scripts/build_submission.py            # -> build/kaggle_submission.ipynb
+    python scripts/build_submission.py --bundle outputs/bundles/casmi-v3-m0
+        -> build/kaggle_submission.ipynb + build/kernel-metadata.json
 
-On Kaggle: attach the competition data, the bundle dataset (scripts/export_bundle.py) and an
-rdkit==2026.3.3 wheel dataset; Internet off; Run All, check the printed validation, then Submit.
-The v3 M0 pipeline needs no GPU.
+kernel-metadata.json attaches the competition data, the bundle dataset (its id is read from the
+bundle's dataset-metadata.json) and the hosts' rdkit 2026.3.3 wheel dataset, with Internet and GPU off,
+so `kaggle kernels push -p build` runs it as is. The v3 M0 pipeline needs no GPU.
 """
 import argparse
 import ast
@@ -33,6 +34,10 @@ def markdown_cell(source):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", default=str(ROOT / "build" / "kaggle_submission.ipynb"))
+    parser.add_argument("--bundle", help="bundle folder; its dataset-metadata.json id is attached to the kernel")
+    parser.add_argument("--kernel-title", default="casmi26 v3 submission")
+    parser.add_argument("--rdkit-dataset", default="metric/rdkit-2026-3-3-wheel")
+    parser.add_argument("--competition", default="enveda-CASMI26-molecule-id-mass-spectra")
     args = parser.parse_args()
     package = ROOT / "src" / "casmi"
     sources = {str(p.relative_to(package)).replace("\\", "/"): p.read_text(encoding="utf-8")
@@ -85,6 +90,16 @@ def main():
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(notebook, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     print(f"Built {out}: {len(sources)} embedded modules, package sha256 {digest[:12]}")
+    if args.bundle:
+        bundle_id = json.loads((Path(args.bundle) / "dataset-metadata.json").read_text(encoding="utf-8"))["id"]
+        owner = bundle_id.split("/")[0]
+        slug = "-".join(args.kernel_title.lower().split())
+        metadata = {"id": f"{owner}/{slug}", "title": args.kernel_title, "code_file": out.name, "language": "python",
+                    "kernel_type": "notebook", "is_private": True, "enable_gpu": False, "enable_tpu": False,
+                    "enable_internet": False, "dataset_sources": [bundle_id, args.rdkit_dataset],
+                    "competition_sources": [args.competition], "kernel_sources": [], "model_sources": []}
+        (out.parent / "kernel-metadata.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+        print(f"Wrote {out.parent / 'kernel-metadata.json'}: kernel {metadata['id']}, inputs {metadata['dataset_sources']}")
 
 
 if __name__ == "__main__":

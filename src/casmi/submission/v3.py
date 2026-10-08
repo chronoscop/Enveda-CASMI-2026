@@ -3,7 +3,8 @@
 Runs unchanged in the offline Kaggle notebook (scripts/build_submission.py) and on the pod as a dry run
 (scripts/predict.py). Inputs: the competition files and a small bundle (scripts/export_bundle.py) with
 the candidate pool and the training-label -> official-key map. The spectral library is rebuilt here from
-train.parquet with the same functions the CV used, so nothing derived from it has to be uploaded.
+train.parquet with the same functions the CV used, so nothing derived from it has to be uploaded. It is
+written under /tmp, because everything under /kaggle/working is saved as notebook output.
 
 Sanity check: test spectra whose curated peaks and precursor equal a training spectrum are matched to
 that structure. The released placeholder test is made of training copies, so its MRR against those
@@ -87,7 +88,7 @@ def validate_submission(submission, test, top_k=25):
     return {"rows": int(len(submission)), "mean_guesses": round(float(counts.mean()), 2)}
 
 
-def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/kaggle/working/_casmi_work", top_k=25,
+def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tmp/casmi_work", top_k=25,
         threads=None):
     import numba
     timings, started = {}, time.monotonic()
