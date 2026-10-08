@@ -1,4 +1,4 @@
-# 交接：当前状态与下一步（2026-10-08 22:40 UTC）
+# 交接：当前状态与下一步（2026-10-08 23:15 UTC）
 
 新会话先读：`CLAUDE.md` → 本文 → `docs/plan.md` → `docs/experiments.md`。用户偏好在 Claude 的记忆目录里（中文回复；命令由用户来跑；方法引用赢家和论文而不是公开 notebook；结论标 [证据]/[建议]/[待验]）。
 
@@ -10,7 +10,7 @@
 | M1 类似物传播 + 两位专家 + 共用名单调度 | ✅ CV `runs/m1_20261008T190411Z`（score_top300：LB_hat 0.410）→ **LB 0.229**，复盘见 plan.md §9 |
 | M2 谱 → 指纹 MLP | ✅ `runs/m2_20261008T210853Z`（5 折 + final，dev MRR 0.46–0.48）；特征资产 `artifacts/binned/394d5b4a3af8a385` |
 | PubChem 通道 | ✅ CV `runs/pc_20261008T215030Z`（只在 PubChem 里的第②类，MRR 0.22–0.31；第 1 遍前 100 只留住一半答案）；索引 `artifacts/pubchem/c9945d167739e1cf`（1.07 亿个化合物）；**未接入提交**（要上传约 7 GB 的索引，还要让 M3 一起排 PubChem 候选） |
-| M3 排序器（LightGBM） | ✅ `runs/m3_20261008T221721Z`，CV LB_hat 0.417（M1 0.410）；已接入提交，notebook v3 = M3（数据集 `chronoscop/casmi-v3-m0` 最新版） |
+| M3 排序器（LightGBM） | ✅ `runs/m3_20261008T221721Z`，CV LB_hat 0.417（M1 0.410）→ **public LB 0.251**（M1 0.229，M0 0.184）；notebook v3 = M3，提交 56976415（数据集 `chronoscop/casmi-v3-m0` 最新版） |
 | 生成候选（第③类） | 未开始 |
 
 ## 2. 关键事实
@@ -23,7 +23,6 @@
 
 ## 3. 下一步
 
-1. M3 提交（notebook v3）的 LB 结果出来后记进 experiments.md。
 2. 骨架剩下的部分：PubChem 候选交给 M3 一起排（训练和评估都要有 B_pc 查询），再接入提交（上传索引）；然后是第③类的生成候选。
 3. 已知要做的细节：
    - CV 里补充 NP 类的第①类查询，这样 M3 就不用依赖 q_tims 这个假信号；
