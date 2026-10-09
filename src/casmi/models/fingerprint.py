@@ -1,6 +1,7 @@
 """Spectrum -> fingerprint model (M2): binned spectrum + condition vector -> ECFP4 (2048) + MACCS (167) bits.
 
-Inputs are the CSR rows of models/features.py; targets are fingerprints of the official canonical
+Inputs are the CSR rows of models/features.py (TrainParams.arch "mlp"), or peak tokens for the
+transformer of models/transformer.py (arch "transformer", M5; same targets, loss, scoring and training loop); targets are fingerprints of the official canonical
 tautomer (pool arrays), so every state of one identity shares one target. Training data, targets and
 candidate fingerprints live on the GPU, so training does not compete with CPU jobs (7.65-CPU container).
 
@@ -32,8 +33,8 @@ LOGIT_CLIP = 9.21  # probabilities clipped to [1e-4, 1 - 1e-4]
 
 @dataclass(frozen=True)
 class TrainParams:
-    hidden: int = 2048
-    layers: int = 2               # hidden layers; with the output layer, 3 linear layers
+    hidden: int = 2048            # MLP width; for the transformer, the width of the head's hidden layer
+    layers: int = 2               # MLP hidden layers (with the output layer, 3 linear layers); transformer layers
     dropout: float = 0.2
     lr: float = 1e-3
     weight_decay: float = 1e-4
@@ -42,6 +43,11 @@ class TrainParams:
     patience: int = 4             # stop after this many epochs without a better dev MRR
     warmup_steps: int = 500
     seed: int = 0
+    arch: str = "mlp"             # "mlp" (binned spectrum, models/features.py) or "transformer" (peaks, models/transformer.py)
+    d_model: int = 256            # transformer only
+    heads: int = 8                # transformer only
+    n_freq: int = 32              # transformer only: Fourier wavelengths per m/z quantity
+    max_peaks: int = 64           # transformer only: most intense peaks kept (after the 1% floor)
 
     def as_dict(self):
         return asdict(self)
@@ -90,15 +96,33 @@ class FingerprintMLP(nn.Module):
         return self.head(self.body(torch.cat([x, cond], dim=1)))
 
 
+def build_model(n_bins, n_cond, params):
+    if params.arch == "mlp":
+        return FingerprintMLP(n_bins, n_cond, N_TARGETS, params.hidden, params.layers, params.dropout)
+    if params.arch == "transformer":
+        from .transformer import PeakTransformer
+        return PeakTransformer(n_cond, N_TARGETS, params.d_model, params.layers, params.heads, params.hidden, params.dropout,
+                               params.n_freq)
+    raise ValueError(params.arch)
+
+
+def model_inputs(source, cond, rows):
+    """The model's arguments for library rows: the binned CSR rows and condition vectors (MLP), or the inputs
+    of any source with an inputs(rows) method (transformer.PeakInputs, which carries its own conditions)."""
+    if hasattr(source, "inputs"):
+        return source.inputs(rows)
+    return source.dense(rows), cond[rows]
+
+
 @torch.no_grad()
 def predict_logits(model, csr, cond, rows, batch_size=8192):
-    """Clipped logits [len(rows), N_TARGETS] float32 on the model's device."""
+    """Clipped logits [len(rows), N_TARGETS] float32 on the model's device (csr: GpuCSR or PeakInputs)."""
     model.eval()
     rows = torch.as_tensor(rows, dtype=torch.int64, device=csr.device)
     out = []
     for start in range(0, len(rows), batch_size):
         r = rows[start:start + batch_size]
-        out.append(model(csr.dense(r), cond[r]).float().clamp_(-LOGIT_CLIP, LOGIT_CLIP))
+        out.append(model(*model_inputs(csr, cond, r)).float().clamp_(-LOGIT_CLIP, LOGIT_CLIP))
     return torch.cat(out) if out else torch.zeros((0, N_TARGETS), device=csr.device)
 
 
@@ -156,6 +180,22 @@ def evaluate_dev(model, csr, cond, dev, pool_bits):
     return out
 
 
+def epoch_batches(source, order, batch_size, generator, chunk_batches=50):
+    """Row batches of one epoch in the shuffled order. Sources with per-row lengths (transformer.PeakInputs)
+    get length buckets: every run of chunk_batches * batch_size shuffled rows is sorted by length and cut into
+    batches, and the batches are shuffled, so each batch pads to a similar length."""
+    if not hasattr(source, "lengths"):
+        return [order[start:start + batch_size] for start in range(0, len(order), batch_size)]
+    lengths = source.lengths[order]
+    batches, span = [], chunk_batches * batch_size
+    for start in range(0, len(order), span):
+        part = order[start:start + span]
+        part = part[torch.argsort(lengths[start:start + span], stable=True)]
+        batches += [part[s:s + batch_size] for s in range(0, len(part), batch_size)]
+    shuffle = torch.randperm(len(batches), generator=generator, device=order.device).tolist()
+    return [batches[i] for i in shuffle]
+
+
 def _schedule(step, warmup, total):
     return min(1.0, (step + 1) / max(warmup, 1)) * 0.5 * (1.0 + math.cos(math.pi * min(step, total) / max(total, 1)))
 
@@ -168,7 +208,7 @@ def train_model(csr, cond, row_target, targets, train_rows, dev, pool_bits, para
     out_dir.mkdir(parents=True, exist_ok=True)
     device = csr.device
     torch.manual_seed(params.seed)
-    model = FingerprintMLP(csr.n_cols, cond.shape[1], N_TARGETS, params.hidden, params.layers, params.dropout).to(device)
+    model = build_model(csr.n_cols, cond.shape[1], params).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=params.lr, weight_decay=params.weight_decay)
     train_rows = torch.as_tensor(np.asarray(train_rows, np.int64), device=device)
     steps_per_epoch = math.ceil(len(train_rows) / params.batch_size)
@@ -191,11 +231,10 @@ def train_model(csr, cond, row_target, targets, train_rows, dev, pool_bits, para
         generator = torch.Generator(device=device).manual_seed(params.seed * 1000 + epoch)
         order = train_rows[torch.randperm(len(train_rows), generator=generator, device=device)]
         total_loss, n_batches = 0.0, 0
-        for start in range(0, len(order), params.batch_size):
-            rows = order[start:start + params.batch_size]
-            x, c, y = csr.dense(rows), cond[rows], targets[row_target[rows]].float()
+        for rows in epoch_batches(csr, order, params.batch_size, generator):
+            x, y = model_inputs(csr, cond, rows), targets[row_target[rows]].float()
             with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
-                logits = model(x, c)
+                logits = model(*x)
             loss = F.binary_cross_entropy_with_logits(logits.float(), y)
             opt.zero_grad(set_to_none=True)
             loss.backward()
@@ -221,7 +260,7 @@ def train_model(csr, cond, row_target, targets, train_rows, dev, pool_bits, para
 
 
 def load_model(path, n_bins, n_cond, params, device):
-    model = FingerprintMLP(n_bins, n_cond, N_TARGETS, params.hidden, params.layers, params.dropout).to(device)
+    model = build_model(n_bins, n_cond, params).to(device)
     model.load_state_dict(torch.load(path, map_location=device, weights_only=False)["model"])
     model.eval()
     return model

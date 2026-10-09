@@ -5,6 +5,8 @@
     python scripts/train_m2.py --m1-run runs/m1_20261008T190411Z --folds 0    # one fold (quick check)
     python scripts/train_m2.py --resume runs/m2_<UTC>                          # continue an interrupted run
     python scripts/train_m2.py --m1-run ... --final                            # also train on all data (submission)
+    python scripts/train_m2.py --m1-run ... --arch transformer --layers 4 --hidden 1024 --dropout 0.1 \
+        --lr 3e-4 --batch-size 512 --warmup-steps 2000 --max-epochs 30          # M5: peak transformer (models/transformer.py)
 
 Training rows of the model that scores reported fold k: library rows usable in fold k under both role
 seeds (library_mask of seeds 0 and 1: the B components and A query groups of fold k are removed, and
@@ -120,7 +122,7 @@ def main():
 
     meta = pd.read_parquet(dirs["library"] / "spectra.parquet",
                            columns=["official_key", "adduct_n", "is_test_adduct", "precursor_neutral_mass", "ingest_lib",
-                                    "instrument_family"])
+                                    "instrument_family", "precursor_mz"])
     pool = pd.read_parquet(dirs["pool"] / "pool.parquet", columns=["official_key", "exact_mass", "in_coconut"])
     ecfp = np.load(dirs["pool"] / "ecfp4_2048.npy")
     maccs = np.load(dirs["pool"] / "maccs167.npy")
@@ -132,6 +134,17 @@ def main():
     csr = GpuCSR(indptr, np.load(binned_dir / "indices.npy"), np.load(binned_dir / "values.npy"),
                  read_json(binned_dir / "manifest.json")["stats"]["n_bins"], device)
     cond = torch.as_tensor(np.load(binned_dir / "cond.npy"), device=device)
+    inputs = csr
+    if params.arch == "transformer":   # peak tokens of the same curated spectra, the same 1% floor as the bins
+        from casmi.models.transformer import PeakInputs, peak_arrays
+        t = time.monotonic()
+        floor = read_json(binned_dir / "manifest.json")["spec"]["params"]["floor"]
+        mz_p, int_p, n_p = peak_arrays(np.load(dirs["library"] / "mz.npy"), np.load(dirs["library"] / "intensity.npy"),
+                                       np.load(dirs["library"] / "offsets.npy"), params.max_peaks, floor)
+        inputs = PeakInputs(mz_p, int_p, n_p, meta.precursor_mz.to_numpy(), cond, device)
+        print(f"Peak tensors in {time.monotonic() - t:.0f} s: peaks per spectrum median {np.median(n_p):.0f}, "
+              f"at the cap {(n_p == params.max_peaks).mean():.3f}", flush=True)
+        del mz_p, int_p
     row_target = torch.as_tensor(np.maximum(lib_pool, 0), device=device)
     usable = (meta.adduct_n.to_numpy() == 1) & (lib_pool >= 0) & (np.diff(indptr) > 0)
     structures = pd.read_parquet(dirs["cv"] / "structures.parquet")
@@ -163,7 +176,7 @@ def main():
             t = time.monotonic()
             print(f"[{name}] training on {len(train_rows):,} spectra ({len(np.unique(lib_pool[train_rows])):,} structures); "
                   f"dev {len(dev.rows):,} spectra ({ {str(k): int(v) for k, v in zip(*np.unique(dev.stratum, return_counts=True))} })", flush=True)
-            history = train_model(csr, cond, row_target, pool_bits, train_rows, dev, pool_bits, params, job_dir,
+            history = train_model(inputs, cond, row_target, pool_bits, train_rows, dev, pool_bits, params, job_dir,
                                   resume=True, log=lambda msg: print(f"[{name}] {msg}", flush=True))
             best = max(history, key=lambda h: h["selection"])
             write_json_atomic(job_dir / "done.json", {"best_epoch": best["epoch"], "best": best, "epochs_run": len(history),
@@ -174,8 +187,8 @@ def main():
               f"(coconut {done['best'].get('mrr_coconut', float('nan')):.4f}, other {done['best'].get('mrr_other', float('nan')):.4f})",
               flush=True)
         if fold is not None:
-            model = load_model(job_dir / "best.pt", csr.n_cols, cond.shape[1], params, device)
-            n = score_fold(model, csr, cond, pool_bits, m1_queries[m1_queries.fold.eq(fold)], cv_rows, cand_qidx, cand_pool, scores)
+            model = load_model(job_dir / "best.pt", inputs.n_cols, cond.shape[1], params, device)
+            n = score_fold(model, inputs, cond, pool_bits, m1_queries[m1_queries.fold.eq(fold)], cv_rows, cand_qidx, cand_pool, scores)
             pd.DataFrame({"qidx": cand_qidx, "pool_id": cand_pool, "m2": scores}).to_parquet(scores_path, index=False)
             print(f"[{name}] scored {n:,} M1 candidates", flush=True)
             del model
