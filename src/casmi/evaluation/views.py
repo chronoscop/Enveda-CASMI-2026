@@ -9,6 +9,11 @@ Composite (default): LB_hat = F1·A_np + F2·B_all_dm, calibrated on the M0 and 
 it predicted M3 at 0.247 (public LB 0.251). It needs the density weights. The first composite,
 OLD_F1·A_np + OLD_F2RHO·B_tims_np, is always reported next to it for comparison; it was optimistic (M1:
 predicted 0.410, LB 0.229).
+
+View B_pc (scripts/pubchem_cv.py): the B queries again, with the answer reachable only through the PubChem
+channel. Its density weights are those of the same answers. Class-2 answers that only PubChem has were
+worth 0 in every submission so far, so their weight is unknown: LB_hat_pc = LB_hat + f2pc·B_pc_all_dm is
+reported over F2PC_GRID until a submission with the channel fixes it.
 """
 from __future__ import annotations
 
@@ -27,8 +32,13 @@ OLD_F1, OLD_F2RHO = 0.15, 0.45
 # Class weights for choosing rules and training rankers (the M1 dispatcher, M3 query weights). They keep the
 # first composite's values so that the M1 and M3 runs stay reproducible; changing them is its own experiment.
 SELECT_F1, SELECT_F2 = 0.15, 0.45
-DM_SUBSETS = {"B_all_dm": "w_B_all", "B_other_dm": "w_B_other", "B_tims_np_dm": "w_B_tims_np"}
-DM_COLUMNS = list(DM_SUBSETS.values())
+# f2pc = F2·π/(1−π) for π = 0.25, 0.5, 0.67, the share of class-2 answers that only PubChem has, if they transfer
+# like the pool's class-2 answers. Refit from the first submission that includes the PubChem channel.
+F2PC_GRID = (0.064, 0.191, 0.382)
+# Density-matched subsets: name -> (view, weight column of scripts/answer_density.py).
+DM_SUBSETS = {"B_all_dm": ("B", "w_B_all"), "B_other_dm": ("B", "w_B_other"), "B_tims_np_dm": ("B", "w_B_tims_np"),
+              "B_pc_all_dm": ("B_pc", "w_B_all"), "B_pc_tims_np_dm": ("B_pc", "w_B_tims_np")}
+DM_COLUMNS = ["w_B_all", "w_B_other", "w_B_tims_np"]
 
 
 def calibration_corners(points=CALIBRATION, noise=LB_NOISE):
@@ -45,14 +55,16 @@ def calibration_corners(points=CALIBRATION, noise=LB_NOISE):
 F_CORNERS = calibration_corners()
 
 
-def attach_density(results, density_path):
-    """Merge the density weights of scripts/answer_density.py (keyed by qidx) into a results table; queries
-    without a weight (view A) get 0. Returns the table unchanged when the file does not exist."""
+def attach_density(results, density_path, on="qidx"):
+    """Merge the density weights of scripts/answer_density.py (keyed by the B query's qidx) into a results
+    table; queries without a weight (view A) get 0. `on` names the results column holding that qidx (a B_pc
+    twin carries its B query's). Returns the table unchanged when the file does not exist."""
     path = Path(density_path)
     if not path.is_file():
         return results
-    density = pd.read_parquet(path, columns=["qidx", *DM_COLUMNS])
-    out = results.drop(columns=[c for c in DM_COLUMNS if c in results]).merge(density, on="qidx", how="left")
+    density = pd.read_parquet(path, columns=["qidx", *DM_COLUMNS]).rename(columns={"qidx": "_density_qidx"})
+    out = results.drop(columns=[c for c in DM_COLUMNS if c in results]).merge(density, left_on=on, right_on="_density_qidx",
+                                                                             how="left").drop(columns=["_density_qidx"])
     out[DM_COLUMNS] = out[DM_COLUMNS].fillna(0.0)
     return out
 
@@ -90,8 +102,8 @@ def bootstrap_ci_weighted(values, weights, groups, reps=2000, seed=0, chunk=100)
     return [float(x) for x in np.quantile(np.concatenate(stats), [0.025, 0.975])]
 
 
-def summarize_weighted(frame, rank_column, weight_column, reps=2000):
-    frame = frame[frame[weight_column] > 0]
+def summarize_weighted(frame, rank_column, view, weight_column, reps=2000):
+    frame = frame[frame.view.eq(view) & (frame[weight_column] > 0)]
     if frame.empty:
         return {"n": 0}
     rank = frame[rank_column].to_numpy()
@@ -128,6 +140,9 @@ SUBSETS = {
     "B_tims_np": lambda f: f.view.eq("B") & f.is_np & f.query_instrument.eq("timstof"),
     "B_tims": lambda f: f.view.eq("B") & f.query_instrument.eq("timstof"),
     "B_other": lambda f: f.view.eq("B") & f.query_instrument.ne("timstof"),
+    "B_pc_tims_np": lambda f: f.view.eq("B_pc") & f.is_np & f.query_instrument.eq("timstof"),
+    "B_pc_tims": lambda f: f.view.eq("B_pc") & f.query_instrument.eq("timstof"),
+    "B_pc_other": lambda f: f.view.eq("B_pc") & f.query_instrument.ne("timstof"),
 }
 
 
@@ -142,6 +157,9 @@ def composite(block):
     if b is not None:
         values = [f1 * a + f2 * b for f1, f2 in F_CORNERS]
         out.update(lb_hat=round(F1 * a + F2 * b, 4), range=[round(min(values), 4), round(max(values), 4)])
+        b_pc = block.get("B_pc_all_dm", {}).get("mrr")
+        if b_pc is not None:
+            out["lb_hat_pc"] = {str(f): round(F1 * a + F2 * b + f * b_pc, 4) for f in F2PC_GRID}
     return out
 
 
@@ -152,7 +170,7 @@ def report(results, methods, reps=2000):
         column = f"rank_{method}"
         block = {name: summarize(results[select(results)], column, reps) for name, select in SUBSETS.items()}
         if weighted:
-            block.update({name: summarize_weighted(results, column, col, reps) for name, col in DM_SUBSETS.items()})
+            block.update({name: summarize_weighted(results, column, view, col, reps) for name, (view, col) in DM_SUBSETS.items()})
         block["composite"] = composite(block)
         by_size = results.assign(size=np.minimum(results.n_spectra, 4)).groupby(["view", "size"])
         block["by_view_and_bundle_size"] = {f"{v}|{s}{'+' if s == 4 else ''}": round(float(reciprocal_rank(g[column]).mean()), 4)
@@ -173,48 +191,72 @@ def markdown(rep, title):
             lines.append(f"| {method} | {name} | {n} | {s['mrr']:.4f} | {s['ci95'][0]:.4f}–{s['ci95'][1]:.4f} | "
                          f"{s['recall@1']:.3f} | {s['recall@5']:.3f} | {s['recall@25']:.3f} | {s['answer_in_window']:.3f} | "
                          f"{s['candidates_median']:.0f} |")
+    with_pc = any("lb_hat_pc" in block["composite"] for block in rep.values())
+    pc_head = "".join(f" LB_hat_pc ({f}) |" for f in F2PC_GRID) if with_pc else ""
     lines += ["", f"Composite LB_hat = {F1}·A_np + {F2}·B_all_dm (calibrated on the M0 and M1 submissions; range: refits "
-              f"with each calibration LB moved by ±{LB_NOISE}). Old = {OLD_F1}·A_np + {OLD_F2RHO}·B_tims_np (optimistic).", "",
-              "| method | A_np | B_tims_np | B_all_dm | LB_hat | range | old LB_hat |", "|---|---:|---:|---:|---:|---|---:|"]
+              f"with each calibration LB moved by ±{LB_NOISE}). Old = {OLD_F1}·A_np + {OLD_F2RHO}·B_tims_np (optimistic)."
+              + (" LB_hat_pc (f2pc) = LB_hat + f2pc·B_pc_all_dm (f2pc unknown until a submission with the PubChem channel)."
+                 if with_pc else ""), "",
+              "| method | A_np | B_tims_np | B_all_dm |" + (" B_pc_all_dm |" if with_pc else "") + " LB_hat | range | old LB_hat |" + pc_head,
+              "|---|---:|---:|---:|" + ("---:|" if with_pc else "") + "---:|---|---:|" + "---:|" * (len(F2PC_GRID) if with_pc else 0)]
     for method, block in rep.items():
         c = block["composite"]
-        b_dm = block.get("B_all_dm", {}).get("mrr")
+        b_dm, b_pc = block.get("B_all_dm", {}).get("mrr"), block.get("B_pc_all_dm", {}).get("mrr")
         cells = [f"{block['A_np'].get('mrr', float('nan')):.4f}", f"{block['B_tims_np'].get('mrr', float('nan')):.4f}",
-                 f"{b_dm:.4f}" if b_dm is not None else "—",
-                 f"{c['lb_hat']:.4f}" if c["lb_hat"] is not None else "— (no density weights)",
-                 f"{c['range'][0]:.4f}–{c['range'][1]:.4f}" if c["range"] else "—", f"{c['old']['lb_hat']:.4f}"]
+                 f"{b_dm:.4f}" if b_dm is not None else "—"]
+        if with_pc:
+            cells.append(f"{b_pc:.4f}" if b_pc is not None else "—")
+        cells += [f"{c['lb_hat']:.4f}" if c["lb_hat"] is not None else "— (no density weights)",
+                  f"{c['range'][0]:.4f}–{c['range'][1]:.4f}" if c["range"] else "—", f"{c['old']['lb_hat']:.4f}"]
+        if with_pc:
+            cells += [f"{c['lb_hat_pc'][str(f)]:.4f}" if "lb_hat_pc" in c else "—" for f in F2PC_GRID]
         lines.append(f"| {method} | " + " | ".join(cells) + " |")
     return "\n".join(lines) + "\n"
 
 
-def composite_diff(results, new, old, kind="calibrated", reps=2000, seed=0):
-    """LB_hat(new) - LB_hat(old) with one bootstrap over leakage components shared by the A_np and B terms
-    (each swapped NP structure is a query in both, so the two terms are correlated). kind "calibrated":
-    F1·ΔA_np + F2·ΔB_all_dm (needs the density weights); "old": OLD_F1·ΔA_np + OLD_F2RHO·ΔB_tims_np."""
-    a = SUBSETS["A_np"](results).to_numpy()
-    if kind == "calibrated":
-        if DM_SUBSETS["B_all_dm"] not in results:
-            return {"n_components": 0}
-        wb = results[DM_SUBSETS["B_all_dm"]].to_numpy(dtype=np.float64)
-        f1, f2, definition = F1, F2, "f1*dA_np + f2*dB_all_dm"
-    elif kind == "old":
-        wb = SUBSETS["B_tims_np"](results).to_numpy().astype(np.float64)
-        f1, f2, definition = OLD_F1, OLD_F2RHO, "f1*dA_np + f2rho*dB_tims_np"
-    else:
+def _composite_terms(results, kind, f2pc=None):
+    """[(coefficient, per-query weight)] and the definition of a composite; (None, None) without density weights."""
+    a = SUBSETS["A_np"](results).to_numpy().astype(np.float64)
+    if kind == "old":
+        return [(OLD_F1, a), (OLD_F2RHO, SUBSETS["B_tims_np"](results).to_numpy().astype(np.float64))], \
+            "f1*dA_np + f2rho*dB_tims_np"
+    if kind not in ("calibrated", "pc"):
         raise ValueError(kind)
-    b = wb > 0
-    if not a.any() or not b.any():
+    if "w_B_all" not in results:
+        return None, None
+    view = results.view.to_numpy()
+    w = results.w_B_all.to_numpy(dtype=np.float64)
+    terms, definition = [(F1, a), (F2, np.where(view == "B", w, 0.0))], "f1*dA_np + f2*dB_all_dm"
+    if kind == "pc":
+        terms.append((float(f2pc), np.where(view == "B_pc", w, 0.0)))
+        definition += f" + {f2pc}*dB_pc_all_dm"
+    return terms, definition
+
+
+def composite_diff(results, new, old, kind="calibrated", f2pc=None, reps=2000, seed=0):
+    """LB_hat(new) - LB_hat(old) with one bootstrap over leakage components shared by all terms (a swapped NP
+    structure is a query in A_np and in B, and a B_pc twin shares its B query's component, so the terms are
+    correlated). kind "calibrated": F1·ΔA_np + F2·ΔB_all_dm (needs the density weights); "pc": that plus
+    f2pc·ΔB_pc_all_dm; "old": OLD_F1·ΔA_np + OLD_F2RHO·ΔB_tims_np."""
+    terms, definition = _composite_terms(results, kind, f2pc)
+    if terms is None or any(not (w > 0).any() for _, w in terms):
         return {"n_components": 0}
     d = reciprocal_rank(results[f"rank_{new}"].to_numpy()) - reciprocal_rank(results[f"rank_{old}"].to_numpy())
-    frame = pd.DataFrame({"g": results.component_id.to_numpy(), "da": np.where(a, d, 0.0), "na": a.astype(float),
-                          "db": np.where(b, d * wb, 0.0), "nb": np.where(b, wb, 0.0)})[a | b]
-    sums = frame.groupby("g")[["da", "na", "db", "nb"]].sum().to_numpy(dtype=float)
-    point = f1 * sums[:, 0].sum() / sums[:, 1].sum() + f2 * sums[:, 2].sum() / sums[:, 3].sum()
+    columns = {}
+    for t, (_, w) in enumerate(terms):
+        columns[f"d{t}"], columns[f"n{t}"] = d * w, w
+    used = np.any([w > 0 for _, w in terms], axis=0)
+    sums = (pd.DataFrame({"g": results.component_id.to_numpy(), **columns})[used]
+            .groupby("g")[list(columns)].sum().to_numpy(dtype=float))
+    coef = np.array([c for c, _ in terms])
+
+    def value(s):
+        return (coef * s[..., 0::2] / np.maximum(s[..., 1::2], 1e-12)).sum(axis=-1)
+
+    point = value(sums.sum(axis=0))
     rng = np.random.default_rng(seed)
-    stats = []
-    for start in range(0, reps, 100):
-        s = sums[rng.integers(0, len(sums), size=(min(100, reps - start), len(sums)))].sum(axis=1)
-        stats.append(f1 * s[:, 0] / np.maximum(s[:, 1], 1e-12) + f2 * s[:, 2] / np.maximum(s[:, 3], 1e-12))
+    stats = [value(sums[rng.integers(0, len(sums), size=(min(100, reps - start), len(sums)))].sum(axis=1))
+             for start in range(0, reps, 100)]
     low, high = np.quantile(np.concatenate(stats), [0.025, 0.975])
     return {"definition": definition, "n_components": int(len(sums)), "diff": round(float(point), 4),
             "ci95": [round(float(low), 4), round(float(high), 4)]}
@@ -230,25 +272,32 @@ def paired(results, new, old, reps=2000):
         d = reciprocal_rank(f[f"rank_{new}"].to_numpy()) - reciprocal_rank(f[f"rank_{old}"].to_numpy())
         out[name] = {"n": int(len(f)), "diff": round(float(d.mean()), 4),
                      "ci95": [round(x, 4) for x in bootstrap_ci(d, f.component_id.to_numpy(), reps)]}
-    for name, col in DM_SUBSETS.items():
+    for name, (view, col) in DM_SUBSETS.items():
         if col not in results:
             continue
-        f = results[results[col] > 0]
+        f = results[results.view.eq(view) & (results[col] > 0)]
+        if f.empty:
+            continue
         w = f[col].to_numpy(dtype=np.float64)
         d = reciprocal_rank(f[f"rank_{new}"].to_numpy()) - reciprocal_rank(f[f"rank_{old}"].to_numpy())
         out[name] = {"n": int(len(f)), "diff": round(float((d * w).sum() / w.sum()), 4),
                      "ci95": [round(x, 4) for x in bootstrap_ci_weighted(d, w, f.component_id.to_numpy(), reps)]}
-    calibrated = composite_diff(results, new, old, "calibrated", reps)
+    calibrated = composite_diff(results, new, old, "calibrated", reps=reps)
     if calibrated.get("n_components"):
         out["composite"] = calibrated
-    out["composite_old"] = composite_diff(results, new, old, "old", reps)
+        if results.view.eq("B_pc").any():
+            for f2pc in F2PC_GRID:
+                out[f"composite_pc_{f2pc}"] = composite_diff(results, new, old, "pc", f2pc, reps=reps)
+    out["composite_old"] = composite_diff(results, new, old, "old", reps=reps)
     return out
 
 
+PAIRED_COLUMNS = list(SUBSETS) + list(DM_SUBSETS) + ["composite"] + [f"composite_pc_{f}" for f in F2PC_GRID] + ["composite_old"]
+
+
 def markdown_paired(pairs):
-    """pairs: {(new, old): paired(...)} -> markdown table."""
-    extra = [n for n in list(DM_SUBSETS) + ["composite"] if any(n in block for block in pairs.values())]
-    names = list(SUBSETS) + extra + ["composite_old"]
+    """pairs: {(new, old): paired(...)} -> markdown table (columns that some pair has)."""
+    names = [n for n in PAIRED_COLUMNS if any(n in block for block in pairs.values())]
     lines = ["| new − old | " + " | ".join(names) + " |", "|---|" + "---|" * len(names)]
     for (new, old), block in pairs.items():
         cells = []

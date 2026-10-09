@@ -8,6 +8,7 @@
     python scripts/build_assets.py cv                   # folds, roles and query bundles for views A/B/C/M
     python scripts/build_assets.py binned               # binned spectrum features for M2 (models/features.py)
     python scripts/build_assets.py pubchem              # PubChem mass index (chem/pubchem.py) from data/external/pubchem
+    python scripts/build_assets.py pubchem-blocks       # mass-order, block-compressed copy of it (CV + Kaggle upload)
 
 Outputs go to artifacts/<kind>/<key>/ (structures, pool, library); the key hashes the inputs,
 parameters, code and RDKit version, so a finished asset is reused and any change makes a new one.
@@ -27,6 +28,7 @@ from casmi.assets import (asset_dir, available_cpus, cached_sha256, code_sha256,
                           write_json_atomic)
 from casmi.chem.coconut import read_coconut_smiles
 from casmi.chem.pubchem import build_pubchem_index
+from casmi.chem.pubchem_blocks import build_block_index
 from casmi.chem.pool import build_pool, load_pool, save_pool, verify_pool, window_counts
 from casmi.chem.structures import build_structure_table, resolve_workers
 from casmi.cv.design import build_design
@@ -337,6 +339,28 @@ def pubchem_spec(cfg):
             "code": code_sha256(["chem/pubchem.py"])}
 
 
+def pubchem_blocks_spec(cfg):
+    return {"kind": "pubchem_blocks", "version": 1, "source": spec_key(pubchem_spec(cfg)),
+            "block": int(cfg.get("pubchem_block", 4096)), "zlib_level": 6, "code": code_sha256(["chem/pubchem_blocks.py"])}
+
+
+def build_pubchem_blocks_asset(cfg, workers):
+    spec = pubchem_blocks_spec(cfg)
+    out = asset_dir("pubchem_blocks", spec)
+    if is_complete(out):
+        print("Reusing PubChem block index:", out, flush=True)
+        return out
+    source = asset_dir("pubchem", pubchem_spec(cfg))
+    if not is_complete(source):
+        raise SystemExit("Build the PubChem index first: python scripts/build_assets.py pubchem")
+    started = time.monotonic()
+    stats = build_block_index(source, out, block=spec["block"], level=spec["zlib_level"], threads=workers)
+    write_json_atomic(out / "manifest.json", {"status": "complete", "key": spec_key(spec), "spec": spec, "created_utc": _now(),
+                                              "wall_seconds": round(time.monotonic() - started, 1), "stats": stats})
+    print("PubChem block index:", out, json.dumps(stats, indent=1), flush=True)
+    return out
+
+
 def build_pubchem_asset(cfg):
     spec = pubchem_spec(cfg)
     out = asset_dir("pubchem", spec)
@@ -355,7 +379,7 @@ def build_pubchem_asset(cfg):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["structures", "pool", "verify-pool", "library", "cv", "binned", "pubchem"])
+    parser.add_argument("command", choices=["structures", "pool", "verify-pool", "library", "cv", "binned", "pubchem", "pubchem-blocks"])
     parser.add_argument("--config", default=str(paths.repo_root() / "configs" / "assets_v3.json"))
     parser.add_argument("--workers", type=int, help="worker processes (default: config; 0 = the container CPU quota)")
     parser.add_argument("--fraction", type=float, default=0.1,
@@ -377,6 +401,8 @@ def main():
         build_binned_asset(cfg)
     elif args.command == "pubchem":
         build_pubchem_asset(cfg)
+    elif args.command == "pubchem-blocks":
+        build_pubchem_blocks_asset(cfg, workers)
     else:
         s_spec = structures_spec(cfg)
         out = asset_dir("pool", pool_spec(cfg, s_spec))

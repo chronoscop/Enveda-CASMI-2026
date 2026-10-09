@@ -50,11 +50,16 @@ class Ranker:
         counts = np.diff(self.view_off)
         self.base_usable = (meta.adduct_n.to_numpy() == 1) & (counts > 0) & (self.lib_pool >= 0)
         self.keep = self.base_usable.copy()
+        self.pool_keep = None     # dry runs: pool entries hidden from the windows (set_pool_keep)
         self.tolerance = float(tolerance_da)
         self.window_ppm, self.fallback_ppm, self.nearest = float(window_ppm), float(fallback_ppm), int(nearest)
 
     def set_keep(self, keep):
         self.keep = self.base_usable & np.asarray(keep, dtype=bool)
+
+    def set_pool_keep(self, pool_keep):
+        """Hide pool entries from the candidate windows (after the window is drawn, like exclude); None shows all."""
+        self.pool_keep = None if pool_keep is None else np.asarray(pool_keep, dtype=bool)
 
     def _pool_window(self, masses, ppm):
         parts = []
@@ -84,6 +89,8 @@ class Ranker:
         ids, window = self.candidates([s[0] for s in spectra])
         if exclude is not None and len(ids):
             ids = ids[~np.isin(ids, exclude)]
+        if self.pool_keep is not None and len(ids):
+            ids = ids[self.pool_keep[ids]]
         masses = np.asarray([s[0] for s in spectra if np.isfinite(s[0]) and s[0] > 0], dtype=np.float64)
         if len(ids) and len(masses):
             mass_ppm = (np.abs(self.pool_mass[ids][:, None] - masses[None, :]) / masses[None, :] * 1e6).min(axis=1)

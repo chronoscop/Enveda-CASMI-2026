@@ -5,8 +5,9 @@
         -> build/kaggle_submission.ipynb + build/kernel-metadata.json
 
 kernel-metadata.json attaches the competition data, the bundle dataset (its id is read from the
-bundle's dataset-metadata.json) and the hosts' rdkit 2026.3.3 wheel dataset, with Internet and GPU off,
-so `kaggle kernels push -p build` runs it as is. No GPU: M2 and the M3 ranker run on the CPU.
+bundle's dataset-metadata.json), the hosts' rdkit 2026.3.3 wheel dataset and, for bundles with the PubChem
+channel, the PubChem block index dataset (--pubchem-dataset), with Internet and GPU off, so
+`kaggle kernels push -p build` runs it as is. No GPU: M2 and the M3 ranker run on the CPU.
 """
 import argparse
 import ast
@@ -38,6 +39,7 @@ def main():
     parser.add_argument("--kernel-title", default="casmi26 v3 submission")
     parser.add_argument("--rdkit-dataset", default="metric/rdkit-2026-3-3-wheel")
     parser.add_argument("--competition", default="enveda-CASMI26-molecule-id-mass-spectra")
+    parser.add_argument("--pubchem-dataset", help="Kaggle dataset with the PubChem block index (bundles with a pubchem block)")
     args = parser.parse_args()
     package = ROOT / "src" / "casmi"
     sources = {str(p.relative_to(package)).replace("\\", "/"): p.read_text(encoding="utf-8")
@@ -93,11 +95,16 @@ def main():
     print(f"Built {out}: {len(sources)} embedded modules, package sha256 {digest[:12]}")
     if args.bundle:
         bundle_id = json.loads((Path(args.bundle) / "dataset-metadata.json").read_text(encoding="utf-8"))["id"]
+        datasets = [bundle_id, args.rdkit_dataset]
+        if "pubchem" in json.loads((Path(args.bundle) / "casmi_bundle.json").read_text(encoding="utf-8")):
+            if not args.pubchem_dataset:
+                raise SystemExit("The bundle uses the PubChem channel: pass --pubchem-dataset <owner>/<slug>")
+            datasets.append(args.pubchem_dataset)
         owner = bundle_id.split("/")[0]
         slug = "-".join(args.kernel_title.lower().split())
         metadata = {"id": f"{owner}/{slug}", "title": args.kernel_title, "code_file": out.name, "language": "python",
                     "kernel_type": "notebook", "is_private": True, "enable_gpu": False, "enable_tpu": False,
-                    "enable_internet": False, "dataset_sources": [bundle_id, args.rdkit_dataset],
+                    "enable_internet": False, "dataset_sources": datasets,
                     "competition_sources": [args.competition], "kernel_sources": [], "model_sources": []}
         (out.parent / "kernel-metadata.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
         print(f"Wrote {out.parent / 'kernel-metadata.json'}: kernel {metadata['id']}, inputs {metadata['dataset_sources']}")

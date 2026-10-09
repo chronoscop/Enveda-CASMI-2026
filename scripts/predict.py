@@ -3,12 +3,15 @@
 
     python scripts/predict.py --bundle outputs/bundles/casmi-v3-m0 --threads 4
     python scripts/predict.py --bundle outputs/bundles/casmi-v3-m1 --threads 4 --mask-test-structures --out outputs/dryrun_masked
+    python scripts/predict.py --bundle outputs/bundles/<pubchem bundle> --threads 4 --mask-test-pool --out outputs/dryrun_pc
 
 Runs exactly the code the Kaggle notebook runs (casmi.submission.v3.run) on data/raw/test.parquet.
 The released test file is made of training spectra, so the placeholder check should report an MRR
 near 1. --threads 4 mimics the Kaggle CPU count for the timing estimate. --mask-test-structures hides
 the placeholder's own structures from the reference library, so the run exercises the class-2 path
-(its placeholder MRR is then a class-2-like number, not ~1).
+(its placeholder MRR is then a class-2-like number, not ~1). --mask-test-pool also hides them from the
+candidate pool: they can only come back through the PubChem channel (bundles with a "pubchem" block; the
+index is found under artifacts/pubchem_blocks/<key> unless --pubchem-dir is given).
 """
 import argparse
 import json
@@ -24,11 +27,13 @@ def main():
     parser.add_argument("--data-dir", default=str(paths.data_dir()))
     parser.add_argument("--threads", type=int, help="numba threads (default: container CPU quota)")
     parser.add_argument("--mask-test-structures", action="store_true", help="dry run of the class-2 path (see above)")
+    parser.add_argument("--mask-test-pool", action="store_true", help="also hide them from the pool (PubChem path)")
+    parser.add_argument("--pubchem-dir", help="PubChem block index (default: the asset directory of the bundle's key)")
     args = parser.parse_args()
     summary = run(args.bundle, args.data_dir, out_dir=args.out, work_dir=f"{args.out}/_work", threads=args.threads,
-                  mask_test_structures=args.mask_test_structures)
-    print(json.dumps({k: summary[k] for k in ["validation", "routes", "masked_test_structures", "placeholder_check", "windows",
-                                              "candidates_median", "timings"]}, indent=2, default=str))
+                  mask_test_structures=args.mask_test_structures, mask_test_pool=args.mask_test_pool, pubchem_dir=args.pubchem_dir)
+    print(json.dumps({k: summary[k] for k in ["validation", "routes", "masked_test_structures", "masked_in_pool", "pubchem",
+                                              "placeholder_check", "windows", "candidates_median", "timings"]}, indent=2, default=str))
 
 
 if __name__ == "__main__":

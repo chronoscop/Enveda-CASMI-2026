@@ -15,7 +15,10 @@ rebuilt in the notebook from train.parquet with the CV's own code. With --m1-run
 the bundle adds the pool's ECFP array and takes the analog parameters from the run's stage1.json and the
 score parameters and final dispatch rule from its score_<tag>/report.json. With --m2-run, the bundle adds
 the final M2 model (m2_final.pt) and the MACCS array, and list 2 orders its non-library structures by
---list2-mode ("m2" or "mix"), with that mode's final dispatch rule from the report.
+--list2-mode ("m2" or "mix"), with that mode's final dispatch rule from the report. When the --m3-run
+ranker was trained with PubChem candidates (train_m3.py --pubchem), the bundle records the PubChem channel
+settings and the block index's key and SHA256; the index itself is its own dataset
+(scripts/export_pubchem_dataset.py).
 """
 import argparse
 from datetime import datetime, timezone
@@ -111,7 +114,18 @@ def main():
             m1.update({"method": "m3", "m3": {"model": "m3_model.txt", "features": m3_config["features"], "run": str(m3_run),
                                              "best_iterations": m3_report.get("best_iterations")}})
             m1["cv_reference"].update({"m3_lb_hat": m3_report["m3"]["composite"]["lb_hat"],
-                                       "m3_lb_hat_range": m3_report["m3"]["composite"]["range"]})
+                                       "m3_lb_hat_range": m3_report["m3"]["composite"]["range"],
+                                       "m3_lb_hat_pc": m3_report["m3"]["composite"].get("lb_hat_pc")})
+            if m3_config.get("pubchem"):   # the ranker was trained with PubChem candidates: the channel is part of the method
+                pc = m3_config["pubchem"]
+                pc_config = json.loads((Path(pc["run"]) / "config.json").read_text(encoding="utf-8"))
+                index_dir = Path(pc_config["index_dir"])
+                manifest = json.loads((index_dir / "manifest.json").read_text(encoding="utf-8"))
+                if pc["n_pool"] != len(pool):
+                    raise SystemExit("The M3 run's PubChem ids assume a different pool size")
+                m1["pubchem"] = {"index_key": manifest["key"], "sha256": manifest["stats"]["sha256"],
+                                 "compounds": manifest["stats"]["compounds"], "cv_run": pc["run"],
+                                 "channel": {**pc_config["channel"], "k_m2": pc["k_m2"], "k_g": pc["k_g"]}}
     commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, cwd=paths.repo_root()).stdout.strip()
     dirty = bool(subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True, cwd=paths.repo_root()).stdout.strip())
     config = {"format": "casmi-v3", "method": args.method, "search_params": v_spec["params"],

@@ -4,6 +4,7 @@ For every query bundle the M1Ranker supplies the M0 window candidates (library s
 fold-library membership and the analog structures; M2 scores come from the bundle's mean logits. These are
 assembled into the same queries / candidates / analogs tables as the M1 stage-1 cache and passed to
 ranker.features.build_features, so the CV (train_m3.py) and the submission compute identical features.
+With the PubChem channel, add_pubchem appends each query's PubChem candidates (ranker/pubchem.py).
 Candidates are ordered by ranker score, then mass error, then pool id (as train_m3.rank_answers).
 """
 from __future__ import annotations
@@ -14,17 +15,19 @@ import pandas as pd
 from ..retrieval.analog import bundle_analogs
 from ..retrieval.m1 import m2_candidate_scores
 from .features import build_features
+from .pubchem import extended_pool, merge_candidates, pubchem_rows, structures_from_records
 
 
-def m3_tables(m1, bundles, analog_rows, analog_sims, bundle_logits, instruments):
+def m3_tables(m1, bundles, analog_rows, analog_sims, bundle_logits, instruments, excludes=None):
     """bundles: list of bundle spectra lists; analog_rows/sims: per bundle [n_spectra, K] arrays;
-    bundle_logits: per bundle mean M2 logits; instruments: per bundle instrument family (observation).
+    bundle_logits: per bundle mean M2 logits; instruments: per bundle instrument family (observation);
+    excludes: per bundle pool ids to leave out of the window (the CV's B_pc twins) or None.
     Returns (queries, candidates, analogs, m2 scores)."""
     if isinstance(instruments, str):
         instruments = [instruments] * len(bundles)
     q_records, c_parts, a_parts, m2_parts = [], [], [], []
     for i, bundle in enumerate(bundles):
-        ranked = m1.ranker.rank(bundle, "library")
+        ranked = m1.ranker.rank(bundle, "library", exclude=None if excludes is None else excludes[i])
         ids = ranked.pool_ids
         masses = np.array([s[0] for s in bundle], dtype=np.float64)
         analogs = bundle_analogs(analog_rows[i], analog_sims[i], masses, m1.lib_pool, m1.lib_mass, m1.lib_tims,
@@ -55,3 +58,23 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp):
     ordered = features.iloc[order]
     lists = {q: g.pool_id.to_numpy() for q, g in ordered.groupby("qidx", sort=False)}
     return [lists.get(q, np.empty(0, np.int64)) for q in queries.qidx], features
+
+
+def pubchem_inputs(tables, bundles, bundle_logits):
+    """Per bundle (masses, mean M2 logits, analog pool ids, analog similarities) for the PubChem channel."""
+    analogs = tables[2]
+    by_query = {q: (g.pool_id.to_numpy(np.int64), g.sim.to_numpy(np.float32)) for q, g in analogs.groupby("qidx", sort=False)}
+    empty = (np.empty(0, np.int64), np.empty(0, np.float32))
+    return [([s[0] for s in bundle], np.asarray(bundle_logits[i], np.float32), *by_query.get(i, empty))
+            for i, bundle in enumerate(bundles)]
+
+
+def add_pubchem(tables, lists, pool, ecfp):
+    """M3 tables with each query's PubChem candidates (lists: per query records of the channel) appended as
+    pool ids n_pool + pc_id. Returns (queries, candidates, analogs, m2, extended pool, extended ECFP,
+    PubChem structures); pass the first six to m3_orders."""
+    queries, candidates, analogs, m2 = tables
+    structures, pc = structures_from_records(lists)
+    merged = merge_candidates(candidates.assign(m2=np.asarray(m2, np.float32)), pubchem_rows(pc, len(pool)))
+    ext_pool, ext_ecfp = extended_pool(pool, ecfp, structures)
+    return queries, merged, analogs, merged.m2.to_numpy(), ext_pool, ext_ecfp, structures

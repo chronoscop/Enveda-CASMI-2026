@@ -40,40 +40,103 @@ def test_build_filters_and_window(tmp_path):
     assert len(index.window([np.nan])) == 0
 
 
-def test_two_pass_scoring_merges_stereoisomers_and_excludes_pool():
+class _FakeIndex:
+    """In-memory index with the reader interface (rows in mass order, windows returned in CID order)."""
+
+    def __init__(self, smiles, masses, cids):
+        order = np.argsort(masses, kind="stable")
+        self._smiles = [smiles[i] for i in order]
+        self.mass, self.cid = np.asarray(masses, np.float64)[order], np.asarray(cids)[order]
+
+    def window(self, masses, ppm=10.0):
+        masses = np.asarray(masses, np.float64)
+        hit = np.abs(self.mass[:, None] - masses[None, :]) <= masses[None, :] * ppm * 1e-6
+        rows = np.flatnonzero(hit.any(axis=1))
+        return rows[np.argsort(self.cid[rows], kind="stable")]
+
+    def smiles(self, rows):
+        return [self._smiles[r] for r in rows]
+
+
+def test_pubchem_channel_two_passes():
     import pytest
     pytest.importorskip("rdkit")
     from casmi.chem.structures import structure_record
-    from casmi.retrieval.pubchem_channel import init_worker, pass1, pass2, stereo_free_smiles
-    init_worker()
-    smiles = ["C[C@H](N)C(=O)O", "C[C@@H](N)C(=O)O", "CC(N)C(=O)O", "OCC(O)CO", "CCCCCCCC(=O)O"]
-    alanine = structure_record("CC(N)C(=O)O", False)
     from casmi.models.fingerprint import unpack_fingerprints
-    import numpy as np
-    bits = unpack_fingerprints(np.frombuffer(alanine["ecfp"], np.uint8)[None, :], np.frombuffer(alanine["maccs"], np.uint8)[None, :])[0]
-    logits = np.where(bits > 0, 2.0, -0.5).astype(np.float32)        # a model that "predicts" alanine
-    picked, scores, keys, target_rank, distinct = pass1(smiles, logits, top_k=2, target_key=stereo_free_smiles("N[C@@H](C)C(O)=O"))
-    assert distinct == 3                                              # three alanine strings are one structure
-    assert target_rank == 1 and keys[0] == stereo_free_smiles("CC(N)C(=O)O") and picked[0] == 0
-    assert list(scores) == sorted(scores, reverse=True)
-    final = pass2(smiles, logits)
-    assert [r[0] for r in final].count(alanine["official_key"]) == 1   # deduplicated by official key
-    assert final[0][0] == alanine["official_key"]
-    without = pass2(smiles, logits, exclude_keys={alanine["official_key"]})
-    assert alanine["official_key"] not in [r[0] for r in without]
+    from casmi.retrieval.pubchem_channel import PubChemChannel, init_worker, stereo_free_smiles
+    init_worker()
+    # C3H7NO2 isomers (one mass), alanine three times (two stereo strings + plain), glycerol outside the window.
+    smiles = ["C[C@H](N)C(=O)O", "NCCC(=O)O", "C[C@@H](N)C(=O)O", "CNCC(=O)O", "CC(N)C(=O)O", "CCOC(N)=O", "OCC(O)CO"]
+    masses = [89.047678] * 6 + [92.047344]
+    index = _FakeIndex(smiles, masses, cids=[10, 20, 30, 40, 50, 60, 70])
+    records = {s: structure_record(s, False) for s in smiles}
+    alanine, beta = records["CC(N)C(=O)O"], records["NCCC(=O)O"]
+
+    def bits_of(rec):
+        return unpack_fingerprints(np.frombuffer(rec["ecfp"], np.uint8)[None, :], np.frombuffer(rec["maccs"], np.uint8)[None, :])[0]
+
+    logits = np.where(bits_of(alanine) > 0, 2.0, -0.5).astype(np.float32)      # a model that "predicts" alanine
+    channel = PubChemChannel(index, k_m2=2, k_g=0)
+    out, diag = channel.query([89.0477], logits, target_smiles="N[C@@H](C)C(O)=O")
+    assert diag["window"] == 6 and diag["distinct"] == 4 and diag["selected"] == 2       # 3 alanine strings, 1 structure
+    assert diag["target_rank_m2"] == 1 and diag["target_rank_g"] == 0
+    assert out[0]["official_key"] == alanine["official_key"] and out[0]["cid"] == 10       # first CID keeps the structure
+    assert [r["official_key"] for r in out].count(alanine["official_key"]) == 1
+    assert len(out) == 2 and [r["m2"] for r in out] == sorted([r["m2"] for r in out], reverse=True)
+    for r in out:                                                                           # pool-identical records
+        rec = structure_record(r["output_smiles"], False)
+        assert (r["ecfp"], r["maccs"], r["formula"], r["heavy_atoms"]) == (rec["ecfp"], rec["maccs"], rec["formula"], rec["heavy_atoms"])
+        assert np.isclose(r["m2"], logits[bits_of(rec).astype(bool)].sum())
+        assert np.isclose(r["mass_ppm"], abs(rec["exact_mass"] - 89.0477) / 89.0477 * 1e6)
+    excluded, _ = channel.query([89.0477], logits, exclude_keys={alanine["official_key"]})
+    assert alanine["official_key"] not in [r["official_key"] for r in excluded]
+
+    # G selection: an analog identical to beta-alanine brings it in although its M2 score is low.
+    analog_ecfp = np.frombuffer(beta["ecfp"], np.uint8)[None, :]
+    with_g = PubChemChannel(index, k_m2=1, k_g=1)
+    out_g, diag_g = with_g.query([89.0477], logits, analog_ecfp, np.array([0.9], np.float32),
+                                 target_smiles="NCCC(=O)O")
+    keys = [r["official_key"] for r in out_g]
+    assert keys == [alanine["official_key"], beta["official_key"]]                          # M2 order after the union
+    assert diag_g["target_rank_g"] == 1 and diag_g["selected"] == 2
+    beta_row = out_g[keys.index(beta["official_key"])]
+    assert beta_row["rank_g"] == 1 and np.isclose(beta_row["s_g"], 0.9)
+    again, _ = with_g.query([89.0477], logits, analog_ecfp, np.array([0.9], np.float32), target_smiles="NCCC(=O)O")
+    fresh, _ = PubChemChannel(index, k_m2=1, k_g=1).query([89.0477], logits, analog_ecfp, np.array([0.9], np.float32))
+    assert again == out_g and fresh == out_g                                                # caches never change results
+    assert stereo_free_smiles("C[C@H](N)C(=O)O") == stereo_free_smiles("CC(N)C(=O)O")
 
 
 def test_merged_rank_rules():
-    import importlib.util
-    import sys
-    from pathlib import Path
-    root = Path(__file__).resolve().parents[1] / "scripts"
-    sys.path.insert(0, str(root))
-    spec = importlib.util.spec_from_file_location("eval_pubchem", root / "eval_pubchem.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    from casmi.retrieval.pubchem_channel import merged_rank
     pc, pool = [1, 2, 0, 0], [0, 0, 1, 4]
-    assert module.merged_rank(pc, pool, "interleave_pool").tolist() == [2, 4, 1, 7]
-    assert module.merged_rank(pc, pool, "interleave_pc").tolist() == [1, 3, 2, 8]
-    assert module.merged_rank(pc, pool, "slots3").tolist() == [3, 6, 1, 5]
-    assert module.merged_rank(pc, pool, "pool_only").tolist() == [0, 0, 1, 4]
+    assert merged_rank(pc, pool, "interleave_pool").tolist() == [2, 4, 1, 7]
+    assert merged_rank(pc, pool, "interleave_pc").tolist() == [1, 3, 2, 8]
+    assert merged_rank(pc, pool, "slots3").tolist() == [3, 6, 1, 5]
+    assert merged_rank(pc, pool, "pool_only").tolist() == [0, 0, 1, 4]
+
+
+def test_block_index_matches_the_cid_order_index(tmp_path):
+    import json
+    from casmi.chem.pubchem_blocks import build_block_index
+    from casmi.chem.pubchem_reader import PubChemBlocks
+    rng = np.random.default_rng(0)
+    n = 50
+    masses = np.round(rng.uniform(150.0, 152.0, size=n), 5)
+    masses[10:14] = masses[3]                       # identical masses (isomers) across CIDs
+    smiles = [("C" * int(k)) + "O" for k in rng.integers(1, 30, size=n)]
+    _write(tmp_path / "CID-Mass.gz", [(i + 1, "C9H17NO4", m, m) for i, m in enumerate(masses)])
+    _write(tmp_path / "CID-SMILES.gz", [(i + 1, s) for i, s in enumerate(smiles)])
+    build_pubchem_index(tmp_path / "CID-Mass.gz", tmp_path / "CID-SMILES.gz", tmp_path / "v1", chunk=7, log=lambda *a, **k: None)
+    stats = build_block_index(tmp_path / "v1", tmp_path / "v2", block=4, threads=2, check_windows=200, log=lambda *a, **k: None)
+    assert stats["compounds"] == n and stats["blocks"] == 13 and stats["window_check"]["mismatches"] == 0
+    (tmp_path / "v2" / "manifest.json").write_text(json.dumps({"spec": {"block": 4}}))
+    v1, v2 = PubChemIndex(tmp_path / "v1"), PubChemBlocks(tmp_path / "v2", cache_blocks=2)
+    assert np.all(np.diff(np.asarray(v2.mass)) >= 0)
+    for mass in list(masses) + [151.0, 149.0]:
+        for ppm in (1.0, 10.0, 3000.0):
+            a, b = v1.window([mass, mass + 0.3], ppm), v2.window([mass, mass + 0.3], ppm)
+            assert np.asarray(v1.cid)[a].tolist() == np.asarray(v2.cid)[b].tolist()   # same rows, same (CID) order
+            assert v1.smiles(a) == v2.smiles(b)
+            assert np.allclose(np.asarray(v1.mass)[a], np.asarray(v2.mass)[b])
+    assert len(v2.window([np.nan, -1.0])) == 0

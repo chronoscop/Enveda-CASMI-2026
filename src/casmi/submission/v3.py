@@ -11,11 +11,15 @@ Methods (casmi_bundle.json "method"): "m0_library_search" ranks by library simil
 score and dispatch parameters chosen on the CV and written into the bundle; it also needs the pool's
 ECFP array (ecfp4_2048.npy). "m3" ranks the window candidates with the learned ranker (ranker/inference.py:
 the CV's feature builder on live candidates, analog lists and M2 scores; LightGBM model m3_model.txt).
+With a "pubchem" block in the bundle config, each molecule's PubChem candidates (retrieval/pubchem_channel.py,
+worker processes) join its pool candidates before M3 ranks them; the block index (chem/pubchem_blocks.py,
+about 2 GB) is a separate Kaggle dataset, checked against the key and SHA256 the bundle records.
 
 Sanity check: test spectra whose curated peaks and precursor equal a training spectrum are matched to
 that structure. The released placeholder test is made of training copies, so its MRR against those
 matches must be ~1; the hidden test should have no matches. Dry runs only: mask_test_structures=True
-hides those matched structures from the reference library (a class-2-like run of the placeholder).
+hides those matched structures from the reference library (a class-2-like run of the placeholder), and
+mask_test_pool=True also from the candidate pool, so they can only come back through PubChem.
 """
 from __future__ import annotations
 
@@ -26,6 +30,7 @@ import time
 import numpy as np
 import pandas as pd
 
+from .. import paths
 from ..assets import available_cpus
 from ..data.library import Library, build_library, curate_lists, instrument_family
 from ..metric.checks import configure_rdkit, metric_self_check
@@ -68,6 +73,28 @@ def _test_bundles(test, params):
         mass, sign = neutral_mass(precursor[i], str(test.adduct.iat[i]))
         spectra.append((mass, sign, v_mz[v_off[i]:v_off[i + 1]], v_in[v_off[i]:v_off[i + 1]]))
     return spectra, hashes, int(removed.sum()), (mz32, in32, offsets, precursor)
+
+
+def find_pubchem_index(pubchem_config, pubchem_dir=None):
+    """The PubChem block index the bundle was built with: pubchem_dir, else an attached Kaggle dataset, else
+    the local asset directory (pod dry runs). Its manifest key and every file's SHA256 must match the bundle."""
+    from ..chem.pubchem_blocks import FILES, file_sha256
+    key = pubchem_config["index_key"]
+    if pubchem_dir:
+        candidates = [Path(pubchem_dir)]
+    else:
+        kaggle = Path("/kaggle/input")
+        candidates = sorted({p.parent for p in kaggle.rglob("block_offsets.npy")}) if kaggle.is_dir() else []
+        candidates.append(paths.artifacts_dir() / "pubchem_blocks" / key)
+    for directory in candidates:
+        manifest = directory / "manifest.json"
+        if not manifest.is_file() or json.loads(manifest.read_text(encoding="utf-8")).get("key") != key:
+            continue
+        bad = [name for name in FILES if file_sha256(directory / name) != pubchem_config["sha256"][name]]
+        if bad:
+            raise AssertionError(f"PubChem index {directory}: files differ from the bundle's record: {bad}")
+        return directory
+    raise FileNotFoundError(f"No PubChem block index with key {key} (looked in {[str(c) for c in candidates]})")
 
 
 def m2_logits(bundle, m2_config, test, curated):
@@ -125,7 +152,7 @@ def validate_submission(submission, test, top_k=25):
 
 
 def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tmp/casmi_work", top_k=25,
-        threads=None, mask_test_structures=False):
+        threads=None, mask_test_structures=False, mask_test_pool=False, pubchem_dir=None):
     import numba
     timings, started = {}, time.monotonic()
     out_dir, work = Path(out_dir), Path(work_dir)
@@ -157,13 +184,16 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     ranker = Ranker(pool, library, view, params.tolerance_da, window_ppm=float(config["window_ppm"]))
     test = pd.read_parquet(data / "test.parquet")
     spectra, hashes, removed, curated = _test_bundles(test, params)
-    keep, masked = None, 0
-    if mask_test_structures:  # dry runs only: hide the placeholder's own structures (class-2-like run)
+    keep, masked, hidden = None, 0, set()
+    if mask_test_structures or mask_test_pool:  # dry runs only: hide the placeholder's own structures
         hidden = matched_training_keys(test, hashes, library)
         keep = ~library.meta.official_key.isin(hidden).to_numpy()
         masked = len(hidden)
         ranker.set_keep(keep)
         print(f"Masked {masked} test structures ({int((~keep).sum()):,} library rows)", flush=True)
+        if mask_test_pool:     # ... and from the pool: they can only come back through PubChem
+            ranker.set_pool_keep(~pool.official_key.isin(hidden).to_numpy())
+            print(f"Masked them in the pool too ({int(pool.official_key.isin(hidden).sum())} entries)", flush=True)
     m1 = None
     if method in ("m1", "m3"):
         t_index = time.monotonic()
@@ -190,20 +220,40 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     smiles = pool.output_smiles.to_numpy()
     keys = pool.official_key.to_numpy()
     records, ranked_keys = [], {}
-    m3_lists = None
+    m3_lists, pc_diagnostics = None, None
     if method == "m3":
         import lightgbm as lgb
-        from ..ranker.inference import m3_orders, m3_tables
+        from ..ranker.inference import add_pubchem, m3_orders, m3_tables, pubchem_inputs
         t_m3 = time.monotonic()
         molecule_rows = list(rows_by_molecule.values())
         family = np.array([instrument_family(v) for v in test.instrument_type.reset_index(drop=True)], dtype=object) \
             if "instrument_type" in test else np.full(len(test), "unknown", dtype=object)
-        tables = m3_tables(m1, [[spectra[i] for i in rows] for rows in molecule_rows], [analog_rows[rows] for rows in molecule_rows],
-                           [analog_sims[rows] for rows in molecule_rows], [spectrum_logits[rows].mean(axis=0) for rows in molecule_rows],
-                           [family[rows[0]] for rows in molecule_rows])
+        molecule_bundles = [[spectra[i] for i in rows] for rows in molecule_rows]
+        molecule_logits = [spectrum_logits[rows].mean(axis=0) for rows in molecule_rows]
+        tables = m3_tables(m1, molecule_bundles, [analog_rows[rows] for rows in molecule_rows],
+                           [analog_sims[rows] for rows in molecule_rows], molecule_logits, [family[rows[0]] for rows in molecule_rows])
         booster = lgb.Booster(model_file=str(bundle / config["m3"]["model"]))
-        orders, _ = m3_orders(booster, config["m3"]["features"], *tables, pool, fingerprints["ecfp"])
+        if "pubchem" in config:
+            from ..retrieval.pubchem_channel import run_bundles
+            t_pc = time.monotonic()
+            pc_config = config["pubchem"]
+            index_dir = find_pubchem_index(pc_config, pubchem_dir)
+            timings["pubchem_index_check_seconds"] = round(time.monotonic() - t_pc, 1)
+            lists = run_bundles(index_dir, bundle / "pool.parquet", bundle / "ecfp4_2048.npy", pc_config["channel"],
+                                pubchem_inputs(tables, molecule_bundles, molecule_logits), threads or available_cpus(),
+                                allowed=hidden if mask_test_pool else ())
+            pc_diagnostics = [d for _, d in lists]
+            queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, structures = add_pubchem(tables, [r for r, _ in lists], pool,
+                                                                                            fingerprints["ecfp"])
+            orders, _ = m3_orders(booster, config["m3"]["features"], queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp)
+            smiles = np.concatenate([smiles, structures.output_smiles.to_numpy()])
+            keys = np.concatenate([keys, structures.official_key.to_numpy()])
+            timings["pubchem_seconds"] = round(time.monotonic() - t_pc, 1)
+        else:
+            orders, _ = m3_orders(booster, config["m3"]["features"], *tables, pool, fingerprints["ecfp"])
         m3_lists = dict(zip(rows_by_molecule.keys(), zip(orders, tables[0].to_dict("records"))))
+        if pc_diagnostics is not None:
+            pc_diagnostics = dict(zip(rows_by_molecule.keys(), pc_diagnostics))
         timings["m3_seconds"] = round(time.monotonic() - t_m3, 1)
     for molecule_id, rows in rows_by_molecule.items():
         bundle_spectra = [spectra[i] for i in rows]
@@ -222,9 +272,14 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
             route = "library"
         top = np.asarray(final[:top_k], dtype=np.int64)
         ranked_keys[molecule_id] = keys[top].tolist()
-        records.append({"molecule_id": molecule_id, "smiles": ";".join(smiles[top]) if len(top) else FALLBACK_SMILES,
-                        "n_spectra": int(len(rows)), "n_candidates": n_candidates, "window": window,
-                        "top1_library_sim": s_star, "route": route})
+        record = {"molecule_id": molecule_id, "smiles": ";".join(smiles[top]) if len(top) else FALLBACK_SMILES,
+                  "n_spectra": int(len(rows)), "n_candidates": n_candidates, "window": window,
+                  "top1_library_sim": s_star, "route": route}
+        if pc_diagnostics is not None:
+            d = pc_diagnostics[molecule_id]
+            record.update(pc_window=d["window"], pc_listed=d["listed"], pc_in_top25=int((top >= len(pool)).sum()),
+                          top1_pubchem=bool(len(top) and top[0] >= len(pool)))
+        records.append(record)
     timings["ranking_seconds"] = round(time.monotonic() - t, 1)
     ranked = pd.DataFrame(records)
     submission = ranked[["molecule_id", "smiles"]]
@@ -237,7 +292,11 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                "windows": ranked.window.value_counts().to_dict(), "routes": ranked.route.value_counts().to_dict(),
                "candidates_median": float(ranked.n_candidates.median()),
                "top1_library_sim_quantiles": ranked.top1_library_sim.quantile([0.1, 0.5, 0.9]).round(3).tolist(),
-               "masked_test_structures": masked,
+               "masked_test_structures": masked, "masked_in_pool": bool(mask_test_pool),
+               "pubchem": ({"top1_share": round(float(ranked.top1_pubchem.mean()), 4),
+                            "in_top25_mean": round(float(ranked.pc_in_top25.mean()), 2),
+                            "listed_median": float(ranked.pc_listed.median()), "window_median": float(ranked.pc_window.median())}
+                           if pc_diagnostics is not None else None),
                "placeholder_check": placeholder_check(test, hashes, library, ranked_keys),
                "timings": {**timings, "total_seconds": round(time.monotonic() - started, 1)}}
     (out_dir / "submission_manifest.json").write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")

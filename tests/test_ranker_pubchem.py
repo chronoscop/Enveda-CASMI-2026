@@ -1,0 +1,67 @@
+import importlib.util
+from pathlib import Path
+import sys
+
+import numpy as np
+import pandas as pd
+
+from casmi.ranker.pubchem import TWIN_OFFSET, extended_pool, merge_candidates, pubchem_rows, select_pubchem, twin_queries
+
+
+def _tables():
+    queries = pd.DataFrame({"qidx": [0, 1], "view": ["A", "B"], "component_id": ["cA", "cB"], "fold": [0, 1],
+                            "n_candidates": [2, 3], "s_star": [0.9, 0.2], "query_instrument": ["timstof", "orbitrap"]})
+    candidates = pd.DataFrame({"qidx": [0, 0, 1, 1, 1], "pool_id": [0, 1, 1, 2, 3], "s_lib": np.float32([0.9, 0.1, 0.3, 0, 0]),
+                               "mass_ppm": [1.0, 2.0, 3.0, 0.5, 4.0], "in_lib": [True, True, True, False, False],
+                               "is_answer": [True, False, False, True, False], "m2": np.float32([1, 2, 3, 4, 5])})
+    analogs = pd.DataFrame({"qidx": [0, 1], "pool_id": [1, 0], "sim": [0.5, 0.6]})
+    pc = pd.DataFrame({"qidx": [0, 1, 1], "pc_id": [0, 1, 2], "m2": np.float32([7, 8, 9]), "mass_ppm": [0.1, 0.2, 0.3],
+                       "is_answer": [False, False, True], "in_answer_component": [False, False, True],
+                       "rank_m2": [1, 1, 150], "rank_g": [0, 0, 1], "list_rank": [1, 1, 2]})
+    pool_component = np.array(["cA", None, "cB", "cB"], dtype=object)   # pool 2 = the B answer, pool 3 its near copy
+    return queries, candidates, analogs, pc, pool_component
+
+
+def test_twins_move_the_answer_to_pubchem():
+    queries, candidates, analogs, pc, pool_component = _tables()
+    q, pool_rows, pc_rows, a = twin_queries(queries, candidates, analogs, pc, pool_component)
+    twin = TWIN_OFFSET + 1
+    assert sorted(q.qidx) == [0, 1, twin]
+    t = q.set_index("qidx").loc[twin]
+    assert t["view"] == "B_pc" and t["qidx_base"] == 1 and t["n_candidates"] == 1 and t["component_id"] == "cB" and t["fold"] == 1
+    twin_pool = pool_rows[pool_rows.qidx == twin]
+    assert twin_pool.pool_id.tolist() == [1] and not twin_pool.is_answer.any()       # answer component gone
+    assert pool_rows[pool_rows.qidx == 1].pool_id.tolist() == [1, 2, 3]              # view B keeps its pool window
+    assert sorted(pc_rows[pc_rows.qidx == 1].pc_id) == [1]                            # B: answer component rows dropped
+    assert sorted(pc_rows[pc_rows.qidx == twin].pc_id) == [1, 2]                      # B_pc: the answer comes from PubChem
+    assert a[a.qidx == twin].pool_id.tolist() == [0]
+    merged = merge_candidates(pool_rows, pubchem_rows(pc_rows, n_pool=4))
+    assert (np.diff(merged.qidx.to_numpy()) >= 0).all()
+    answer = merged[merged.is_answer]
+    assert answer.set_index("qidx").pool_id.to_dict() == {0: 0, 1: 2, twin: 4 + 2}
+    pcs = merged[merged.pool_id >= 4]
+    assert (pcs.s_lib == 0).all() and (~pcs.in_lib).all() and pcs.m2.tolist() == [7, 8, 8, 9]
+
+
+def test_select_and_extended_pool():
+    _, _, _, pc, _ = _tables()
+    assert select_pubchem(pc, k_m2=100, k_g=0).pc_id.tolist() == [0, 1]
+    assert select_pubchem(pc, k_m2=100, k_g=1).pc_id.tolist() == [0, 1, 2]
+    pool = pd.DataFrame({"formula": ["C1", "C2"], "heavy_atoms": [1, 2]})
+    structures = pd.DataFrame({"formula": ["C3"], "heavy_atoms": [3], "ecfp": [bytes(range(4))]})
+    frame, ecfp = extended_pool(pool, np.zeros((2, 4), np.uint8), structures)
+    assert frame.formula.tolist() == ["C1", "C2", "C3"] and ecfp.shape == (3, 4) and ecfp[2].tolist() == [0, 1, 2, 3]
+
+
+def test_query_weights_split_class_two():
+    root = Path(__file__).resolve().parents[1] / "scripts"
+    sys.path.insert(0, str(root))
+    spec = importlib.util.spec_from_file_location("train_m3", root / "train_m3.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    queries = pd.DataFrame({"view": ["A", "A", "B", "B_pc", "B", "B_pc"]})
+    w = module.query_weights(queries, pi=0.5)
+    by_view = pd.Series(w).groupby(queries.view).sum() / w.sum()
+    assert np.isclose(by_view["A"], 0.15 / 0.6) and np.isclose(by_view["B"], 0.225 / 0.6) and np.isclose(by_view["B_pc"], 0.225 / 0.6)
+    w0 = module.query_weights(queries[queries.view != "B_pc"], pi=0.0)
+    assert np.isclose(w0[:2].sum() / w0.sum(), 0.25)
