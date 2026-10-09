@@ -20,8 +20,9 @@ feature importance, config.json.
 With --pubchem (scripts/pubchem_cv.py run): every query's PubChem candidates join its pool candidates
 (ranker/pubchem.py; the same features, nothing marks the source), and each B query gets a B_pc twin whose
 answer can only come from PubChem. Class 2's training weight SELECT_F2 is split (1 - pi) to B and pi to
-B_pc. Reported next to M3: m3_prev (--baseline-m3, the M3 being replaced) and fixed-slot merges of its list
-with the PubChem list in M2 order (slots3, interleave_pool: the rule-based way to add a channel).
+B_pc. Reported next to M3: m3_prev (--baseline-m3, the M3 being replaced; on twins its own twin ranks when it
+had them) and fixed-slot merges of the pool-only M1 list with the PubChem list in M2 order (slots3,
+interleave_pool: the rule-based way to add a channel).
 """
 import argparse
 import json
@@ -251,10 +252,10 @@ def main():
     base = pd.read_parquet(m1_run / f"score_{args.m1_tag}" / "results.parquet")
     base = base[base.qidx.isin(queries.qidx)].reset_index(drop=True)
     rank_columns = [c for c in base.columns if c.startswith("rank_")]
-    if args.baseline_m3:
+    prev = None
+    if args.baseline_m3:   # also covers twins the earlier run had (B_pc of a PubChem run); others count as not found
         prev = pd.read_parquet(Path(args.baseline_m3) / "results.parquet", columns=["qidx", "rank_m3"]).set_index("qidx").rank_m3
         base["rank_m3_prev"] = prev.reindex(base.qidx).fillna(0).astype(np.int64).to_numpy()
-        rank_columns.append("rank_m3_prev")
     base["qidx_base"] = base.qidx.to_numpy()
     if pc_run is not None:   # B_pc and C_gen twins: no pool-only method can find their answer
         covered = merged.groupby("qidx").is_answer.any()
@@ -264,6 +265,8 @@ def main():
             twins["qidx"] = twins.qidx.to_numpy() + offset
             twins["view"] = view
             twins[rank_columns] = 0
+            if prev is not None:
+                twins["rank_m3_prev"] = prev.reindex(twins.qidx).fillna(0).astype(np.int64).to_numpy()
             twins["pool_covered"] = covered.reindex(twins.qidx).fillna(False).to_numpy(bool)
             parts.append(twins)
         base = pd.concat(parts, ignore_index=True)
@@ -274,7 +277,7 @@ def main():
         listed = listed.assign(position=listed.groupby("qidx").cumcount().to_numpy() + 1)
         pc_rank = listed[listed.is_answer.to_numpy(bool)].set_index("qidx").position
         pc_rank = pc_rank.reindex(results.qidx).fillna(0).astype(np.int64).to_numpy()
-        old_rank = results[f"rank_{'m3_prev' if args.baseline_m3 else 'm1'}"].to_numpy()
+        old_rank = results.rank_m1.to_numpy()   # the pool-only rule list (0 on twins), whatever the baseline M3 had
         for rule in ("slots3", "interleave_pool"):
             results[f"rank_{rule}"] = merged_rank(pc_rank, old_rank, rule)
             methods.append(rule)
@@ -288,7 +291,7 @@ def main():
     if args.baseline_m3:
         pair_list = [("m3", "m3_prev")] + pair_list
     if pc_run is not None:
-        pair_list += [("m3", "slots3"), ("slots3", "m3_prev" if args.baseline_m3 else "m1")]
+        pair_list += [("m3", "slots3"), ("slots3", "m1")]
     pairs = {(new, old): paired(results, new, old) for new, old in pair_list}
     rep["paired"] = {f"{n}-{o}": v for (n, o), v in pairs.items()}
     gain = pd.concat(importance, axis=1).mean(axis=1).sort_values(ascending=False)
