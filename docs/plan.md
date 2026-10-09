@@ -168,7 +168,7 @@ LB = f1·A + f2·ρ·B + f3·C
 | 步 | 内容 | 状态 |
 |---|---|---|
 | ① | M2 谱 → 指纹 MLP（`train_m2.py`，GPU，每折约 4 分钟） | ✅ v1（第②类名单不采纳；作为 M3 的特征和 PubChem 通道的打分器） |
-| ② | PubChem 通道（`chem/pubchem.py`、`retrieval/pubchem_channel.py`，两遍 M2 打分）+ B_pc 视图（`eval_pubchem.py`） | ✅ CV 已评估（只在 PubChem 里的第②类，MRR 0.22–0.31）；未接入提交 |
+| ② | PubChem 通道（`chem/pubchem.py`、`retrieval/pubchem_channel.py`，两遍 M2 打分）+ B_pc 视图（`eval_pubchem.py`） | ✅ CV 已评估（只在 PubChem 里的第②类，MRR 0.22–0.31）；2026-10-09 起并入 M3 和提交（`pubchem_cv.py`、`train_m3.py --pubchem`，第 1 遍加 G 选择，B_pc 孪生；代码 3079a90，待运行） |
 | ③ | M3 学出来的排序器（`train_m3.py`，LightGBM，嵌套）替代 M1 规则 | ✅ CV LB_hat 0.417；已接入提交（`ranker/inference.py`，一致性 90/90），提交了 notebook v3 |
 | ④ | 生成候选（按质量差修饰类似物），覆盖第③类 | 之后 |
 | ⑤ | 细节：特征、模型结构、训练、各类阈值和权重；CV 口径校准（密度匹配） | 骨架完成后 |

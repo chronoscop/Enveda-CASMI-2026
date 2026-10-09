@@ -83,7 +83,10 @@ LB 历程：M0 谱库直搜 0.184 → M1 类似物 + 调度规则 0.229 → **M3
 ## 5. 下一步（按顺序；每步一个目标和验收）
 
 1. ✅ **把校准后的公式设为默认**（2026-10-09）：`views.py` 默认 0.161·A_np + 0.191·B_all_dm，M1、M3 的 `rereport.md` 逐位复现上表。
-2. **补完第②类（②b）——基线的最后一块**：
+2. 🔶 **补完第②类（②b）——基线的最后一块**（代码已完成，commit 3079a90；等冒烟和全量运行）：
+   - 设计：PubChem 候选和候选库候选在同一张表里由 M3 排序，特征同口径（in_lib = s_lib = 0，没有来源标记）；第 1 遍取"M2 的 ECFP 部分前 k_m2"∪"类似物得分 G 前 k_g"（默认各 100）；B_pc 是 B 查询的孪生（答案从候选库挪到 PubChem 一侧），训练权重 A 0.15 / B 0.45·(1−π) / B_pc 0.45·π，π = 0.5；合成分数加 f2pc·B_pc_all_dm，f2pc 未知，报 0.064 / 0.191 / 0.382 三档，等提交后反推。
+   - 索引 v2：`artifacts/pubchem_blocks/<key>`（按质量排序、zlib 分块，约 2 GB），单独作为 Kaggle 数据集上传（`scripts/export_pubchem_dataset.py`）。
+   - 原计划的子项：
    - PubChem 候选交给 M3 一起排，特征和候选库内候选同口径（G、M2、质量、in_lib = 0）；
    - 训练和评估都加入 B_pc 查询，并决定它和 B 的混合比例；
    - 第 1 遍粗排的召回（目前一半答案进不了前 100）；
@@ -130,11 +133,15 @@ python scripts/run_cv.py m1 [--max-b-other 2000]                    # M1 阶段 
 python scripts/score_m1.py runs/m1_<UTC> [--m2 runs/m2_<UTC>] --tag <名称>   # 阶段 2：打分、调度、报告（约 1 分钟）
 python scripts/train_m2.py --m1-run runs/m1_<UTC> --final           # M2（GPU，约 30 分钟），--resume runs/m2_<UTC> 续跑
 python scripts/train_m3.py --m1-run runs/m1_<UTC> --m2-run runs/m2_<UTC> --final [--drop-features a,b]   # M3（约 5 分钟）
-python scripts/eval_pubchem.py --m1-run ... --m2-run ... --b-other 1000   # PubChem 通道 CV（约 10 分钟）
+python scripts/build_assets.py pubchem-blocks                     # PubChem 索引 v2（按质量排序、分块压缩，约 10 分钟）
+python scripts/pubchem_cv.py --m1-run ... --m2-run ... [--max-queries 300]   # PubChem 通道跑全部 CV 查询（全量数小时，可 --resume）
+python scripts/train_m3.py ... --pubchem runs/pcx_<UTC> --baseline-m3 runs/m3_<UTC> --final   # M3 + PubChem 候选 + B_pc
+python scripts/report_run.py runs/<run>                              # 按现行口径重出报告（不重算名次）
+python scripts/export_pubchem_dataset.py outputs/datasets/casmi-pubchem-index   # 索引的 Kaggle 数据集目录（硬链接）
 python scripts/check_m3_equivalence.py runs/m3_<UTC> --per-stratum 30     # CV ↔ 提交一致性
 python scripts/export_bundle.py outputs/bundles/casmi-v3-m3 --m1-run runs/m1_<UTC> --m1-tag top300 --m2-run runs/m2_<UTC> --m3-run runs/m3_<UTC> --slug casmi-v3-m0
-python scripts/predict.py --bundle outputs/bundles/casmi-v3-m3 --threads 4 --out outputs/dryrun_m3   # 本地干跑
-python scripts/build_submission.py --bundle outputs/bundles/casmi-v3-m3     # notebook + kernel-metadata.json
+python scripts/predict.py --bundle outputs/bundles/casmi-v3-m3 --threads 4 --out outputs/dryrun_m3   # 本地干跑（--mask-test-pool：答案只能从 PubChem 回来）
+python scripts/build_submission.py --bundle outputs/bundles/casmi-v3-m3 [--pubchem-dataset chronoscop/casmi-pubchem-index]   # notebook + kernel-metadata.json
 $K datasets version -p outputs/bundles/casmi-v3-m3 -m "…"          # 更新 Kaggle 数据集 chronoscop/casmi-v3-m0
 $K kernels push -p build && $K kernels status chronoscop/casmi26-v3-submission
 $K kernels output chronoscop/casmi26-v3-submission -p runs/kaggle_<名称>
