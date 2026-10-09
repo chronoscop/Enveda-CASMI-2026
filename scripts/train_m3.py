@@ -11,8 +11,8 @@ run as m3_features_<m2 run>.parquet).
 
 Nested CV: the model that ranks reported fold k is fitted on the other folds; early stopping uses a
 structure-grouped dev split inside them (components whose hash falls in the first 10%), scored by map@25
-(= MRR@25 with one answer). Query weights give view A and view B the composite's shares (f1, f2rho of
-views.py), equal within each view. Queries whose answer is not in the window are evaluated (rank 0) but
+(= MRR@25 with one answer). Query weights give view A and view B the class weights SELECT_F1 and SELECT_F2
+of views.py, equal within each view. Queries whose answer is not in the window are evaluated (rank 0) but
 not trained on. Outputs runs/m3_<UTC>/: results.parquet, report.md/json, fold_<k>.txt (and final.txt),
 feature importance, config.json.
 """
@@ -30,7 +30,7 @@ import run_cv
 from casmi import paths
 from casmi.assets import available_cpus, read_json, write_json_atomic
 from casmi.chem.pool import load_pool
-from casmi.evaluation.views import F1, F2RHO, markdown, markdown_paired, paired, report
+from casmi.evaluation.views import SELECT_F1, SELECT_F2, attach_density, markdown, markdown_paired, paired, report
 from casmi.data.library import Library
 from casmi.ranker.features import FEATURES, build_features
 from casmi.retrieval.rank import neutral_mass
@@ -48,8 +48,8 @@ def query_weights(queries):
     a = queries.view.eq("A").to_numpy()
     b = queries.view.eq("B").to_numpy()
     w = np.zeros(len(queries))
-    w[a] = F1 / max(a.sum(), 1)
-    w[b] = F2RHO / max(b.sum(), 1)
+    w[a] = SELECT_F1 / max(a.sum(), 1)
+    w[b] = SELECT_F2 / max(b.sum(), 1)
     return w * len(queries)          # mean weight ~1 keeps LightGBM's defaults meaningful
 
 
@@ -165,6 +165,7 @@ def main():
     base = pd.read_parquet(m1_run / f"score_{args.m1_tag}" / "results.parquet")
     base = base[base.qidx.isin(queries.qidx)].reset_index(drop=True)
     results = base.assign(rank_m3=ranks.reindex(base.qidx).fillna(0).astype(np.int64).to_numpy())
+    results = attach_density(results, m1_run / "answer_density.parquet")   # scripts/answer_density.py
     methods = ["mass", "library", "m1", "oracle", "m3"]
     rep = report(results, methods)
     pairs = {(new, old): paired(results, new, old) for new, old in (("m3", "m1"), ("m3", "library"), ("m3", "mass"))}
@@ -181,7 +182,7 @@ def main():
     (out / "report.md").write_text(text, encoding="utf-8")
     write_json_atomic(out / "config.json", {"m1_run": str(m1_run), "m1_tag": args.m1_tag, "m2_run": args.m2_run,
                                             "features": used, "dropped": dropped, "params": PARAMS, "dev_percent": DEV_PERCENT,
-                                            "weights": {"f1": F1, "f2rho": F2RHO}, **run_cv.git_state()})
+                                            "weights": {"f1": SELECT_F1, "f2": SELECT_F2}, **run_cv.git_state()})
     print(text, flush=True)
 
 

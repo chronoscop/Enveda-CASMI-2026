@@ -15,7 +15,7 @@ Rankings scored on the same queries (docs/plan.md §5 views):
 With --m2 runs/m2_<UTC> (scripts/train_m2.py), list 2 also comes in two more orders of its non-library
 structures: by the M2 fingerprint score (c2_m2, dispatcher m1_m2) and by the rank sum of G and the M2
 score (c2_mix, dispatcher m1_mix; oracle_mix is its diagnostic upper bound).
-Dispatcher parameters are chosen per reported fold on the other folds (f1*A_all + f2rho*B_tims); the rule
+Dispatcher parameters are chosen per reported fold on the other folds (SELECT_F1*A_all + SELECT_F2*B_tims); the rule
 chosen on all folds is recorded as `final_rule` for the submission.
 """
 import argparse
@@ -29,7 +29,7 @@ import pandas as pd
 import run_cv
 from casmi.assets import available_cpus, read_json, write_json_atomic
 from casmi.chem.pool import load_pool
-from casmi.evaluation.views import F1, F2RHO, markdown, markdown_paired, paired, report
+from casmi.evaluation.views import SELECT_F1, SELECT_F2, attach_density, markdown, markdown_paired, paired, report
 from casmi.retrieval.fusion import (ScoreParams, answer_ranks, class1_order, class2_order, dispatch, dispatch_grid,
                                     dispatch_ranks, nested_dispatch, position, select_dispatch)
 from casmi.retrieval.m1 import analog_score_vector
@@ -40,8 +40,8 @@ METHODS = ("mass", "library", "c2", "gate_mass", "gate", "m1", "oracle")
 def choose(frame, grid, a_mask, b_mask):
     """Nested over folds when there are several; a single-fold run selects in-sample (flagged as such)."""
     if frame.fold.nunique() >= 2:
-        return (*nested_dispatch(frame, grid, F1, F2RHO, a_mask, b_mask), True)
-    rule, _ = select_dispatch(frame, np.ones(len(frame), bool), grid, F1, F2RHO, a_mask, b_mask)
+        return (*nested_dispatch(frame, grid, SELECT_F1, SELECT_F2, a_mask, b_mask), True)
+    rule, _ = select_dispatch(frame, np.ones(len(frame), bool), grid, SELECT_F1, SELECT_F2, a_mask, b_mask)
     args = [frame[c].to_numpy() for c in ("s_star", "r1", "r2", "m1", "m2")]
     return dispatch_ranks(*args, rule), {int(frame.fold.iat[0]): rule}, False
 
@@ -142,7 +142,7 @@ def main():
     gate_mass, rules_gate_mass, nested = choose(variant_frame(frame, "mass"), dispatch_grid(merge=False), a_mask, b_mask)
     gate, rules_gate, _ = choose(frame, dispatch_grid(merge=False), a_mask, b_mask)
     m1, rules_m1, _ = choose(frame, dispatch_grid(merge=True), a_mask, b_mask)
-    final_rule, final_value = select_dispatch(frame, np.ones(n, bool), dispatch_grid(merge=True), F1, F2RHO, a_mask, b_mask)
+    final_rule, final_value = select_dispatch(frame, np.ones(n, bool), dispatch_grid(merge=True), SELECT_F1, SELECT_F2, a_mask, b_mask)
     results = frame.assign(rank_library=frame.r1, rank_c2=frame.r2, rank_gate_mass=gate_mass, rank_gate=gate, rank_m1=m1,
                            rank_oracle=np.where(frame.view.eq("A"), frame.r1, frame.r2))
     rules = {"gate_mass": rules_gate_mass, "gate": rules_gate, "m1": rules_m1}
@@ -152,12 +152,13 @@ def main():
         for v in ("m2", "mix"):
             vf = variant_frame(frame, v)
             ranks_v, rules[f"m1_{v}"], _ = choose(vf, dispatch_grid(merge=True), a_mask, b_mask)
-            final_rules[f"m1_{v}"], _ = select_dispatch(vf, np.ones(n, bool), dispatch_grid(merge=True), F1, F2RHO, a_mask, b_mask)
+            final_rules[f"m1_{v}"], _ = select_dispatch(vf, np.ones(n, bool), dispatch_grid(merge=True), SELECT_F1, SELECT_F2, a_mask, b_mask)
             results[f"rank_c2_{v}"] = frame[f"r2_{v}"]
             results[f"rank_m1_{v}"] = ranks_v
         results["rank_oracle_mix"] = np.where(frame.view.eq("A"), frame.r1, frame.r2_mix)
         methods += ["c2_m2", "c2_mix", "m1_m2", "m1_mix", "oracle_mix"]
     check_method = "m1_mix" if m2 is not None else "m1"
+    results = attach_density(results, run / "answer_density.parquet")   # scripts/answer_density.py: density-matched B
     rep = report(results, methods)
     pair_list = [("m1", "mass"), ("m1", "library"), ("m1", "gate"), ("gate", "gate_mass"), ("c2", "mass")]
     if m2 is not None:
@@ -191,7 +192,7 @@ def main():
     write_json_atomic(out / "report.json", rep)
     title = f"M1 CV report — {run.name} / {out.name}"
     text = markdown({m: rep[m] for m in methods}, title)
-    text += "\nPaired differences (reciprocal rank, component bootstrap 95% CI; composite = f1·ΔA_np + f2ρ·ΔB_tims_np, joint):\n\n"
+    text += "\nPaired differences (reciprocal rank, component bootstrap 95% CI; composites as above, joint bootstrap):\n\n"
     text += markdown_paired(pairs)
     text += f"\nDispatcher selection: {rep['dispatcher_selection']}. Rules per reported fold:\n\n"
     for name in rules:
