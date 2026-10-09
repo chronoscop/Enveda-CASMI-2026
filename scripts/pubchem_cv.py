@@ -13,8 +13,9 @@ exclusion set. For a B query the answer's leakage component is not excluded and 
   A     pool window + PubChem list (all decoys);
   B     pool window + PubChem list without the marked rows (all decoys; the answer is in the pool);
   B_pc  pool window without the answer component + the full PubChem list (the answer can only come from here).
-Queries are processed in mass order within chunks (isomers share windows and caches); chunks run in a
-shuffled order and each is written when done, so a stopped run resumes and a partial run is a sample.
+Queries are processed in mass order within chunks (isomers share windows and caches); the heaviest 5% of
+chunks start first (their pass 2 is slowest), the rest run in a shuffled order, and each chunk is written
+when done, so a stopped run resumes.
 Outputs runs/pcx_<UTC>/: chunks/, logits.npy, then candidates.parquet (query x PubChem structure, no
 fingerprints), structures.parquet (one row per official key: record fields, fingerprints, pc_id),
 queries.parquet (window, pass-1 ranks of the answer, timing), report.md, config.json.
@@ -277,7 +278,11 @@ def main():
         items.append((int(q.qidx), masses[i], logits[i], a_ids, a_sims, list(allowed), q.official_key, answer_smiles))
     order = np.argsort(queries.mass.to_numpy(), kind="stable")
     chunks = [order[s:s + config["chunk_size"]] for s in range(0, len(order), config["chunk_size"])]
-    todo = [k for k in np.random.default_rng(0).permutation(len(chunks)) if not (out / "chunks" / f"q_{k:05d}.parquet").is_file()]
+    # The heaviest chunks first (pass 2 on 900-1,500 Da structures is 10-20x slower: the full run of
+    # 2026-10-09 waited ~1 h on one worker for the last of them), then the rest in a shuffled order.
+    heavy = max(1, len(chunks) // 20)
+    sequence = list(range(len(chunks) - heavy, len(chunks)))[::-1] + list(np.random.default_rng(0).permutation(len(chunks) - heavy))
+    todo = [int(k) for k in sequence if not (out / "chunks" / f"q_{k:05d}.parquet").is_file()]
     print(f"{len(chunks)} chunks of up to {config['chunk_size']} queries; {len(todo)} to do", flush=True)
     workers = args.workers or available_cpus()
     limit_child_threads()
