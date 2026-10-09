@@ -4,6 +4,7 @@ On RunPod the repo is cloned onto the network volume (/workspace/casmi26), so al
 these persist across pods. Override with CASMI_DATA_DIR, CASMI_ARTIFACTS_DIR or
 CASMI_RUNS_DIR. Inside a Kaggle notebook competition files are found under /kaggle/input.
 """
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 
@@ -33,6 +34,21 @@ def artifacts_dir():
 def runs_dir():
     """One folder per experiment run: config, checkpoints, OOF predictions, reports."""
     return _env("CASMI_RUNS_DIR", repo_root() / "runs")
+
+
+def new_run_dir(prefix):
+    """runs/<prefix>_<UTC second>, created atomically: runs started in the same second (two queues launched
+    together on 2026-10-09 shared one directory) get the suffixes _2, _3, ..."""
+    base = runs_dir() / f"{prefix}_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
+    base.parent.mkdir(parents=True, exist_ok=True)
+    for i in range(1, 1000):
+        path = base if i == 1 else base.with_name(f"{base.name}_{i}")
+        try:
+            path.mkdir()
+            return path
+        except FileExistsError:
+            continue
+    raise RuntimeError(f"Could not create a new run directory next to {base}")
 
 
 def competition_file(name, override_dir=None):

@@ -20,7 +20,6 @@ per row of the M1 run's candidates.parquet: the Bernoulli log-likelihood ranking
 bundle's mean logits), config.json. Then: python scripts/score_m1.py <m1 run> --m2 runs/m2_<UTC>.
 """
 import argparse
-from datetime import datetime, timezone
 import json
 from pathlib import Path
 import time
@@ -98,8 +97,7 @@ def main():
         if not args.m1_run:
             raise SystemExit("--m1-run is required")
         params = TrainParams(**{f: getattr(args, f) for f in TrainParams().as_dict()})
-        out = paths.runs_dir() / f"m2_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
-        out.mkdir(parents=True, exist_ok=True)
+        out = paths.new_run_dir("m2")
     if not torch.cuda.is_available():
         raise SystemExit("M2 training expects the GPU")
     device = torch.device("cuda")

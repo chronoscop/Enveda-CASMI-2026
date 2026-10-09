@@ -24,7 +24,6 @@ B_pc. Reported next to M3: m3_prev (--baseline-m3, the M3 being replaced) and fi
 with the PubChem list in M2 order (slots3, interleave_pool: the rule-based way to add a channel).
 """
 import argparse
-from datetime import datetime, timezone
 import json
 from pathlib import Path
 import time
@@ -119,8 +118,7 @@ def main():
     pi = args.pi if args.pubchem else 0.0
     used = [f for f in FEATURES if f not in dropped and (args.pubchem or f not in PUBCHEM_FEATURES)]
     started = time.monotonic()
-    out = paths.runs_dir() / f"m3_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
-    out.mkdir(parents=True, exist_ok=True)
+    out = paths.new_run_dir("m3")
     print("Run directory:", out, flush=True)
     log = lambda *a, **k: print(*a, flush=True)   # noqa: E731
     m1_run = Path(args.m1_run)

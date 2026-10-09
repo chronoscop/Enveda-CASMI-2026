@@ -22,7 +22,6 @@ queries.parquet (window, pass-1 ranks of the answer, timing), report.md, config.
 """
 import argparse
 import concurrent.futures
-from datetime import datetime, timezone
 import json
 import multiprocessing
 import os
@@ -238,8 +237,7 @@ def main():
         index_dir = asset_dir("pubchem_blocks", B.pubchem_blocks_spec(cfg))
         if not is_complete(index_dir):
             raise SystemExit("Build the PubChem block index first: python scripts/build_assets.py pubchem-blocks")
-        out = paths.runs_dir() / f"pcx_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
-        out.mkdir(parents=True, exist_ok=True)
+        out = paths.new_run_dir("pcx")
         config = {"m1_run": args.m1_run, "m2_run": args.m2_run, "index_dir": str(index_dir),
                   "channel": {"k_m2": args.k_m2, "k_g": args.k_g, "ppm": 10.0, "max_window": 50000},
                   "chunk_size": args.chunk_size, "max_queries": args.max_queries, **run_cv.git_state()}
