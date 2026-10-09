@@ -52,13 +52,19 @@ PARAMS = {"objective": "lambdarank", "metric": "map", "eval_at": [25], "learning
           "lambdarank_truncation_level": 30, "verbosity": -1, "seed": 0, "deterministic": True, "force_row_wise": True}
 
 
-def query_weights(queries, pi=0.0):
-    """View A gets SELECT_F1, view B SELECT_F2·(1 - pi), view B_pc SELECT_F2·pi; equal within a view."""
+def query_weights(queries, pi=0.0, density=None):
+    """View A gets SELECT_F1, view B SELECT_F2·(1 - pi), view B_pc SELECT_F2·pi; equal within a view, or, with
+    density (per query, aligned with queries), in proportion to it within B and B_pc: the answers' analog-density
+    weights of scripts/answer_density.py, so training sees class 2 at the test's analog density."""
     view = queries.view.to_numpy()
     w = np.zeros(len(queries))
     for name, share in (("A", SELECT_F1), ("B", SELECT_F2 * (1 - pi)), ("B_pc", SELECT_F2 * pi)):
         mask = view == name
-        w[mask] = share / max(mask.sum(), 1)
+        if density is not None and name != "A":
+            d = np.asarray(density, np.float64)[mask]
+            w[mask] = share * d / max(d.sum(), 1e-12)
+        else:
+            w[mask] = share / max(mask.sum(), 1)
     return w * len(queries)          # mean weight ~1 keeps LightGBM's defaults meaningful
 
 
@@ -110,6 +116,8 @@ def main():
     parser.add_argument("--pc-k-g", type=int, default=100, help="PubChem rows picked by the top k of s_g (at most the run's)")
     parser.add_argument("--pi", type=float, default=0.5, help="with --pubchem: share of class 2's training weight on B_pc")
     parser.add_argument("--baseline-m3", help="earlier M3 run, reported as m3_prev (paired comparison)")
+    parser.add_argument("--density-weights", action="store_true",
+                        help="weight class-2 queries (B, B_pc) by their answers' analog-density weights (answer_density.py)")
     args = parser.parse_args()
     dropped = [f for f in args.drop_features.split(",") if f]
     unknown = sorted(set(dropped) - set(FEATURES))
@@ -185,7 +193,13 @@ def main():
     dev_component = {c: stable_hash(c, DEV_SEED) % 100 < DEV_PERCENT for c in pd.unique(component)}
     features["dev"] = pd.Series(component).map(dev_component).to_numpy(dtype=bool)
     has_answer = features.groupby("qidx").is_answer.transform("any").to_numpy()
-    weights_by_q = pd.Series(query_weights(queries, pi), index=queries.qidx.to_numpy())
+    density = None
+    if args.density_weights:
+        table = pd.read_parquet(m1_run / "answer_density.parquet", columns=["qidx", "w_B_all"]).set_index("qidx").w_B_all
+        density = table.reindex(queries.qidx_base).fillna(0.0).to_numpy()
+        log(f"Density weights: class-2 queries with weight > 0: {(density > 0).sum():,}; effective n in view B "
+            f"{density[queries.view.eq('B').to_numpy()].sum() ** 2 / max((density[queries.view.eq('B').to_numpy()] ** 2).sum(), 1e-12):,.0f}")
+    weights_by_q = pd.Series(query_weights(queries, pi, density), index=queries.qidx.to_numpy())
     ranks = pd.Series(0, index=queries.qidx.to_numpy(), dtype=np.int64)
     top1 = pd.Series(-1, index=queries.qidx.to_numpy(), dtype=np.int64)
     importance, best_iterations = [], {}
@@ -264,7 +278,7 @@ def main():
     (out / "report.md").write_text(text, encoding="utf-8")
     write_json_atomic(out / "config.json", {"m1_run": str(m1_run), "m1_tag": args.m1_tag, "m2_run": args.m2_run,
                                             "features": used, "dropped": dropped, "params": PARAMS, "dev_percent": DEV_PERCENT,
-                                            "weights": {"f1": SELECT_F1, "f2": SELECT_F2, "pi": pi},
+                                            "weights": {"f1": SELECT_F1, "f2": SELECT_F2, "pi": pi, "density": bool(args.density_weights)},
                                             "pubchem": ({"run": str(pc_run), "k_m2": args.pc_k_m2, "k_g": args.pc_k_g, "n_pool": n_pool}
                                                         if pc_run is not None else None),
                                             "baseline_m3": args.baseline_m3, **run_cv.git_state()})

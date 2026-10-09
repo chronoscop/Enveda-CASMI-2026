@@ -65,3 +65,17 @@ def test_query_weights_split_class_two():
     assert np.isclose(by_view["A"], 0.15 / 0.6) and np.isclose(by_view["B"], 0.225 / 0.6) and np.isclose(by_view["B_pc"], 0.225 / 0.6)
     w0 = module.query_weights(queries[queries.view != "B_pc"], pi=0.0)
     assert np.isclose(w0[:2].sum() / w0.sum(), 0.25)
+
+
+def test_query_weights_by_density():
+    root = Path(__file__).resolve().parents[1] / "scripts"
+    sys.path.insert(0, str(root))
+    spec = importlib.util.spec_from_file_location("train_m3", root / "train_m3.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    queries = pd.DataFrame({"view": ["A", "B", "B", "B_pc", "B_pc"]})
+    w = module.query_weights(queries, pi=0.5, density=np.array([0.0, 3.0, 1.0, 3.0, 1.0]))
+    total = w.sum()
+    assert np.isclose(w[0] / total, 0.15 / 0.6)                          # view totals unchanged
+    assert np.isclose(w[1] / w[2], 3.0) and np.isclose(w[3] / w[4], 3.0)  # within a view: by density
+    assert np.isclose((w[1] + w[2]) / total, 0.225 / 0.6)
