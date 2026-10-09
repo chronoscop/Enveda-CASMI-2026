@@ -2,8 +2,17 @@
 
 Every feature is fold-safe: library similarities, fold-library membership and analog lists come from
 the M1 stage-1 run (computed under each query's fold mask), M2 scores from the fold model trained
-without the query's fold. Source flags (in_coconut, annotation level, ...) are not features
-(docs/plan.md §5.2).
+without the query's fold. Source flags of pool structures (in_coconut, annotation level, ...) are not
+features (docs/plan.md §5.2): the CV's class composition would make them spurious.
+
+One source feature is used: pubchem = the candidate came from the PubChem channel (not in train ∪ COCONUT).
+Without it the ranker cannot express that, at equal evidence, a pool structure is far more likely to be a
+test molecule than an arbitrary PubChem compound, and ~150 PubChem decoys per query cost view B a third of
+its MRR (smoke test, 2026-10-09). Its CV distribution is not an accident of the CV construction but set
+explicitly by pi, the assumed share of PubChem-only class-2 answers (B_pc twins vs B, train_m3.py), which
+is calibrated against the leaderboard. With it come G and M2 ranks / gaps within the candidate's own
+source (*_src), because the merged ranks change meaning once PubChem decoys join: the pool's best G
+candidate (the strongest signal of the pool-only ranker) may rank 15th among all candidates.
 
 Candidate features: s_lib (best library similarity of its own reference spectra), in_lib, gap to the
 best library candidate, G (max over analogs other than itself of s_a * Tanimoto), its own hybrid
@@ -19,9 +28,12 @@ import pandas as pd
 
 from ..retrieval.fusion import tanimoto_packed
 
+# With PubChem candidates only (train_m3.py --pubchem): the source feature, and G / M2 ranks and gaps within
+# the candidate's own source, so a pool candidate keeps the within-pool information the pool-only ranker had.
+PUBCHEM_FEATURES = ["pubchem", "g_gap_src", "g_rank_src", "m2_gap_src", "m2_rank_src"]
 FEATURES = ["s_lib", "in_lib", "lib_gap", "lib_rank", "g", "g_gap", "g_rank", "self_hybrid", "m2", "m2_gap", "m2_rank",
             "m2_z", "mass_ppm", "mass_rank", "formula_rank", "formula_size", "heavy_atoms",
-            "q_s_star", "q_top_analog", "q_n_candidates", "q_n_spectra", "q_tims", "q_mass"]
+            "q_s_star", "q_top_analog", "q_n_candidates", "q_n_spectra", "q_tims", "q_mass", *PUBCHEM_FEATURES]
 
 
 def _ranges(sorted_qidx, query_ids):
@@ -67,7 +79,8 @@ def build_features(queries, candidates, analogs, pool, ecfp, m2=None, log=print)
                       "s_lib": candidates.s_lib.to_numpy(np.float32), "in_lib": candidates.in_lib.to_numpy(np.int8),
                       "g": g, "self_hybrid": own, "mass_ppm": candidates.mass_ppm.to_numpy(np.float32),
                       "m2": (np.asarray(m2, np.float32) if m2 is not None else np.full(len(candidates), np.nan, np.float32)),
-                      "formula": pool.formula.to_numpy()[cand_ids], "heavy_atoms": pool.heavy_atoms.to_numpy()[cand_ids]})
+                      "formula": pool.formula.to_numpy()[cand_ids], "heavy_atoms": pool.heavy_atoms.to_numpy()[cand_ids],
+                      "pubchem": (pool.pubchem.to_numpy()[cand_ids] if "pubchem" in pool else np.zeros(len(cand_ids))).astype(np.int8)})
     grouped = f.groupby("qidx", sort=False)
     f["lib_gap"] = grouped.s_lib.transform("max") - f.s_lib
     f["lib_rank"] = grouped.s_lib.rank(ascending=False, method="min").astype(np.float32)
@@ -77,6 +90,11 @@ def build_features(queries, candidates, analogs, pool, ecfp, m2=None, log=print)
     f["m2_rank"] = grouped.m2.rank(ascending=False, method="min").astype(np.float32)
     std = grouped.m2.transform("std").replace(0, np.nan)
     f["m2_z"] = ((f.m2 - grouped.m2.transform("mean")) / std).fillna(0.0).astype(np.float32)
+    by_source = f.groupby(["qidx", "pubchem"], sort=False)
+    f["g_gap_src"] = by_source.g.transform("max") - f.g
+    f["g_rank_src"] = by_source.g.rank(ascending=False, method="min").astype(np.float32)
+    f["m2_gap_src"] = by_source.m2.transform("max") - f.m2
+    f["m2_rank_src"] = by_source.m2.rank(ascending=False, method="min").astype(np.float32)
     f["mass_rank"] = grouped.mass_ppm.rank(method="min").astype(np.float32)
     formula_err = f.groupby(["qidx", "formula"], sort=False).mass_ppm.transform("min")
     f["formula_size"] = f.groupby(["qidx", "formula"], sort=False).pool_id.transform("size").astype(np.float32)

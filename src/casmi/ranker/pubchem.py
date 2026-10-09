@@ -5,7 +5,7 @@ with pool_id = n_pool + pc_id, where pc_id indexes a table of PubChem structures
 SMILES, formula, heavy atoms, packed ECFP4 / MACCS). It has no reference spectra in the library, so s_lib = 0
 and in_lib = 0, as for a pool structure without spectra; its M2 score and mass error come from the channel.
 ranker.features.build_features then computes every feature with the pool's definitions on the extended
-arrays; nothing marks the source (docs/plan.md §5.2).
+arrays, plus the source feature pubchem (see ranker/features.py for why that one is allowed).
 
 View B_pc (CV only): a twin of each B query, qidx + TWIN_OFFSET, whose pool candidates lose the answer's
 leakage component and whose PubChem list keeps it, i.e. the answer can only come from PubChem.
@@ -20,8 +20,10 @@ POOL_ROW_COLUMNS = ["qidx", "pool_id", "s_lib", "mass_ppm", "in_lib", "is_answer
 
 
 def extended_pool(pool, pool_ecfp, structures):
-    """(frame with formula and heavy_atoms, packed ECFP4 array) indexed by pool id, then n_pool + pc_id."""
-    frame = pd.concat([pool[["formula", "heavy_atoms"]], structures[["formula", "heavy_atoms"]]], ignore_index=True)
+    """(frame with formula, heavy_atoms and pubchem (the source feature: 1 for PubChem structures), packed
+    ECFP4 array) indexed by pool id, then n_pool + pc_id."""
+    frame = pd.concat([pool[["formula", "heavy_atoms"]].assign(pubchem=0), structures[["formula", "heavy_atoms"]].assign(pubchem=1)],
+                      ignore_index=True)
     if not len(structures):
         return frame, np.asarray(pool_ecfp)
     pc_ecfp = np.frombuffer(b"".join(structures.ecfp.tolist()), np.uint8).reshape(len(structures), -1)

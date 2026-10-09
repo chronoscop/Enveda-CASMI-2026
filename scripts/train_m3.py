@@ -39,7 +39,7 @@ from casmi.assets import available_cpus, read_json, write_json_atomic
 from casmi.chem.pool import load_pool
 from casmi.evaluation.views import SELECT_F1, SELECT_F2, attach_density, markdown, markdown_paired, paired, report
 from casmi.data.library import Library
-from casmi.ranker.features import FEATURES, build_features
+from casmi.ranker.features import FEATURES, PUBCHEM_FEATURES, build_features
 from casmi.ranker.pubchem import TWIN_OFFSET, extended_pool, merge_candidates, pubchem_rows, select_pubchem, twin_queries
 from casmi.retrieval.pubchem_channel import merged_rank
 from casmi.retrieval.rank import neutral_mass
@@ -116,8 +116,8 @@ def main():
     unknown = sorted(set(dropped) - set(FEATURES))
     if unknown:
         raise SystemExit(f"Unknown features: {unknown}")
-    used = [f for f in FEATURES if f not in dropped]
     pi = args.pi if args.pubchem else 0.0
+    used = [f for f in FEATURES if f not in dropped and (args.pubchem or f not in PUBCHEM_FEATURES)]
     started = time.monotonic()
     out = paths.runs_dir() / f"m3_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
     out.mkdir(parents=True, exist_ok=True)
@@ -167,8 +167,11 @@ def main():
         log(f"PubChem rows {len(pc_rows):,} (k_m2 {args.pc_k_m2}, k_g {args.pc_k_g}); queries {len(queries):,} incl. "
             f"{int(queries.view.eq('B_pc').sum()):,} B_pc twins; candidate rows {len(merged):,}")
     queries = queries.sort_values("qidx").reset_index(drop=True)
-    if cache.is_file() and not args.sample_queries:
-        features = pd.read_parquet(cache)
+    features = pd.read_parquet(cache) if cache.is_file() and not args.sample_queries else None
+    if features is not None and not set(used) <= set(features.columns):
+        log("Feature cache lacks", sorted(set(used) - set(features.columns)), "- recomputing:", cache)
+        features = None
+    if features is not None:
         if not (features.qidx.to_numpy() == merged.qidx.to_numpy()).all() or not (features.pool_id.to_numpy() == merged.pool_id.to_numpy()).all():
             raise SystemExit(f"Feature cache {cache} is not aligned with the candidate table; delete it")
         log("Features from cache:", cache)

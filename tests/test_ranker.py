@@ -50,3 +50,24 @@ def test_build_features_with_non_contiguous_query_ids():
     pool = pd.DataFrame({"formula": ["A"] * 6, "heavy_atoms": np.zeros(6, np.int32)})
     f = build_features(queries, candidates, analogs, pool, ecfp, log=lambda *a, **k: None)
     assert f.g.tolist() == [0.0, np.float32(0.7)]       # query 42's analog (twin of candidate 2), none for query 7
+
+
+def test_source_feature_and_within_source_ranks():
+    rng = np.random.default_rng(3)
+    ecfp = _fp(rng, 7)
+    queries = pd.DataFrame({"qidx": [0], "s_star": [0.3], "top_analog_sim": [0.8], "n_candidates": [2], "n_spectra": [1],
+                            "mass": [300.0], "query_instrument": ["timstof"]})
+    # pool ids 0, 1 and PubChem structures 2, 3 (pubchem = 1); M2 scores make a PubChem structure the overall best
+    candidates = pd.DataFrame({"qidx": [0, 0, 0, 0], "pool_id": [0, 1, 2, 3], "s_lib": [0.0] * 4, "mass_ppm": [1.0] * 4,
+                               "in_lib": [False] * 4, "is_answer": [True, False, False, False]})
+    analogs = pd.DataFrame({"qidx": [0], "pool_id": [6], "sim": np.array([0.8], np.float32)})
+    pool = pd.DataFrame({"formula": ["A"] * 7, "heavy_atoms": np.zeros(7, np.int32), "pubchem": [0, 0, 1, 1, 0, 0, 0]})
+    f = build_features(queries, candidates, analogs, pool, ecfp, m2=np.array([2.0, 1.0, 5.0, 0.5]), log=lambda *a, **k: None)
+    assert f.pubchem.tolist() == [0, 0, 1, 1]
+    assert f.m2_rank.tolist() == [2.0, 3.0, 1.0, 4.0]            # merged: the PubChem structure is first
+    assert f.m2_rank_src.tolist() == [1.0, 2.0, 1.0, 2.0]        # within source: pool 0 is still the pool's best
+    assert f.m2_gap_src.tolist() == [0.0, 1.0, 0.0, 4.5]
+    assert (f.g_rank_src.to_numpy()[:2] <= 2).all() and set(f.g_rank_src.tolist()[2:]) <= {1.0, 2.0}
+    no_source = build_features(queries, candidates, analogs, pool.drop(columns=["pubchem"]), ecfp,
+                               m2=np.array([2.0, 1.0, 5.0, 0.5]), log=lambda *a, **k: None)
+    assert no_source.m2_rank_src.tolist() == no_source.m2_rank.tolist()   # one source: the same as the merged ranks
