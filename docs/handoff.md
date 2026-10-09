@@ -1,161 +1,141 @@
-# 交接：当前状态与下一步（2026-10-09 15:45 UTC）
+# 交接：当前状态与下一步（2026-10-09 22:00 UTC = 亚利桑那 15:00）
 
-新会话先读：`CLAUDE.md` → 本文 → `docs/plan.md`（重点第 9 节）→ `docs/experiments.md`，以及 Claude 的记忆目录。
+新会话先读：`CLAUDE.md` → 本文 → `docs/experiments.md`（全部实验数字）→ `docs/plan.md`（重点 §5、§9），以及 Claude 的记忆目录。用户在亚利桑那（UTC−7，无夏令时），日志和 pod 用 UTC。
 
 ## 0. 一句话
 
-**第①类和"候选库内的第②类"已经端到端跑通并提交**：当前提交 M3，public LB **0.251**。第②类中"只在 PubChem 里"的那一半，通道已经建好、在 CV 上评估过，但还没接进提交。第③类还没开始。
+**三类分子的完整框架都已搭好并在 CV 上跑通**：谱库直搜（①）、候选库排序（②a）、PubChem 候选（②b）、类似物编辑生成（③），由同一个 M3 排序器一起排。已提交的版本覆盖①②，**public LB 0.258**。现在主攻的是指纹模型：M5 Transformer 大模型（第 0 折 dev MRR 0.650，MLP 0.469），正在训，训完自动跑出新的完整 CV，然后做第一次"三类齐全"的提交。
 
-## 1. 对照最初的计划：做到哪了
+## 1. 各类进度
 
-决定（2026-10-08）：**先做第①②类，第③类放最后**。官方分类：①结构有公开参考谱；②没有公开谱，但结构在 PubChem 或 COCONUT 里；③不在 PubChem 里。
-
-| 类别 | 需要什么 | 状态 |
-|---|---|---|
-| ① 有参考谱 | 谱库直搜 + 排序 | ✅ 完成。CV A_np 0.876，A_all 0.929 |
-| ②a 答案在我们的候选库（train ∪ COCONUT） | 候选库内排序：类似物 + M2 + M3 | ✅ 完成。CV B_tims_np 0.636，B_other 0.657，按近亲密度加权后的 B 0.557 |
-| ②b 答案只在 PubChem | PubChem 候选通道 + 让 M3 一起排 | 🔶 通道建好，CV 上单独评估：MRR 0.22（NP timsTOF）到 0.31。**没进提交，也没交给 M3 一起排** |
-| ③ 不在 PubChem | 生成候选（按质量差修饰类似物） | ❌ 没开始 |
-
-**第①②类的基线 ≈ 80%：只差 ②b 的接入。** 这是下一步的第一件事（第 5 节）。
-
-LB 历程：M0 谱库直搜 0.184 → M1 类似物 + 调度规则 0.229 → **M3 学出来的排序器 0.251**。
-
-## 2. 当前提交的流水线（notebook `chronoscop/casmi26-v3-submission` v3，Kaggle 上 8.3 分钟）
-
-```
-每个分子 1–16 张谱（前体 m/z、adduct、碰撞能量、仪器）
- 1 清洗：按官方测试规则（去掉 > 前体+2 Da 的峰，基峰归一化）；检索视图：1% 噪声、0.05 Da 质心、去前体峰、熵加权
- 2 候选：候选库 train ∪ COCONUT（709,867 个中性、单组分、100–1500 Da 的结构），取前体+adduct 中性质量 ±10 ppm 以内
- 3 谱库直搜：熵相似度 vs 254 万张训练谱（按分子式质量建索引）→ 每个候选 s_lib，每个查询 s*（窗口内最高）
- 4 类似物检索：Flash Entropy hybrid（碎片 + 中性丢失）倒排索引，覆盖全库（±200 Da）→ 前 300 个类似物结构
-      → G(c) = max_a s_a × Tanimoto_ECFP4(c, a)
- 5 M2：谱 → 指纹 MLP，预测 ECFP4+MACCS 的 logits → 候选得分 z·logit（伯努利似然）
- 6 M3：LightGBM LambdaRank，23 个特征 → 最终前 25 名
-```
-
-一致性保证：CV 和提交调用同一套函数（`retrieval/m1.py`、`ranker/inference.py`）。CV ↔ 提交的一致性检查 90/90；Kaggle 输出和本地干跑逐字节相同。
-
-## 3. 模型的结构和训练（现状）
-
-### M2 谱 → 指纹（神经网络，GPU）—— `models/features.py`、`models/fingerprint.py`、`scripts/train_m2.py`
-- **输入**：1,500 个碎片箱（1 Da，偏移 0.2）+ 1,000 个中性丢失箱。只用 ≥ 1% 基峰的峰，强度取 sqrt，再除以最大的碎片箱。另加 23 维条件向量：adduct 独热 10+1、极性、仪器族 5+1、碰撞能量（是否合并、min/100、max/100、有无）、前体 m/z/1000。
-- **结构**：MLP 2523 → 2048 → 2048 → 2215，每层 LayerNorm + GELU + Dropout 0.2，约 1,400 万参数。输出 ECFP4（2048 位）+ MACCS（167 位）的 logits。
-- **目标**：官方规范互变异构体的指纹（候选库数组）。
-- **训练**：BCE；AdamW（lr 1e-3，wd 1e-4）；batch 1024；cosine 退火，前 500 步 warmup；最多 20 个 epoch，dev 上 4 个 epoch 没提升就停；bf16；数据全部放在 A40 显存里。每个 epoch 约 12 秒，约 192 万张谱（单体 adduct、结构在候选库里）。
-- **嵌套**：报告第 k 折时，用在两个角色种子下都可用的行训练。dev 是 5% 的组件（按哈希），每个结构取 1 张谱，COCONUT 结构和其他结构各最多 2,500 张，用 ±10 ppm 候选里的 MRR@25 选 epoch。5 个折模型用于 CV，`final` 模型（全部数据训练）用于提交。
-- **结果**：最好的 epoch 在 16–19（训到第 20 个还在缓慢提升），dev MRR 0.46–0.48。**偏弱**：在任何近亲密度下都不如类似物得分 G，所以只作为 M3 的特征和 PubChem 通道的打分器。
-- 运行目录 `runs/m2_20261008T210853Z`（`fold_k/best.pt`、`final/best.pt`、`m2_scores.parquet`）。
-
-### M3 排序器（LightGBM LambdaRank，CPU）—— `ranker/features.py`、`ranker/inference.py`、`scripts/train_m3.py`
-- **样本**：每个（查询，窗口候选）一行；26,473 个 CV 查询，约 240 万行。标签：是否是答案。
-- **23 个特征**：
-  - 候选层：s_lib、in_lib（候选在该折谱库里有没有谱）、lib_gap、lib_rank、g、g_gap、g_rank、self_hybrid、m2、m2_gap、m2_rank、m2_z、mass_ppm、mass_rank、formula_rank、formula_size、heavy_atoms。
-  - 查询层：q_s_star、q_top_analog、q_n_candidates、q_n_spectra、q_tims、q_mass（观测质量）。
-- **参数**：lambdarank，评估 map@25（只有一个答案时等于 MRR@25）；lr 0.05，num_leaves 31，min_data_in_leaf 100，特征和样本采样 0.8，截断 30；在 10% 组件的 dev 上早停（100 轮）。查询权重：A 视图合计 0.15，B 视图合计 0.45。
-- **嵌套**：5 个折模型（各自只用其余 4 折训练）出 CV；final 模型（约 300 棵树）用于提交。整个训练约 5 分钟。
-- **特征重要性**：g_gap 远远领先，其次 g_rank、m2_z、in_lib、g、m2_gap、q_tims。
-- **已知问题**：q_tims 是 CV 构造带来的假信号（CV 里 timsTOF 查询 90% 是第①类）。去掉它以后 A_np 从 0.876 跌到 0.653，因为模型改用"像不像天然产物"来判断类别，而 CV 里第①类多是合成分子。根治办法见第 5 节第 3 步。
-- 运行目录 `runs/m3_20261008T221721Z`（`fold_k.txt`、`final.txt`、`report.md`）。
-
-### 不学习的部分（固定参数）
-- 熵相似度：容差 0.02 Da，熵加权。
-- 类似物：容差 0.02、窗口 ±200 Da、相似度下限 0.05、每张查询谱保留 2,000 张库谱、每个查询束保留 300 个结构；G 用 max 聚合、p = 1、前 300 个类似物。
-- 候选窗口 ±10 ppm（没有候选时放宽到 30 ppm）。
-
-## 4. CV 体系和分数
-
-- **视图**：A = 第①类（2,509 个 timsTOF 查询，其中 250 个 NP）；B = 第②类且答案在 COCONUT 里（23,964 个，其中 timsTOF 292 个）；C = 答案不在候选库；B_pc = 答案只能通过 PubChem 找到（`eval_pubchem.py`）。
-- **分折**：按结构组件分 5 折，屏蔽按折做，选参数全部嵌套，报告折不参与任何选择。
-- **合成分数的校准**：
-  - 旧公式 LB_hat = 0.15·A_np + 0.45·B_tims_np 偏乐观（M1 预测 0.410，实际 0.229）。
-  - 复盘后的公式 = 0.161·A_np + 0.191·B_all_dm（B_all_dm 是按 COCONUT 近亲密度加权后的 B）。只用 M0、M1 两个点拟合，**样本外预测 M3 为 0.247，实际 0.251**，已对齐。
-  - **2026-10-09 起是 `evaluation/views.py` 的默认**（旧公式在报告里并列作对照）。密度权重由 `scripts/answer_density.py` 生成（GPU，约 1 分钟），存在 `runs/m1_20261008T190411Z/answer_density.parquet`，`score_m1.py`、`train_m3.py` 会自动合并。旧 run 用 `scripts/report_run.py <run>` 按现行口径重出报告（写 `rereport.md`，不重算名次）。
-  - 选参和训练用的类别权重（M1 调度器、M3 查询权重）另起名 `SELECT_F1 / SELECT_F2`，值仍是 0.15 / 0.45，所以 M1、M3 的名次不变；改成校准权重或密度权重算单独的实验。
-  - 按校准公式：M3 − M1 = +0.018（+0.013..+0.023），LB 上 +0.022。
-
-| 版本 | A_np | B_tims_np | B_dm | 旧 LB_hat | 校准后的 LB_hat | public LB |
-|---|---:|---:|---:|---:|---:|---:|
-| M0 谱库直搜 | 0.931 | 0.093 | 0.179 | 0.182 | 0.184 | 0.184 |
-| M1 类似物 + 调度 | 0.865 | 0.624 | 0.470 | 0.410 | 0.229 | 0.229 |
-| M3 排序器 | 0.876 | 0.636 | 0.557 | 0.417 | 0.247 | **0.251** |
-
-## 5. 下一步（按顺序；每步一个目标和验收）
-
-1. ✅ **把校准后的公式设为默认**（2026-10-09）：`views.py` 默认 0.161·A_np + 0.191·B_all_dm，M1、M3 的 `rereport.md` 逐位复现上表。
-2. 🔶 **补完第②类（②b）——基线的最后一块**（代码已完成，commit 3079a90；等冒烟和全量运行）：
-   - 设计：PubChem 候选和候选库候选在同一张表里由 M3 排序，特征同口径（in_lib = s_lib = 0，没有来源标记）；第 1 遍取"M2 的 ECFP 部分前 k_m2"∪"类似物得分 G 前 k_g"（默认各 100）；B_pc 是 B 查询的孪生（答案从候选库挪到 PubChem 一侧），训练权重 A 0.15 / B 0.45·(1−π) / B_pc 0.45·π，π = 0.5；合成分数加 f2pc·B_pc_all_dm，f2pc 未知，报 0.064 / 0.191 / 0.382 三档（π = 0.25 / 0.5 / 0.67）。**π 不按 public LB 定、也不按 LB 调**（用户 2026-10-09：public 只有约 124 个分子，反推误差 ±0.13 以上，调它会导致 private shake）；π 用数据先验（COCONUT 对同类结构的覆盖率 0.37–0.81 ⇒ π 约 0.2–0.6），并选在整个合理范围内都不差的方案。提交只用来核对 CV↔LB 是否在噪声内一致、Kaggle 路径是否跑通。
-   - 索引 v2：`artifacts/pubchem_blocks/<key>`（按质量排序、zlib 分块，约 2 GB），单独作为 Kaggle 数据集上传（`scripts/export_pubchem_dataset.py`）。
-   - 原计划的子项：
-   - PubChem 候选交给 M3 一起排，特征和候选库内候选同口径（G、M2、质量、in_lib = 0）；
-   - 训练和评估都加入 B_pc 查询，并决定它和 B 的混合比例；
-   - 第 1 遍粗排的召回（目前一半答案进不了前 100）；
-   - 提交：把约 7 GB 的索引作为私有数据集上传，在 Kaggle 上计时；
-   - 先给方案，用户确认后再写代码。
-   - 验收：B_pc 视图上 MRR 明显大于 0，B 视图不变差，提交一次核对 LB。
-3. **CV 补充 NP 类的第①类查询**（其他仪器测量组当查询的 A 视图），让 M3 不再依赖 q_tims（要改 `cv/design.py`，CV 资产要重建）。
-4. **第③类：生成候选**（按质量差修饰类似物），用 C 视图衡量。
-5. **然后再慢慢优化细节**：M2 v2（更多 epoch、更强的结构、检索式训练目标）、特征、各类阈值、数据处理。
-
-## 5b. 正在进行（2026-10-09 15:45 UTC）
-
-最新提交：M3 + PubChem（notebook v4，提交 56997364），**public LB 0.258**（CV 预测区间 0.248–0.320，一致）。
-
-| 任务 | screen | 日志 / 目录 | 下一步 |
+| 类别 | 做法 | 状态 | CV（OOF MRR，最新完整 CV `runs/m3_20261009T191654Z`） |
 |---|---|---|---|
-| M5 大模型（d 512、6 层、峰下限 0.1%、最多 128 峰；5 折 + final，每折约 2.3 小时） | `m5L` | `runs/logs/m5_large.log` → `runs/m2_20261009T151827Z` | 第 0 折和单独加大的 0.621 比；训完后用它重跑 PubChem 阶段、生成阶段、M3 → 下一次提交 |
-| PubChem 阶段（M2 = M5 基线 `runs/m2_20261009T031250Z`） | `pcx5` | `runs/logs/pcx_m5.log` → `runs/pcx_20261009T151827Z` | `generation_cv.py --pubchem-run runs/pcx_20261009T151827Z` → `train_m3.py --m2-run runs/m2_20261009T031250Z --pubchem runs/pcx_20261009T151827Z --generated runs/gen_<UTC> --baseline-m3 runs/m3_20261009T045833Z --final` |
+| ① 有参考谱 | 谱库直搜 + M3 | ✅ 已提交 | A_np 0.866 |
+| ②a 答案在候选库（train ∪ COCONUT，709,867 个结构） | 类似物 G + 指纹模型 + M3 | ✅ 已提交 | B_all_dm 0.481 |
+| ②b 答案只在 PubChem（1.07 亿个化合物） | PubChem 通道（两遍：M2 的 ECFP 分前 100 ∪ G 前 100 → 结构记录 + 全 M2 分）+ M3 | ✅ 已提交（LB 0.258） | B_pc_all_dm 0.226 |
+| ③ 不在 PubChem | 生成：对前 20 个类似物施加与质量差相符的一步化学修饰（16 种模板，`chem/edits.py`） | ✅ 进了 CV，**未提交** | C_gen_all_dm 0.046（NP timsTOF 0.222，可生成上限 0.414） |
 
-已就绪、等 CPU 空出来再跑的单变量实验：`train_m3.py ... --density-weights`（第②③类查询按近亲密度加权训练）、`--num-leaves 127`。
+## 2. 提交历程（CV 和 LB 一直对得上）
 
-优先级（用户 2026-10-09：先做见效快的）：① M5 替换 M2 ② 第③类生成（可行性很好：B_tims_np 40% 的答案能由一步编辑生成，见 experiments.md）③ M3 训练权重 ④ 修 q_tims（CV 补 NP 类第①类查询，要重跑整条链）。
+| 版本 | CV 预测（校准合成分数） | public LB | 提交 |
+|---|---|---:|---|
+| v1 旧 DeepSets | — | 0.106 | — |
+| M0 谱库直搜 | 0.184 | 0.184 | 56963042 |
+| M1 类似物 + 规则 | 0.229 | 0.229 | 56971459 |
+| M3 排序器 | 0.247 | 0.251 | 56976415 |
+| **M3 + PubChem（当前）** | 0.248–0.320（中心 0.277） | **0.258** | 56997364（notebook v4） |
 
-## 6. 资产和运行目录
+Kaggle 资源：notebook `chronoscop/casmi26-v3-submission`（v4 = M3 + PubChem）；bundle 数据集 `chronoscop/casmi-v3-m0`（最新版 = `outputs/bundles/casmi-v3-m3pc`）；PubChem 索引数据集 `chronoscop/casmi-pubchem-index`（2.3 GB，只传一次，notebook 按 key 和 SHA256 校验）；RDKit wheel `metric/rdkit-2026-3-3-wheel`。当前 notebook 在 Kaggle 上 30 分钟（PubChem 22 分钟），上限 9 小时。
+
+## 3. 流水线（CV 和提交用同一套函数）
+
+```
+每个分子 1–16 张谱
+ 1 清洗（官方测试规则）→ 检索视图（1% 噪声、0.05 Da 质心、去前体、熵加权）
+ 2 候选库窗口：train ∪ COCONUT，中性质量 ±10 ppm
+ 3 谱库直搜（熵相似度 vs 254 万张训练谱）→ s_lib、s*
+ 4 类似物检索（hybrid 倒排索引，±200 Da）→ 前 300 个类似物结构 → G(c) = max_a s_a·Tanimoto(c, a)
+ 5 指纹模型（M2：MLP；M5：Transformer，可切换）→ 每个候选的 z·logit 分
+ 6 PubChem 通道：窗口内化合物第 1 遍按 ECFP·logit 和 G 各取前 100 → 第 2 遍官方 key + 全指纹分；去掉候选库已有的
+ 7 生成通道：前 20 个类似物 × 质量差相符的修饰 → 官方 key；去掉候选库和 PubChem 列表已有的
+ 8 M3（LightGBM LambdaRank）把候选库、PubChem、生成三种来源一起排 → 前 25
+```
+
+## 4. 模型
+
+### 指纹模型（`models/fingerprint.py`、`models/transformer.py`、`scripts/train_m2.py`）
+- 目标：官方规范互变异构体的 ECFP4（2048）+ MACCS（167），BCE；嵌套 dev（5% 组件，COCONUT 1,049 + 其他 2,500 张谱）选 epoch；5 折 + final。
+- **MLP（M2，当前提交在用）**：1,500 碎片箱 + 1,000 中性丢失箱（1 Da）+ 23 维条件 → 2048 → 2048 → 2215。`runs/m2_20261008T210853Z`，dev 0.469。
+- **M5 Transformer**（`--arch transformer`）：每个峰一个 token（m/z 和中性丢失的 Fourier 特征 0.005–2000 Da + sqrt 强度），前体 token 带条件向量；pre-LN encoder；按峰数分桶组 batch。
+  - 基线（d 256、4 层、峰下限 1%、最多 64 峰）：`runs/m2_20261009T031250Z`，5 折 0.518 / 0.523 / 0.514 / 0.523 / 0.515。
+  - **大模型 + 更多峰（d 512、6 层、头 2048、下限 0.1%、最多 128 峰）**：`runs/m2_20261009T151827Z`，第 0 折 **0.650**（COCONUT 0.411），第 1 折 0.645（最好在第 12 epoch），**训练中**。
+- `library_inputs` 统一了训练、PubChem 阶段、一致性检查的输入；提交端 `submission/v3.m2_logits` 对测试谱用同一套峰函数（CPU 推理，Transformer 的 Kaggle 耗时还没测）。
+
+### M3 排序器（`ranker/features.py`、`ranker/pubchem.py`、`scripts/train_m3.py`）
+- 每个（查询，候选）一行；特征：库相似度、in_lib、G、self_hybrid、M2 分及查询内名次/差距、质量误差、分子式、重原子、查询层特征（s*、类似物、候选数、谱数、q_tims、q_mass）；**来源特征** pubchem、generated + **按来源分别算的 G/M2 名次和差距**（*_src）+ 生成特征（gen_sim、gen_rank、gen_edit）。
+- 为什么允许来源特征：它在 CV 里的分布由孪生视图的训练权重显式决定（π、f3），不是 CV 构造的副作用（plan §5.2 的例外）。没有它，PubChem 诱饵把 B 从 0.656 拖到 0.403（冒烟）。
+- 训练权重：A 0.15、B 0.45·(1−π)、B_pc 0.45·π（π = 0.5）、C_gen 0.15（`SELECT_F3`）；5 折嵌套 + final；LightGBM num_leaves 31。
+- 特征重要性前列：g_rank_src、g_gap_src、m2_rank_src、g_gap、s_lib、q_tims。
+
+## 5. CV 体系
+
+- 视图：**A**（第①类，2,509 个 timsTOF 查询，250 NP）；**B**（第②类，答案在 COCONUT，23,964 个）；**B_pc**（B 的孪生，答案从候选库挪到 PubChem，qidx + 10,000,000）；**C_gen**（B 的孪生，答案既不在候选库也不在 PubChem，只能靠生成，qidx + 20,000,000）。孪生和原查询同折、同组件。
+- 合成分数（`evaluation/views.py`）：**LB_hat = 0.161·A_np + 0.191·B_all_dm**（用 M0、M1 两个 LB 点校准，样本外预测 M3 0.247 / LB 0.251）；加 f2pc·B_pc_all_dm（f2pc ∈ 0.064 / 0.191 / 0.382，π = 0.25 / 0.5 / 0.67）和 f3·C_gen_all_dm（f3 ∈ 0.05 / 0.1 / 0.2）。**π 和 f3 不按 public LB 拟合，也不按 LB 调**（用户要求）：改动要在整个范围内都不变差才采纳。
+- `_dm` = 按答案的近亲密度加权（`scripts/answer_density.py`，权重在 `runs/m1_20261008T190411Z/answer_density.parquet`），纠正 CV 答案近亲偏密的问题。
+- 配对比较用组件 bootstrap 95% CI；`scripts/report_run.py` 可按现行口径重出旧 run 的报告。
+
+## 6. 关键实验结论（细节和 CI 在 experiments.md）
+
+| 实验 | 结果 | 结论 |
+|---|---|---|
+| PubChem 第 1 遍加 G 选择 | NP timsTOF 召回 0.418 → 0.827 | 采纳 |
+| M3 不给来源信息 / + 来源特征 / + 按来源名次 | B_other 0.403 / 0.479 / 0.548（冒烟，原 M3 0.656） | 两项都采纳 |
+| M3 + PubChem（全量） | 相对原 M3：π = 0.25 / 0.5 / 0.67 时 +0.000 / +0.029 / +0.073 | 采纳、已提交（LB 0.258） |
+| 指纹模型：MLP 60 epoch / 宽 4096 / 3 层 / dropout 0.1 / lr 2e-3 | 0.474 / **0.510** / 0.489 / 0.476 / 0.462（基线 0.469） | 容量是瓶颈 |
+| M5 基线 / 更多峰 / 加大 / 加大 + 更多峰 / 40 epoch / lr 6e-4 | 0.518 / 0.558 / 0.621 / **0.650** / 0.543 / 0.545 | 规模最有效；大模型第 1 折第 12 epoch 就到顶，加长训练优先级低 |
+| M5 基线换掉 MLP（完整流水线） | 合成分数 ≈ 0（它只在非天然产物上强，COCONUT 层持平） | 关键看大模型（COCONUT +0.057） |
+| 第③类生成 | 可生成：NP timsTOF 41%（加权 28%）；完整 CV 中 C_gen_dm 0.046，合成 +0.000～+0.007 | 已进 CV；M3 只排对了约一半能生成的答案 |
+| M3 密度加权训练 | 合成 +0.003，但 B_pc_tims_np −0.100 | 不采纳 |
+| M3 叶子数 127 | 合成 +0.001（噪声内），NP timsTOF 两项 +0.018、一项 −0.018 | 暂不采纳，换大模型特征后再测 |
+
+## 7. 正在进行 / 自动接力（UTC → 亚利桑那 = UTC−7）
+
+| screen | 内容 | 日志 / 目录 | 预计完成 |
+|---|---|---|---|
+| `m5L` | M5 大模型 5 折 + final（每折约 2.2–2.3 小时） | `runs/logs/m5_large.log` → `runs/m2_20261009T151827Z` | 约 05:10 UTC（亚利桑那 22:10） |
+| `chain2` | 等 `m5L` 结束（且 `final/done.json` 存在）→ `pubchem_cv.py`（M2 = 大模型）→ `generation_cv.py` → `train_m3.py --final --baseline-m3 runs/m3_20261009T191654Z` | `runs/logs/pcx_m5L.log`、`gen_m5L.log`、`m3_m5L.log` | 约 09:30 UTC（亚利桑那 02:30） |
+| `m5XL` | 等 `m5L` 结束 → 更大一档 Transformer（d 768、8 层、头 12）只训第 0 折 | `runs/logs/m5_xl.log` | 约 11:00 UTC（亚利桑那 04:00） |
+
+## 8. 下一步（用户 2026-10-09：先做见效快的）
+
+1. **`chain2` 跑完后**：读 `runs/logs/m3_m5L.log` 的报告，看相对 `m3_20261009T191654Z` 的配对差（合成分数在 π、f3 整个范围内）。更好就准备提交：`check_m3_equivalence.py`（≥ 99%）→ `export_bundle.py outputs/bundles/casmi-v3-m5L --m1-run runs/m1_20261008T190411Z --m1-tag top300 --m2-run runs/m2_20261009T151827Z --m3-run runs/m3_<新> --slug casmi-v3-m0` → 两次干跑（正常、`--mask-test-pool`；**重点看 Transformer 在 CPU 上的 m2 耗时**）→ `build_submission.py --pubchem-dataset chronoscop/casmi-pubchem-index` → 上传、push、核对 Kaggle 输出与干跑逐字节相同 → **问用户后**提交。
+2. `m5XL` 第 0 折 > 0.650 明显（> +0.015）就训全部折。
+3. 用大模型的特征重测 M3 叶子数 127。
+4. 修 q_tims 假信号：CV 补 NP 类的第①类查询（其他仪器测量组当 A 视图），要改 `cv/design.py` 并重跑整条链（M1 → M5 → PubChem → 生成 → M3）。
+5. 第③类：提升生成候选的排序（M3 只排对约一半）和覆盖（两步修饰、更多模板）。
+
+## 9. 资产和运行目录
 
 | 名称 | 位置 |
 |---|---|
-| 结构身份 | `artifacts/structures/122c7d310005d68f`（改 `chem/structures.py` 要重建约 2.3 小时） |
-| 候选库 | `artifacts/pool/5af2c82e445b5e69`（709,867 个结构；`ecfp4_2048.npy`、`maccs167.npy`） |
-| 谱库 + 检索视图 | `artifacts/library/b9625c65ef8c5c80`（`search/96dc83a2f1175c19`） |
-| CV 设计 | `artifacts/cv/ae10ec8b3e29071c` |
-| M2 特征 | `artifacts/binned/394d5b4a3af8a385` |
-| PubChem 索引 | `artifacts/pubchem/c9945d167739e1cf`（1.07 亿个化合物，9.4 GB，CID 顺序，v2 的来源）；v2 `artifacts/pubchem_blocks/8b181373709bfcbe`（按质量排序、分块压缩，2.2 GB，CV 和 Kaggle 都用它）；原始数据 `data/external/pubchem/*.gz`（不能删，代码靠它们的哈希找到索引） |
-| M1 缓存 | `runs/m1_20261008T190411Z`（`queries` / `candidates` / `analogs.parquet`、`score_top300`、`m3_features_v2_...parquet`） |
-| M2 / M3 / PubChem CV | `runs/m2_20261008T210853Z`、`runs/m3_20261008T221721Z`、`runs/pc_20261008T215030Z` |
-| 提交 bundle | `outputs/bundles/casmi-v3-m3` → Kaggle 数据集 `chronoscop/casmi-v3-m0`（最新版） |
+| 结构身份 / 候选库 | `artifacts/structures/122c7d310005d68f`（改 `chem/structures.py` 要重建约 2.3 小时）/ `artifacts/pool/5af2c82e445b5e69` |
+| 谱库 + 检索视图 / CV 设计 / MLP 特征 | `artifacts/library/b9625c65ef8c5c80`（`search/96dc83a2f1175c19`）/ `artifacts/cv/ae10ec8b3e29071c` / `artifacts/binned/394d5b4a3af8a385` |
+| PubChem 索引 | v1 `artifacts/pubchem/c9945d167739e1cf`（CID 顺序，v2 的来源）；**v2 `artifacts/pubchem_blocks/8b181373709bfcbe`**（按质量排序、zlib 分块，2.2 GB）；原始 `data/external/pubchem/*.gz` 不能删 |
+| M1 缓存 | `runs/m1_20261008T190411Z`（queries / candidates / analogs、`score_top300`、`answer_density.parquet`） |
+| 指纹模型 | MLP `runs/m2_20261008T210853Z`；M5 基线 `runs/m2_20261009T031250Z`；M5 大模型 `runs/m2_20261009T151827Z`（训练中） |
+| PubChem 阶段 | MLP 版 `runs/pcx_20261009T011731Z`；M5 基线版 `runs/pcx_20261009T151827Z` |
+| 生成阶段 | M5 基线版 `runs/gen_20261009T190222Z` |
+| M3 | 已提交 `runs/m3_20261009T045833Z`（MLP + PubChem）；最新完整 CV `runs/m3_20261009T191654Z`（M5 基线 + PubChem + 生成）；实验 `runs/m3_20261009T201049Z`（密度加权）、`runs/m3_20261009T202429Z`（叶子 127） |
+| bundle | `outputs/bundles/casmi-v3-m3pc`（当前提交）；PubChem 数据集目录 `outputs/datasets/casmi-pubchem-index`（硬链接） |
 
-## 7. 必须知道的坑
+## 10. 必须知道的坑
 
-- **容器只有 7.65 个 CPU、50 GB 内存、5,120 个线程/任务**（cgroup 限制）。worker 数用 `casmi.assets.available_cpus()`，子进程的 BLAS 线程设为 1。磁盘共 100 GB，目前用了约 45 GB。
-- **资产目录的 key 含代码文件的哈希**。改动下面这些文件会让对应资产自动重建：
-  - `chem/structures.py` 或 `metric/official.py` → 结构身份要**重建约 2.3 小时**，非必要不要改；
-  - `chem/pool.py`、`data/library.py`、`chem/adducts.py`、`retrieval/entropy.py`、`cv/design.py`、`data/registry.py`、`models/features.py`、`chem/pubchem.py` → 对应资产重建。
-- 改动 `retrieval/{rank,analog,fusion,m1}.py`、`ranker/*`、`evaluation/views.py`、`submission/v3.py` 和 `scripts/` 不会触发重建。
-- `data/raw/test.parquet` 是格式样例（训练谱的拷贝），只能用于干跑和计时。在它上面 M3 的 MRR 是 0.838 不是 bug：CV 里 s* ≥ 0.98 时谱库第 1 名只有 1.6% 是对的，M3 不盲信 s* ≈ 1 是对的。
-- 本地干跑会在 `--out` 下的 `_work` 重建一份约 3 GB 的谱库，跑完可以删。
-- public LB 标准误约 0.04；同一批分子上两次提交之差的噪声约 ±0.03。
-- CV 构造带来的假信号要警惕：q_tims（仪器）、"像不像天然产物"、查询质量用标签列（已修：q_mass 改用观测质量）。
-- 用户偏好：中文；长任务给命令由用户来跑（用户明确委托时除外）；本地 commit 不用问，**提交信息里不加 Claude 署名行**；push 由用户在自己终端执行（pod 上没有 GitHub 凭据）；Kaggle 上传和提交要先问。
+- **容器只有 7.65 个 CPU、50 GB 内存、5,120 个线程**（cgroup）。`memory.stat` 的 anon 才是实际占用（文件缓存可回收）。M3 全量（1,770 万行）anon 约 20–25 GB。
+- 资产 key 含代码哈希：改 `chem/structures.py` / `metric/official.py` 要重建结构身份 2.3 小时；改 `chem/pool.py`、`data/library.py`、`chem/adducts.py`、`retrieval/entropy.py`、`cv/design.py`、`data/registry.py`、`models/features.py`、`chem/pubchem.py`、`chem/pubchem_blocks.py` 会重建对应资产（PubChem v2 还要重传 Kaggle）。改 `retrieval/*`、`ranker/*`、`models/fingerprint.py`、`models/transformer.py`、`evaluation/views.py`、`submission/v3.py`、`scripts/` 不触发重建。
+- 运行目录由 `paths.new_run_dir` 原子创建：同一秒启动的任务会得到 `_2` 后缀（曾经两个队列写进同一个目录）。
+- PubChem 阶段最慢的是 900–1,500 Da 的大分子（互变异构体规范化），已改为重块先跑；全量约 3.5–4 小时（和 GPU 训练抢 CPU 时）。
+- `data/raw/test.parquet` 是格式样例（训练谱拷贝），只用于干跑和计时；样例上的 MRR 不代表测试表现。
+- `train_m3.py` 的 m3_prev 在孪生视图上曾一律记 0（已修，commit 后的报告才对）；`runs/m3_20261009T191654Z` 自己报告里的 m3_prev 列不可信，正确的配对差在 experiments.md。
+- public LB 标准误约 0.04，同一批分子两次提交之差约 ±0.03。CV 构造带来的假信号要警惕：q_tims、"像不像天然产物"。
 
-## 8. 常用命令
+## 11. 用户偏好和工作方式（详见记忆目录）
+
+中文回复和文档；长任务给完整命令由用户来跑（用 `screen -dmS`，不用 tmux）；**用户没跑的命令要提醒，并重新贴出完整命令**；本地 commit 不用问、提交信息不加 Claude 署名行；push、Kaggle 上传和提交先问；**不按 public LB 调任何参数**；先做见效快的；时间用亚利桑那时间说；会话 60 分钟无活动会失效，用 30 分钟的 Monitor 心跳续命（到期立即重设）。
+
+## 12. 常用命令
 
 ```bash
 cd /root/Enveda-CASMI-2026 && source .venv/bin/activate && K=.venv-kaggle-tools/bin/kaggle
-python scripts/build_assets.py {pool|verify-pool|library|cv|binned|pubchem}   # 资产，已建好的直接复用
-python scripts/run_cv.py m1 [--max-b-other 2000]                    # M1 阶段 1（类似物检索），全量约 25 分钟
-python scripts/score_m1.py runs/m1_<UTC> [--m2 runs/m2_<UTC>] --tag <名称>   # 阶段 2：打分、调度、报告（约 1 分钟）
-python scripts/train_m2.py --m1-run runs/m1_<UTC> --final           # M2（GPU，约 30 分钟），--resume runs/m2_<UTC> 续跑
-python scripts/train_m3.py --m1-run runs/m1_<UTC> --m2-run runs/m2_<UTC> --final [--drop-features a,b]   # M3（约 5 分钟）
-python scripts/build_assets.py pubchem-blocks                     # PubChem 索引 v2（按质量排序、分块压缩，约 10 分钟）
-python scripts/pubchem_cv.py --m1-run ... --m2-run ... [--max-queries 300]   # PubChem 通道跑全部 CV 查询（全量数小时，可 --resume）
-python scripts/train_m3.py ... --pubchem runs/pcx_<UTC> --baseline-m3 runs/m3_<UTC> --final   # M3 + PubChem 候选 + B_pc
-python scripts/report_run.py runs/<run>                              # 按现行口径重出报告（不重算名次）
-python scripts/export_pubchem_dataset.py outputs/datasets/casmi-pubchem-index   # 索引的 Kaggle 数据集目录（硬链接）
-python scripts/check_m3_equivalence.py runs/m3_<UTC> --per-stratum 30     # CV ↔ 提交一致性
-python scripts/export_bundle.py outputs/bundles/casmi-v3-m3 --m1-run runs/m1_<UTC> --m1-tag top300 --m2-run runs/m2_<UTC> --m3-run runs/m3_<UTC> --slug casmi-v3-m0
-python scripts/predict.py --bundle outputs/bundles/casmi-v3-m3 --threads 4 --out outputs/dryrun_m3   # 本地干跑（--mask-test-pool：答案只能从 PubChem 回来）
-python scripts/build_submission.py --bundle outputs/bundles/casmi-v3-m3 [--pubchem-dataset chronoscop/casmi-pubchem-index]   # notebook + kernel-metadata.json
-$K datasets version -p outputs/bundles/casmi-v3-m3 -m "…"          # 更新 Kaggle 数据集 chronoscop/casmi-v3-m0
+python scripts/train_m2.py --m1-run runs/m1_20261008T190411Z [--folds 0] [--final] --arch transformer --d-model 512 --layers 6 --hidden 2048 --heads 8 --dropout 0.1 --lr 3e-4 --batch-size 512 --warmup-steps 2000 --max-epochs 20 --patience 100 --peak-floor 0.001 --max-peaks 128
+python scripts/pubchem_cv.py --m1-run runs/m1_20261008T190411Z --m2-run runs/m2_<UTC> [--max-queries 300] [--resume runs/pcx_<UTC>]
+python scripts/generation_cv.py --pubchem-run runs/pcx_<UTC> [--max-queries 300]
+python scripts/train_m3.py --m1-run runs/m1_20261008T190411Z --m2-run runs/m2_<UTC> --pubchem runs/pcx_<UTC> --generated runs/gen_<UTC> --baseline-m3 runs/m3_<UTC> [--final] [--num-leaves N] [--density-weights] [--pi 0.5] [--f3 0.15]
+python scripts/report_run.py runs/<run>                              # 按现行口径重出报告
+python scripts/check_m3_equivalence.py runs/m3_<UTC> --per-stratum 30     # CV ↔ 提交一致性（含 B_pc、C_gen）
+python scripts/export_bundle.py outputs/bundles/<名称> --m1-run runs/m1_20261008T190411Z --m1-tag top300 --m2-run runs/m2_<UTC> --m3-run runs/m3_<UTC> --slug casmi-v3-m0
+python scripts/predict.py --bundle outputs/bundles/<名称> --threads 4 --out outputs/dryrun_<名称> [--mask-test-pool]
+python scripts/build_submission.py --bundle outputs/bundles/<名称> --pubchem-dataset chronoscop/casmi-pubchem-index
+$K datasets version -p outputs/bundles/<名称> -m "…"               # 更新 chronoscop/casmi-v3-m0
 $K kernels push -p build && $K kernels status chronoscop/casmi26-v3-submission
 $K kernels output chronoscop/casmi26-v3-submission -p runs/kaggle_<名称>
 $K competitions submit enveda-CASMI26-molecule-id-mass-spectra -k chronoscop/casmi26-v3-submission -v <版本> -f submission.csv -m "…"
