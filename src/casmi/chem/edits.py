@@ -33,7 +33,7 @@ EDITS = (
     Edit("acetylation", 42.01056, ("[OX2H1;!$(O-C=O):1]>>[O:1]C(C)=O", "[NX3;H2,H1;!$(N-C=O):1]>>[N:1]C(C)=O")),
     Edit("deacetylation", -42.01056, ("[O,N:1]-C(=O)-[CH3]>>[*:1]",)),
     Edit("hexosylation", 162.05282, (f"[OX2H1;!$(O-C=O):1]>>[O:1]{HEXOSE}",)),
-    Edit("dehexosylation", -162.05282, (f"[O:1]-[CH1]1-O-[CH1](-[CH2]-O)-[CH1](-O)-[CH1](-O)-[CH1]-1-O>>[O:1]",)),
+    Edit("dehexosylation", -162.05282, ("[O:1]-[CH1]1-O-[CH1](-[CH2]-O)-[CH1](-O)-[CH1](-O)-[CH1]-1-O>>[O:1]",)),
     Edit("deoxyhexosylation", 146.05791, (f"[OX2H1;!$(O-C=O):1]>>[O:1]{DEOXYHEXOSE}",)),
     Edit("pentosylation", 132.04226, (f"[OX2H1;!$(O-C=O):1]>>[O:1]{PENTOSE}",)),
     Edit("prenylation", 68.06260, ("[cH:1]>>[c:1]CC=C(C)C", "[OX2H1;!$(O-C=O):1]>>[O:1]CC=C(C)C")),

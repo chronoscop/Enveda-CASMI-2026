@@ -227,7 +227,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     smiles = pool.output_smiles.to_numpy()
     keys = pool.official_key.to_numpy()
     records, ranked_keys = [], {}
-    m3_lists, pc_diagnostics = None, None
+    m3_lists, pc_diagnostics, gen_count = None, None, None
     if method == "m3":
         import lightgbm as lgb
         from ..ranker.inference import add_pubchem, m3_orders, m3_tables, pubchem_inputs
@@ -250,12 +250,23 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                                 pubchem_inputs(tables, molecule_bundles, molecule_logits), threads or available_cpus(),
                                 allowed=hidden if mask_test_pool else ())
             pc_diagnostics = [d for _, d in lists]
-            queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, structures = add_pubchem(tables, [r for r, _ in lists], pool,
-                                                                                            fingerprints["ecfp"])
-            orders, _ = m3_orders(booster, config["m3"]["features"], queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp)
-            smiles = np.concatenate([smiles, structures.output_smiles.to_numpy()])
-            keys = np.concatenate([keys, structures.official_key.to_numpy()])
             timings["pubchem_seconds"] = round(time.monotonic() - t_pc, 1)
+            gen_lists = None
+            if "generated" in config:   # class-3 candidates: edits of each molecule's analog structures
+                from ..retrieval.generation import run_bundles as run_generation
+                t_gen = time.monotonic()
+                generated_runs = run_generation(bundle / "pool.parquet", config["generated"]["channel"],
+                                                pubchem_inputs(tables, molecule_bundles, molecule_logits), threads or available_cpus(),
+                                                allowed=hidden if mask_test_pool else ())
+                gen_lists = [r for r, _ in generated_runs]
+                timings["generation_seconds"] = round(time.monotonic() - t_gen, 1)
+            queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, structures, generated = add_pubchem(
+                tables, [r for r, _ in lists], pool, fingerprints["ecfp"], gen_lists)
+            orders, _ = m3_orders(booster, config["m3"]["features"], queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp)
+            extra = [structures] + ([generated] if generated is not None else [])
+            gen_count = len(generated) if generated is not None else None
+            smiles = np.concatenate([smiles] + [e.output_smiles.to_numpy() for e in extra])
+            keys = np.concatenate([keys] + [e.official_key.to_numpy() for e in extra])
         else:
             orders, _ = m3_orders(booster, config["m3"]["features"], *tables, pool, fingerprints["ecfp"])
         m3_lists = dict(zip(rows_by_molecule.keys(), zip(orders, tables[0].to_dict("records"))))
@@ -284,8 +295,12 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                   "top1_library_sim": s_star, "route": route}
         if pc_diagnostics is not None:
             d = pc_diagnostics[molecule_id]
-            record.update(pc_window=d["window"], pc_listed=d["listed"], pc_in_top25=int((top >= len(pool)).sum()),
-                          top1_pubchem=bool(len(top) and top[0] >= len(pool)))
+            n_pc = len(smiles) - len(pool) - (0 if gen_count is None else gen_count)
+            record.update(pc_window=d["window"], pc_listed=d["listed"],
+                          pc_in_top25=int(((top >= len(pool)) & (top < len(pool) + n_pc)).sum()),
+                          top1_pubchem=bool(len(top) and len(pool) <= top[0] < len(pool) + n_pc))
+            if gen_count is not None:
+                record.update(gen_in_top25=int((top >= len(pool) + n_pc).sum()), top1_generated=bool(len(top) and top[0] >= len(pool) + n_pc))
         records.append(record)
     timings["ranking_seconds"] = round(time.monotonic() - t, 1)
     ranked = pd.DataFrame(records)
@@ -304,6 +319,9 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                             "in_top25_mean": round(float(ranked.pc_in_top25.mean()), 2),
                             "listed_median": float(ranked.pc_listed.median()), "window_median": float(ranked.pc_window.median())}
                            if pc_diagnostics is not None else None),
+               "generated": ({"top1_share": round(float(ranked.top1_generated.mean()), 4),
+                              "in_top25_mean": round(float(ranked.gen_in_top25.mean()), 2), "structures": gen_count}
+                             if gen_count is not None else None),
                "placeholder_check": placeholder_check(test, hashes, library, ranked_keys),
                "timings": {**timings, "total_seconds": round(time.monotonic() - started, 1)}}
     (out_dir / "submission_manifest.json").write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")

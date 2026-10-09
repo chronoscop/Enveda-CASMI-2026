@@ -8,7 +8,8 @@ block is re-ranked the way casmi.submission.v3 ranks test molecules: M1Ranker un
 (live analog search), mean M2 logits of the bundle from the M2 fold model, ranker.inference.m3_tables /
 m3_orders with the fold's M3 model. When the M3 run used PubChem candidates (train_m3.py --pubchem), each
 query's PubChem list is built live with the run's channel settings (the pool excluded, except the answer's
-component for a B_pc twin, whose pool window also loses that component) and joined by add_pubchem. The
+component for a B_pc twin, whose pool window also loses that component; with generated candidates also the
+generation channel's list, and C_gen twins whose PubChem list loses the component too) and joined by add_pubchem. The
 answer's rank must equal rank_m3 of the M3 results. M2 scores are summed on the CPU here and on the GPU in
 the CV, and PubChem structure ids are numbered per run, so a rare near-tie may flip; agreement must be >= 99%.
 """
@@ -28,7 +29,7 @@ from casmi.cv.design import library_mask
 from casmi.data.library import Library
 from casmi.models.fingerprint import TrainParams, library_inputs, load_model, predict_batch, predict_logits
 from casmi.ranker.inference import add_pubchem, m3_orders, m3_tables, pubchem_inputs
-from casmi.ranker.pubchem import TWIN_OFFSET
+from casmi.ranker.pubchem import GEN_TWIN_OFFSET, TWIN_OFFSET
 from casmi.retrieval.analog import AnalogParams
 from casmi.retrieval.fusion import Dispatch, ScoreParams, position
 from casmi.retrieval.m1 import M1Ranker
@@ -51,10 +52,13 @@ def main():
     dirs = {k: Path(v) for k, v in stage1["dirs"].items()}
     results = pd.read_parquet(m3_run / "results.parquet").set_index("qidx")
     queries = pd.read_parquet(m1_run / "queries.parquet")
-    pubchem = m3_config.get("pubchem")
-    if pubchem:   # B_pc twins: the B query again, answer only through PubChem
+    pubchem, generated = m3_config.get("pubchem"), m3_config.get("generated")
+    if pubchem:   # B_pc twins (answer only through PubChem) and C_gen twins (only through generation)
         b = queries[queries.view.eq("B")]
-        queries = pd.concat([queries, b.assign(qidx=b.qidx + TWIN_OFFSET, view="B_pc")], ignore_index=True)
+        twins = [b.assign(qidx=b.qidx + TWIN_OFFSET, view="B_pc")]
+        if generated:
+            twins.append(b.assign(qidx=b.qidx + GEN_TWIN_OFFSET, view="C_gen"))
+        queries = pd.concat([queries, *twins], ignore_index=True)
     queries = queries[queries.qidx.isin(results.index)]
     stratum = queries.view + "|" + queries.query_instrument.eq("timstof").map({True: "tims", False: "other"})
     sample = (queries.groupby(stratum, group_keys=False)
@@ -85,6 +89,11 @@ def main():
         pool_keys = frozenset(pool.official_key)
         members = structures.groupby("component_id").official_key.apply(frozenset)
         code = pd.Series(np.arange(len(pool)), index=pool.official_key.to_numpy())
+        gen_channel = None
+        if generated:
+            from casmi.retrieval.generation import GenerationChannel
+            gen_channel = GenerationChannel(**read_json(Path(generated["run"]) / "config.json")["channel"])
+            pool_smiles, pool_mass = pool.output_smiles.to_numpy(), pool.exact_mass.to_numpy()
     compared, agree, mismatches = 0, 0, []
     for (seed, fold), block in sample.groupby(["role_seed", "fold"]):
         keep, _ = library_mask(meta, structures, fold, seed)
@@ -97,21 +106,29 @@ def main():
         a_rows, a_sims = m1.search(spectra, meta.precursor_mz.to_numpy()[np.concatenate(rows)])
         starts = np.concatenate(([0], np.cumsum([len(b) for b in bundles])))
         logits = [predict_logits(m2_model, csr, cond, r, batch_size=predict_batch(m2_params)).mean(dim=0).cpu().numpy() for r in rows]
-        twin = block.view.eq("B_pc").to_numpy()
+        twin = block.view.isin(["B_pc", "C_gen"]).to_numpy()
         component = [members.get(c, frozenset()) if t else frozenset() for c, t in zip(block.component_id, twin)] if pubchem else None
         excludes = [code.reindex(list(m)).dropna().astype(np.int64).to_numpy() for m in component] if pubchem else None
         tables = m3_tables(m1, bundles, [a_rows[starts[i]:starts[i + 1]] for i in range(len(bundles))],
                            [a_sims[starts[i]:starts[i + 1]] for i in range(len(bundles))], logits, block.query_instrument.tolist(),
                            excludes=excludes)
         if pubchem:
-            lists = []
-            for (masses, bundle_logits, a_ids, a_sim), allowed in zip(pubchem_inputs(tables, bundles, logits), component):
+            lists, gen_lists = [], [] if generated else None
+            for (masses, bundle_logits, a_ids, a_sim), allowed, view in zip(pubchem_inputs(tables, bundles, logits), component, block.view):
+                # C_gen: the answer's component is excluded from PubChem as from the pool, kept for generation
+                pc_allowed = frozenset() if view == "C_gen" else allowed
                 records, _ = channel.query(masses, bundle_logits, fps["ecfp"][a_ids] if len(a_ids) else None, a_sim,
-                                           pool_keys - allowed)
+                                           pool_keys - pc_allowed)
                 lists.append(records)
-            queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, pc_structures = add_pubchem(tables, lists, pool, fps["ecfp"])
+                if generated:
+                    gen_records, _ = gen_channel.query(masses, bundle_logits, a_sim, pool_smiles[a_ids], pool_mass[a_ids],
+                                                       pool_keys - allowed)
+                    gen_lists.append(gen_records)
+            queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, pc_structures, gen_structures = add_pubchem(
+                tables, lists, pool, fps["ecfp"], gen_lists)
             orders, _ = m3_orders(booster, used, queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp)
-            ext_keys = np.concatenate([pool.official_key.to_numpy(), pc_structures.official_key.to_numpy()])
+            ext_keys = np.concatenate([pool.official_key.to_numpy(), pc_structures.official_key.to_numpy()]
+                                      + ([gen_structures.official_key.to_numpy()] if gen_structures is not None else []))
         else:
             orders, _ = m3_orders(booster, used, *tables, pool, fps["ecfp"])
         for q, order in zip(block.itertuples(index=False), orders):

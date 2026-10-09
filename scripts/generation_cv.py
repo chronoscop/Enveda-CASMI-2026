@@ -1,0 +1,173 @@
+#!/usr/bin/env python
+"""Generation channel over the CV queries: class-3 candidates for the ranker (M3) and the C_gen view.
+
+    python scripts/generation_cv.py --pubchem-run runs/pcx_<UTC>            # all queries (~15-30 min)
+    python scripts/generation_cv.py --pubchem-run runs/pcx_<UTC> --max-queries 300
+
+Every query of the PubChem run's M1 run gets the generated candidates the submission would build
+(retrieval/generation.py): its analog structures from the M1 run (analogs.parquet), its observed neutral masses
+and the mean M2 logits the PubChem run used (logits.npy, so both channels score with the same M2), the pool as
+the exclusion set. As in scripts/pubchem_cv.py, a B query keeps its answer's leakage component and marks those
+rows (in_answer_component), so one run serves views A and B (rows of the component dropped), B_pc and C_gen
+(the answer can only come from generation; train_m3.py builds the twins).
+Outputs runs/gen_<UTC>/: candidates.parquet, structures.parquet (one row per official key: record fields,
+fingerprints, gen_id), queries.parquet, report.md, config.json.
+"""
+import argparse
+import concurrent.futures
+import multiprocessing
+from pathlib import Path
+import time
+
+import numpy as np
+import pandas as pd
+
+import run_cv
+from casmi import paths
+from casmi.assets import available_cpus, read_json, write_json_atomic
+from casmi.chem.structures import limit_child_threads
+from casmi.data.library import Library
+from casmi.evaluation.views import bootstrap_ci, reciprocal_rank
+from casmi.retrieval.rank import neutral_mass
+from pubchem_cv import STRUCTURE_COLUMNS, _Exclude, _write_parquet
+
+_W = {}
+GEN_COLUMNS = ["qidx", "official_key", "m2", "mass_ppm", "gen_edit", "gen_rank", "gen_sim", "in_answer_component",
+               "is_answer", "list_rank"]
+
+
+def _init(pool_dir, channel_config):
+    from casmi.retrieval.generation import GenerationChannel
+    from casmi.retrieval.pubchem_channel import init_worker
+    init_worker()
+    _W["channel"] = GenerationChannel(**channel_config)
+    pool = pd.read_parquet(Path(pool_dir) / "pool.parquet", columns=["official_key", "output_smiles", "exact_mass"])
+    _W["keys"] = frozenset(pool.official_key)
+    _W["smiles"], _W["mass"] = pool.output_smiles.to_numpy(), pool.exact_mass.to_numpy()
+
+
+def _chunk(task):
+    chunk_id, items = task
+    cand, qrows = [], []
+    for qidx, masses, logits, analog_ids, analog_sims, allowed, answer_key in items:
+        started = time.monotonic()
+        ids = np.asarray(analog_ids, np.int64)
+        out, diag = _W["channel"].query(masses, logits, analog_sims, _W["smiles"][ids], _W["mass"][ids],
+                                        _Exclude(_W["keys"], frozenset(allowed)))
+        listed = 0
+        for position, rec in enumerate(out, 1):
+            is_answer = rec["official_key"] == answer_key
+            listed = position if is_answer else listed
+            cand.append({"qidx": qidx, **{k: rec[k] for k in STRUCTURE_COLUMNS}, **{k: rec[k] for k in GEN_COLUMNS[2:7]},
+                         "in_answer_component": rec["official_key"] in allowed, "is_answer": is_answer, "list_rank": position})
+        qrows.append({"qidx": qidx, "gen_products": diag["products"], "gen_listed": diag["listed"], "answer_list_rank": listed,
+                      "seconds": round(time.monotonic() - started, 3)})
+    return chunk_id, cand, qrows
+
+
+def report(out, qres, candidates, structures, density):
+    lines = [f"# Generation channel over the CV queries — {out.name}", "",
+             f"{len(qres):,} queries, {len(candidates):,} candidate rows, {len(structures):,} structures. Generated: the answer "
+             "(official key) is among the query's generated candidates (view C_gen's ceiling); list MRR: the generated list "
+             "alone in M2 order. Density-weighted columns use the answers' analog-density weights.", "",
+             "| subset | n | candidates p50 / p90 | generated | generated (density-weighted) | list MRR@25 (95% CI) |",
+             "|---|---:|---|---:|---:|---|"]
+    qres = qres.assign(w=density.reindex(qres.qidx).fillna(0.0).to_numpy())
+    b = qres[qres.view.eq("B")]
+    subsets = {"A": qres[qres.view.eq("A")], "B_tims_np": b[b.is_np & b.query_instrument.eq("timstof")],
+               "B_tims": b[b.query_instrument.eq("timstof")], "B_other": b[b.query_instrument.ne("timstof")], "B_all": b}
+    for name, f in subsets.items():
+        if f.empty:
+            continue
+        cells = [name, f"{len(f):,}", f"{f.gen_listed.median():.0f} / {f.gen_listed.quantile(0.9):.0f}"]
+        if name == "A":
+            cells += ["—", "—", "—"]
+        else:
+            hit = (f.answer_list_rank > 0).to_numpy()
+            weighted = np.average(hit, weights=f.w) if f.w.sum() > 0 else float("nan")
+            rr = reciprocal_rank(f.answer_list_rank.to_numpy())
+            ci = bootstrap_ci(rr, f.component_id.to_numpy())
+            cells += [f"{hit.mean():.3f}", f"{weighted:.3f}", f"{rr.mean():.4f} ({ci[0]:.4f}–{ci[1]:.4f})"]
+        lines.append("| " + " | ".join(cells) + " |")
+    lines += ["", f"Seconds per query: p50 {qres.seconds.median():.2f}, p90 {qres.seconds.quantile(0.9):.2f}, "
+              f"sum {qres.seconds.sum() / 3600:.2f} h."]
+    (out / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("\n".join(lines), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--pubchem-run", required=True, help="PubChem CV run whose M2 logits (logits.npy) and queries are used")
+    parser.add_argument("--top-analogs", type=int, default=20)
+    parser.add_argument("--max-queries", type=int, default=0, help="random subset of queries (smoke tests)")
+    parser.add_argument("--chunk-size", type=int, default=100)
+    parser.add_argument("--workers", type=int, default=0)
+    args = parser.parse_args()
+    started = time.monotonic()
+    pc_run = Path(args.pubchem_run)
+    pc_config = read_json(pc_run / "config.json")
+    if pc_config.get("max_queries"):
+        raise SystemExit("Use a full PubChem run (its logits.npy covers every query)")
+    out = paths.new_run_dir("gen")
+    print("Run directory:", out, flush=True)
+    channel_config = {"top_analogs": args.top_analogs, "ppm": 10.0}
+    write_json_atomic(out / "config.json", {"pubchem_run": str(pc_run), "m1_run": pc_config["m1_run"], "m2_run": pc_config["m2_run"],
+                                            "channel": channel_config, "max_queries": args.max_queries, **run_cv.git_state()})
+    m1_run = Path(pc_config["m1_run"])
+    dirs = {k: Path(v) for k, v in read_json(m1_run / "stage1.json")["dirs"].items()}
+    queries = pd.read_parquet(m1_run / "queries.parquet").sort_values("qidx").reset_index(drop=True)
+    logits = np.load(pc_run / "logits.npy", mmap_mode="r")
+    if len(logits) != len(queries):
+        raise SystemExit("logits.npy is not aligned with the M1 queries")
+    position = pd.Series(np.arange(len(queries)), index=queries.qidx.to_numpy())
+    if args.max_queries:
+        queries = queries.sample(min(args.max_queries, len(queries)), random_state=0).sort_values("qidx").reset_index(drop=True)
+    cv_rows = pd.read_parquet(dirs["cv"] / "queries.parquet", columns=["query_id", "row_ids"]).set_index("query_id").row_ids
+    meta = Library(dirs["library"]).meta
+    precursor, adduct = meta.precursor_mz.to_numpy(), meta.adduct.to_numpy()
+    masses = [[neutral_mass(precursor[r], adduct[r])[0] for r in np.asarray(cv_rows[q], np.int64)] for q in queries.query_id]
+    members = pd.read_parquet(dirs["cv"] / "structures.parquet", columns=["official_key", "component_id"]) \
+        .groupby("component_id").official_key.apply(list)
+    analogs = pd.read_parquet(m1_run / "analogs.parquet", columns=["qidx", "pool_id", "sim"])
+    analogs = analogs[analogs.qidx.isin(queries.qidx)]
+    by_query = {q: (g.pool_id.to_numpy(np.int64), g.sim.to_numpy(np.float32)) for q, g in analogs.groupby("qidx", sort=False)}
+    empty = (np.empty(0, np.int64), np.empty(0, np.float32))
+    items = []
+    for i, q in enumerate(queries.itertuples(index=False)):
+        allowed = members.get(q.component_id, [q.official_key]) if q.view == "B" else []
+        a_ids, a_sims = by_query.get(q.qidx, empty)
+        items.append((int(q.qidx), masses[i], np.asarray(logits[position[q.qidx]]), a_ids, a_sims, list(allowed), q.official_key))
+    chunks = [items[s:s + args.chunk_size] for s in range(0, len(items), args.chunk_size)]
+    print(f"{len(items):,} queries in {len(chunks)} chunks", flush=True)
+    workers = args.workers or available_cpus()
+    limit_child_threads()
+    cand, qrows = [], []
+    with concurrent.futures.ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"),
+                                                initializer=_init, initargs=(str(dirs["pool"]), channel_config)) as ex:
+        futures = [ex.submit(_chunk, (k, chunk)) for k, chunk in enumerate(chunks)]
+        for n, future in enumerate(concurrent.futures.as_completed(futures), 1):
+            _, c, q = future.result()
+            cand += c
+            qrows += q
+            if n % 20 == 0 or n == len(chunks):
+                print(f"chunk {n}/{len(chunks)} done; {(time.monotonic() - started) / 60:.1f} min", flush=True)
+    cand = pd.DataFrame(cand, columns=[*GEN_COLUMNS[:2], *STRUCTURE_COLUMNS[1:], *GEN_COLUMNS[2:]]) if cand else \
+        pd.DataFrame(columns=[*GEN_COLUMNS, *STRUCTURE_COLUMNS[1:]])
+    first = cand.drop_duplicates("official_key").reset_index(drop=True)
+    structures = first[STRUCTURE_COLUMNS].assign(gen_id=np.arange(len(first), dtype=np.int64))
+    gen_id = pd.Series(structures.gen_id.to_numpy(), index=structures.official_key.to_numpy())
+    candidates = cand[GEN_COLUMNS].assign(gen_id=gen_id.reindex(cand.official_key).to_numpy()) \
+        .sort_values(["qidx", "list_rank"], kind="stable").reset_index(drop=True)
+    _write_parquet(structures, out / "structures.parquet")
+    _write_parquet(candidates.drop(columns=["official_key"]), out / "candidates.parquet")
+    meta_cols = ["qidx", "query_id", "fold", "view", "official_key", "component_id", "is_np", "query_instrument", "n_spectra",
+                 "answer_pool_id"]
+    qres = queries[meta_cols].merge(pd.DataFrame(qrows), on="qidx").sort_values("qidx").reset_index(drop=True)
+    _write_parquet(qres, out / "queries.parquet")
+    density = pd.read_parquet(m1_run / "answer_density.parquet", columns=["qidx", "w_B_all"]).set_index("qidx").w_B_all
+    report(out, qres, candidates, structures, density)
+    print(f"Total {(time.monotonic() - started) / 60:.1f} min", flush=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -72,6 +72,32 @@ def analog_g(packed, analog_ecfp, analog_sim, chunk=512):
     return out
 
 
+class RecordCache:
+    """Structure records (structures.structure_record without standardisation) of recently seen SMILES."""
+
+    def __init__(self, size=50000):
+        self.size = int(size)
+        self._records = OrderedDict()
+
+    def __call__(self, smiles):
+        rec = self._records.get(smiles)
+        if rec is None:
+            full = structures.structure_record(smiles, False)
+            rec = {k: full[k] for k in RECORD_FIELDS}
+            self._records[smiles] = rec
+            if len(self._records) > self.size:
+                self._records.popitem(last=False)
+        else:
+            self._records.move_to_end(smiles)
+        return rec
+
+
+def m2_score(rec, logits):
+    """Full M2 score (logits . bits over ECFP4 + MACCS of the canonical tautomer) of a structure record."""
+    bits = unpack_fingerprints(np.frombuffer(rec["ecfp"], np.uint8)[None, :], np.frombuffer(rec["maccs"], np.uint8)[None, :])[0]
+    return float(np.asarray(logits, np.float32)[bits.astype(bool)].sum())
+
+
 def _ranks(scores, first):
     """1-based rank by score desc, ties by input position."""
     order = np.lexsort((first, -np.asarray(scores, np.float64)))
@@ -86,9 +112,8 @@ class PubChemChannel:
     def __init__(self, index, k_m2=100, k_g=100, ppm=10.0, max_window=50000, record_cache=50000):
         self.index = index
         self.k_m2, self.k_g, self.ppm, self.max_window = int(k_m2), int(k_g), float(ppm), int(max_window)
-        self.record_cache = int(record_cache)
+        self.record = RecordCache(record_cache)
         self._parsed = {}
-        self._records = OrderedDict()
 
     def config(self):
         return {"k_m2": self.k_m2, "k_g": self.k_g, "ppm": self.ppm, "max_window": self.max_window}
@@ -142,19 +167,6 @@ class PubChemChannel:
             out["target_rank_g"] = int(rank_g[j]) if j is not None else 0
         return out
 
-    def record(self, smiles):
-        """Pass-2 structure record of one SMILES (structures.structure_record without standardisation)."""
-        rec = self._records.get(smiles)
-        if rec is None:
-            full = structures.structure_record(smiles, False)
-            rec = {k: full[k] for k in RECORD_FIELDS}
-            self._records[smiles] = rec
-            if len(self._records) > self.record_cache:
-                self._records.popitem(last=False)
-        else:
-            self._records.move_to_end(smiles)
-        return rec
-
     def query(self, masses, logits, analog_ecfp=None, analog_sim=None, exclude_keys=frozenset(), target_smiles=None):
         """PubChem candidates of one bundle, best M2 score first: dicts with the structure record fields,
         m2 (full M2 score), mass_ppm (to the closest bundle mass), cid, rank_m2 / rank_g (pass-1 ranks; 0 =
@@ -173,9 +185,7 @@ class PubChemChannel:
             rec = self.record(smiles[i])
             if rec["status"] != "ok" or rec["official_key"] in exclude_keys:
                 continue
-            bits = unpack_fingerprints(np.frombuffer(rec["ecfp"], np.uint8)[None, :],
-                                       np.frombuffer(rec["maccs"], np.uint8)[None, :])[0].astype(bool)
-            score = float(logits[bits].sum())
+            score = m2_score(rec, logits)
             key = rec["official_key"]
             if key not in best or score > best[key][0]:
                 best[key] = (score, pos, i, rec)

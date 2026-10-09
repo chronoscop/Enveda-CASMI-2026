@@ -32,13 +32,19 @@ OLD_F1, OLD_F2RHO = 0.15, 0.45
 # Class weights for choosing rules and training rankers (the M1 dispatcher, M3 query weights). They keep the
 # first composite's values so that the M1 and M3 runs stay reproducible; changing them is its own experiment.
 SELECT_F1, SELECT_F2 = 0.15, 0.45
+# Class-3 training weight (view C_gen, generated candidates) and the composite's class-3 weights: like the PubChem
+# share, a prior over a range (the LB arithmetic bounds class 3 at <= 0.35-0.40; effective weights are lower), never
+# fitted to the public LB.
+SELECT_F3 = 0.15
+F3_GRID = (0.05, 0.10, 0.20)
 # f2pc = F2·π/(1−π) for π = 0.25, 0.5, 0.67, the share of class-2 answers that only PubChem has, if they transfer
 # like the pool's class-2 answers. π is not fitted to the public LB (about 124 molecules: one point pins f2pc only
 # to about ±0.13, and fitting it invites a private shake-up); decisions must hold over this whole range.
 F2PC_GRID = (0.064, 0.191, 0.382)
 # Density-matched subsets: name -> (view, weight column of scripts/answer_density.py).
 DM_SUBSETS = {"B_all_dm": ("B", "w_B_all"), "B_other_dm": ("B", "w_B_other"), "B_tims_np_dm": ("B", "w_B_tims_np"),
-              "B_pc_all_dm": ("B_pc", "w_B_all"), "B_pc_tims_np_dm": ("B_pc", "w_B_tims_np")}
+              "B_pc_all_dm": ("B_pc", "w_B_all"), "B_pc_tims_np_dm": ("B_pc", "w_B_tims_np"),
+              "C_gen_all_dm": ("C_gen", "w_B_all"), "C_gen_tims_np_dm": ("C_gen", "w_B_tims_np")}
 DM_COLUMNS = ["w_B_all", "w_B_other", "w_B_tims_np"]
 
 
@@ -144,6 +150,9 @@ SUBSETS = {
     "B_pc_tims_np": lambda f: f.view.eq("B_pc") & f.is_np & f.query_instrument.eq("timstof"),
     "B_pc_tims": lambda f: f.view.eq("B_pc") & f.query_instrument.eq("timstof"),
     "B_pc_other": lambda f: f.view.eq("B_pc") & f.query_instrument.ne("timstof"),
+    "C_gen_tims_np": lambda f: f.view.eq("C_gen") & f.is_np & f.query_instrument.eq("timstof"),
+    "C_gen_tims": lambda f: f.view.eq("C_gen") & f.query_instrument.eq("timstof"),
+    "C_gen_other": lambda f: f.view.eq("C_gen") & f.query_instrument.ne("timstof"),
 }
 
 
@@ -161,6 +170,9 @@ def composite(block):
         b_pc = block.get("B_pc_all_dm", {}).get("mrr")
         if b_pc is not None:
             out["lb_hat_pc"] = {str(f): round(F1 * a + F2 * b + f * b_pc, 4) for f in F2PC_GRID}
+            c_gen = block.get("C_gen_all_dm", {}).get("mrr")
+            if c_gen is not None:   # PubChem share at its middle value, class-3 weight over F3_GRID
+                out["lb_hat_gen"] = {str(f): round(F1 * a + F2 * b + F2PC_GRID[1] * b_pc + f * c_gen, 4) for f in F3_GRID}
     return out
 
 
@@ -193,13 +205,17 @@ def markdown(rep, title):
                          f"{s['recall@1']:.3f} | {s['recall@5']:.3f} | {s['recall@25']:.3f} | {s['answer_in_window']:.3f} | "
                          f"{s['candidates_median']:.0f} |")
     with_pc = any("lb_hat_pc" in block["composite"] for block in rep.values())
+    with_gen = any("lb_hat_gen" in block["composite"] for block in rep.values())
     pc_head = "".join(f" LB_hat_pc ({f}) |" for f in F2PC_GRID) if with_pc else ""
+    pc_head += (" C_gen_all_dm |" + "".join(f" LB_hat_gen ({f}) |" for f in F3_GRID)) if with_gen else ""
     lines += ["", f"Composite LB_hat = {F1}·A_np + {F2}·B_all_dm (calibrated on the M0 and M1 submissions; range: refits "
               f"with each calibration LB moved by ±{LB_NOISE}). Old = {OLD_F1}·A_np + {OLD_F2RHO}·B_tims_np (optimistic)."
               + (" LB_hat_pc (f2pc) = LB_hat + f2pc·B_pc_all_dm (f2pc unknown: judge a change over the whole range)."
-                 if with_pc else ""), "",
+                 if with_pc else "")
+              + (f" LB_hat_gen (f3) = LB_hat_pc ({F2PC_GRID[1]}) + f3·C_gen_all_dm." if with_gen else ""), "",
               "| method | A_np | B_tims_np | B_all_dm |" + (" B_pc_all_dm |" if with_pc else "") + " LB_hat | range | old LB_hat |" + pc_head,
-              "|---|---:|---:|---:|" + ("---:|" if with_pc else "") + "---:|---|---:|" + "---:|" * (len(F2PC_GRID) if with_pc else 0)]
+              "|---|---:|---:|---:|" + ("---:|" if with_pc else "") + "---:|---|---:|" + "---:|" * (len(F2PC_GRID) if with_pc else 0)
+              + "---:|" * ((1 + len(F3_GRID)) if with_gen else 0)]
     for method, block in rep.items():
         c = block["composite"]
         b_dm, b_pc = block.get("B_all_dm", {}).get("mrr"), block.get("B_pc_all_dm", {}).get("mrr")
@@ -211,6 +227,10 @@ def markdown(rep, title):
                   f"{c['range'][0]:.4f}–{c['range'][1]:.4f}" if c["range"] else "—", f"{c['old']['lb_hat']:.4f}"]
         if with_pc:
             cells += [f"{c['lb_hat_pc'][str(f)]:.4f}" if "lb_hat_pc" in c else "—" for f in F2PC_GRID]
+        if with_gen:
+            c_gen = block.get("C_gen_all_dm", {}).get("mrr")
+            cells.append(f"{c_gen:.4f}" if c_gen is not None else "—")
+            cells += [f"{c['lb_hat_gen'][str(f)]:.4f}" if "lb_hat_gen" in c else "—" for f in F3_GRID]
         lines.append(f"| {method} | " + " | ".join(cells) + " |")
     return "\n".join(lines) + "\n"
 
@@ -221,7 +241,7 @@ def _composite_terms(results, kind, f2pc=None):
     if kind == "old":
         return [(OLD_F1, a), (OLD_F2RHO, SUBSETS["B_tims_np"](results).to_numpy().astype(np.float64))], \
             "f1*dA_np + f2rho*dB_tims_np"
-    if kind not in ("calibrated", "pc"):
+    if kind not in ("calibrated", "pc", "gen"):
         raise ValueError(kind)
     if "w_B_all" not in results:
         return None, None
@@ -231,6 +251,9 @@ def _composite_terms(results, kind, f2pc=None):
     if kind == "pc":
         terms.append((float(f2pc), np.where(view == "B_pc", w, 0.0)))
         definition += f" + {f2pc}*dB_pc_all_dm"
+    if kind == "gen":   # f2pc carries the class-3 weight here; the PubChem share is at its middle value
+        terms += [(F2PC_GRID[1], np.where(view == "B_pc", w, 0.0)), (float(f2pc), np.where(view == "C_gen", w, 0.0))]
+        definition += f" + {F2PC_GRID[1]}*dB_pc_all_dm + {f2pc}*dC_gen_all_dm"
     return terms, definition
 
 
@@ -289,11 +312,15 @@ def paired(results, new, old, reps=2000):
         if results.view.eq("B_pc").any():
             for f2pc in F2PC_GRID:
                 out[f"composite_pc_{f2pc}"] = composite_diff(results, new, old, "pc", f2pc, reps=reps)
+        if results.view.eq("C_gen").any():
+            for f3 in F3_GRID:
+                out[f"composite_gen_{f3}"] = composite_diff(results, new, old, "gen", f3, reps=reps)
     out["composite_old"] = composite_diff(results, new, old, "old", reps=reps)
     return out
 
 
-PAIRED_COLUMNS = list(SUBSETS) + list(DM_SUBSETS) + ["composite"] + [f"composite_pc_{f}" for f in F2PC_GRID] + ["composite_old"]
+PAIRED_COLUMNS = (list(SUBSETS) + list(DM_SUBSETS) + ["composite"] + [f"composite_pc_{f}" for f in F2PC_GRID]
+                  + [f"composite_gen_{f}" for f in F3_GRID] + ["composite_old"])
 
 
 def markdown_paired(pairs):

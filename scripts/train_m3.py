@@ -36,10 +36,11 @@ import run_cv
 from casmi import paths
 from casmi.assets import available_cpus, read_json, write_json_atomic
 from casmi.chem.pool import load_pool
-from casmi.evaluation.views import SELECT_F1, SELECT_F2, attach_density, markdown, markdown_paired, paired, report
+from casmi.evaluation.views import SELECT_F1, SELECT_F2, SELECT_F3, attach_density, markdown, markdown_paired, paired, report
 from casmi.data.library import Library
-from casmi.ranker.features import FEATURES, PUBCHEM_FEATURES, build_features
-from casmi.ranker.pubchem import TWIN_OFFSET, extended_pool, merge_candidates, pubchem_rows, select_pubchem, twin_queries
+from casmi.ranker.features import FEATURES, GENERATED_FEATURES, PUBCHEM_FEATURES, build_features
+from casmi.ranker.pubchem import (GEN_TWIN_OFFSET, TWIN_OFFSET, extended_pool, merge_candidates, pubchem_rows, select_pubchem,
+                                  view_tables)
 from casmi.retrieval.pubchem_channel import merged_rank
 from casmi.retrieval.rank import neutral_mass
 from casmi.utils import stable_hash
@@ -52,13 +53,14 @@ PARAMS = {"objective": "lambdarank", "metric": "map", "eval_at": [25], "learning
           "lambdarank_truncation_level": 30, "verbosity": -1, "seed": 0, "deterministic": True, "force_row_wise": True}
 
 
-def query_weights(queries, pi=0.0, density=None):
-    """View A gets SELECT_F1, view B SELECT_F2·(1 - pi), view B_pc SELECT_F2·pi; equal within a view, or, with
-    density (per query, aligned with queries), in proportion to it within B and B_pc: the answers' analog-density
-    weights of scripts/answer_density.py, so training sees class 2 at the test's analog density."""
+def query_weights(queries, pi=0.0, density=None, f3=0.0):
+    """View A gets SELECT_F1, view B SELECT_F2·(1 - pi), view B_pc SELECT_F2·pi, view C_gen f3; equal within a
+    view, or, with density (per query, aligned with queries), in proportion to it within B, B_pc and C_gen: the
+    answers' analog-density weights of scripts/answer_density.py, so training sees classes 2 and 3 at the test's
+    analog density."""
     view = queries.view.to_numpy()
     w = np.zeros(len(queries))
-    for name, share in (("A", SELECT_F1), ("B", SELECT_F2 * (1 - pi)), ("B_pc", SELECT_F2 * pi)):
+    for name, share in (("A", SELECT_F1), ("B", SELECT_F2 * (1 - pi)), ("B_pc", SELECT_F2 * pi), ("C_gen", f3)):
         mask = view == name
         if density is not None and name != "A":
             d = np.asarray(density, np.float64)[mask]
@@ -115,6 +117,9 @@ def main():
     parser.add_argument("--pc-k-m2", type=int, default=100, help="PubChem rows picked by the top k of s_m2 (at most the run's)")
     parser.add_argument("--pc-k-g", type=int, default=100, help="PubChem rows picked by the top k of s_g (at most the run's)")
     parser.add_argument("--pi", type=float, default=0.5, help="with --pubchem: share of class 2's training weight on B_pc")
+    parser.add_argument("--generated", help="generation CV run (scripts/generation_cv.py; needs --pubchem): class-3 candidates "
+                                            "join as a third source; view C_gen")
+    parser.add_argument("--f3", type=float, default=SELECT_F3, help="with --generated: training weight of view C_gen")
     parser.add_argument("--baseline-m3", help="earlier M3 run, reported as m3_prev (paired comparison)")
     parser.add_argument("--num-leaves", type=int, help="LightGBM num_leaves (default %d)" % PARAMS["num_leaves"])
     parser.add_argument("--min-data-in-leaf", type=int, help="LightGBM min_data_in_leaf (default %d)" % PARAMS["min_data_in_leaf"])
@@ -129,7 +134,11 @@ def main():
     pi = args.pi if args.pubchem else 0.0
     overrides = {k: v for k, v in (("num_leaves", args.num_leaves), ("min_data_in_leaf", args.min_data_in_leaf),
                                    ("learning_rate", args.learning_rate)) if v is not None}
-    used = [f for f in FEATURES if f not in dropped and (args.pubchem or f not in PUBCHEM_FEATURES)]
+    if args.generated and not args.pubchem:
+        raise SystemExit("--generated needs --pubchem")
+    used = [f for f in FEATURES if f not in dropped and (args.pubchem or f not in PUBCHEM_FEATURES)
+            and (args.generated or f not in GENERATED_FEATURES)]
+    f3 = args.f3 if args.generated else 0.0
     started = time.monotonic()
     out = paths.new_run_dir("m3")
     print("Run directory:", out, flush=True)
@@ -145,8 +154,10 @@ def main():
             raise SystemExit("m2_scores.parquet is not aligned with the M1 candidates")
         candidates["m2"] = m2_frame.m2.to_numpy(np.float32)
     pc_run = Path(args.pubchem) if args.pubchem else None
-    if pc_run is not None:   # a partial PubChem run (smoke test) restricts the queries
-        queries = queries[queries.qidx.isin(pd.read_parquet(pc_run / "queries.parquet", columns=["qidx"]).qidx)]
+    gen_run = Path(args.generated) if args.generated else None
+    for run in (pc_run, gen_run):   # a partial PubChem or generation run (smoke test) restricts the queries
+        if run is not None:
+            queries = queries[queries.qidx.isin(pd.read_parquet(run / "queries.parquet", columns=["qidx"]).qidx)]
     if args.sample_queries:
         queries = queries.sample(min(args.sample_queries, len(queries)), random_state=0)
     queries = queries.sort_values("qidx").reset_index(drop=True)
@@ -171,12 +182,23 @@ def main():
         pc = pc[pc.qidx.isin(queries.qidx)].reset_index(drop=True)
         components = pd.read_parquet(Path(stage1["dirs"]["cv"]) / "structures.parquet", columns=["official_key", "component_id"])
         pool_component = pool.official_key.map(components.set_index("official_key").component_id).to_numpy(dtype=object)
-        queries, pool_rows, pc_rows, analogs = twin_queries(queries, candidates, analogs, pc, pool_component)
-        merged = merge_candidates(pool_rows, pubchem_rows(pc_rows, n_pool))
-        ext_pool, ext_ecfp = extended_pool(pool, ecfp, structures)
-        cache = pc_run / f"m3_features_v{FEATURE_VERSION}_{tag}_k{args.pc_k_m2}g{args.pc_k_g}.parquet"
-        log(f"PubChem rows {len(pc_rows):,} (k_m2 {args.pc_k_m2}, k_g {args.pc_k_g}); queries {len(queries):,} incl. "
-            f"{int(queries.view.eq('B_pc').sum()):,} B_pc twins; candidate rows {len(merged):,}")
+        gen, gen_structures, gen_key = None, None, None
+        if gen_run is not None:
+            gen_structures = pd.read_parquet(gen_run / "structures.parquet").sort_values("gen_id").reset_index(drop=True)
+            gen = pd.read_parquet(gen_run / "candidates.parquet")
+            gen = gen[gen.qidx.isin(queries.qidx)].reset_index(drop=True)
+            gen_key = gen_structures.official_key.to_numpy(dtype=object)
+        queries, pool_rows, pc_rows, gen_rows, analogs = view_tables(queries, candidates, analogs, pc, pool_component, gen,
+                                                                     structures.official_key.to_numpy(dtype=object), gen_key)
+        merged = merge_candidates(pool_rows, pubchem_rows(pc_rows, n_pool),
+                                  pubchem_rows(gen_rows, n_pool + len(structures), "gen_id") if gen is not None else None)
+        ext_pool, ext_ecfp = extended_pool(pool, ecfp, structures, gen_structures)
+        cache = pc_run / (f"m3_features_v{FEATURE_VERSION}_{tag}_k{args.pc_k_m2}g{args.pc_k_g}"
+                          + (f"_{gen_run.name}" if gen_run is not None else "") + ".parquet")
+        log(f"PubChem rows {len(pc_rows):,} (k_m2 {args.pc_k_m2}, k_g {args.pc_k_g})"
+            + (f", generated rows {len(gen_rows):,}" if gen is not None else "") + f"; queries {len(queries):,} incl. "
+            f"{int(queries.view.eq('B_pc').sum()):,} B_pc and {int(queries.view.eq('C_gen').sum()):,} C_gen twins; "
+            f"candidate rows {len(merged):,}")
     queries = queries.sort_values("qidx").reset_index(drop=True)
     features = pd.read_parquet(cache) if cache.is_file() and not args.sample_queries else None
     if features is not None and not set(used) <= set(features.columns):
@@ -204,7 +226,7 @@ def main():
         density = table.reindex(queries.qidx_base).fillna(0.0).to_numpy()
         log(f"Density weights: class-2 queries with weight > 0: {(density > 0).sum():,}; effective n in view B "
             f"{density[queries.view.eq('B').to_numpy()].sum() ** 2 / max((density[queries.view.eq('B').to_numpy()] ** 2).sum(), 1e-12):,.0f}")
-    weights_by_q = pd.Series(query_weights(queries, pi, density), index=queries.qidx.to_numpy())
+    weights_by_q = pd.Series(query_weights(queries, pi, density, f3), index=queries.qidx.to_numpy())
     ranks = pd.Series(0, index=queries.qidx.to_numpy(), dtype=np.int64)
     top1 = pd.Series(-1, index=queries.qidx.to_numpy(), dtype=np.int64)
     importance, best_iterations = [], {}
@@ -234,14 +256,17 @@ def main():
         base["rank_m3_prev"] = prev.reindex(base.qidx).fillna(0).astype(np.int64).to_numpy()
         rank_columns.append("rank_m3_prev")
     base["qidx_base"] = base.qidx.to_numpy()
-    if pc_run is not None:   # B_pc twins: no pool-only method can find their answer
+    if pc_run is not None:   # B_pc and C_gen twins: no pool-only method can find their answer
         covered = merged.groupby("qidx").is_answer.any()
-        twins = base[base.view.eq("B")].copy()
-        twins["qidx"] = twins.qidx.to_numpy() + TWIN_OFFSET
-        twins["view"] = "B_pc"
-        twins[rank_columns] = 0
-        twins["pool_covered"] = covered.reindex(twins.qidx).fillna(False).to_numpy(bool)
-        base = pd.concat([base, twins], ignore_index=True)
+        parts = [base]
+        for view, offset in (("B_pc", TWIN_OFFSET),) + ((("C_gen", GEN_TWIN_OFFSET),) if gen_run is not None else ()):
+            twins = base[base.view.eq("B")].copy()
+            twins["qidx"] = twins.qidx.to_numpy() + offset
+            twins["view"] = view
+            twins[rank_columns] = 0
+            twins["pool_covered"] = covered.reindex(twins.qidx).fillna(False).to_numpy(bool)
+            parts.append(twins)
+        base = pd.concat(parts, ignore_index=True)
     results = base.assign(rank_m3=ranks.reindex(base.qidx).fillna(0).astype(np.int64).to_numpy())
     methods = ["mass", "library", "m1", "oracle"] + (["m3_prev"] if args.baseline_m3 else [])
     if pc_run is not None:   # rule-based merges of the previous list with the PubChem list (M2 order)
@@ -254,7 +279,8 @@ def main():
             results[f"rank_{rule}"] = merged_rank(pc_rank, old_rank, rule)
             methods.append(rule)
         top = top1.reindex(results.qidx).to_numpy()
-        results["top1_pubchem"] = top >= n_pool
+        results["top1_pubchem"] = (top >= n_pool) & (top < n_pool + len(structures))
+        results["top1_generated"] = top >= n_pool + len(structures)
     methods.append("m3")
     results = attach_density(results, m1_run / "answer_density.parquet", on="qidx_base")   # scripts/answer_density.py
     rep = report(results, methods)
@@ -271,19 +297,25 @@ def main():
     title = f"M3 CV report — {out.name}" + (f" (without {', '.join(dropped)})" if dropped else "")
     if pc_run is not None:
         title += f" — with PubChem {pc_run.name} (k_m2 {args.pc_k_m2}, k_g {args.pc_k_g}, pi {pi})"
+        if gen_run is not None:
+            title += f" and generated candidates {gen_run.name} (f3 {f3})"
         rep["top1_pubchem_share"] = {v: round(float(g.top1_pubchem.mean()), 4) for v, g in results.groupby("view")}
+        rep["top1_generated_share"] = {v: round(float(g.top1_generated.mean()), 4) for v, g in results.groupby("view")}
     results.to_parquet(out / "results.parquet", index=False)
     write_json_atomic(out / "report.json", rep)
     text = markdown({m: rep[m] for m in methods}, title)
     text += "\nPaired differences (component bootstrap 95% CI):\n\n" + markdown_paired(pairs)
     if "top1_pubchem_share" in rep:
-        text += f"\nShare of queries whose top candidate is a PubChem structure, by view: {json.dumps(rep['top1_pubchem_share'])}\n"
+        text += (f"\nShare of queries whose top candidate is a PubChem structure, by view: {json.dumps(rep['top1_pubchem_share'])}; "
+                 f"a generated structure: {json.dumps(rep['top1_generated_share'])}\n")
     text += "\nFeature gain (mean over folds): " + ", ".join(f"{k} {v:.0f}" for k, v in gain.items()) + "\n"
     text += f"\nBest iterations: {json.dumps(best_iterations)}; total {(time.monotonic() - started) / 60:.1f} min.\n"
     (out / "report.md").write_text(text, encoding="utf-8")
     write_json_atomic(out / "config.json", {"m1_run": str(m1_run), "m1_tag": args.m1_tag, "m2_run": args.m2_run,
                                             "features": used, "dropped": dropped, "params": dict(PARAMS, **overrides), "dev_percent": DEV_PERCENT,
                                             "weights": {"f1": SELECT_F1, "f2": SELECT_F2, "pi": pi, "density": bool(args.density_weights)},
+                                            "generated": ({"run": str(gen_run), "f3": f3, "n_pc": int(len(structures))}
+                                                          if gen_run is not None else None),
                                             "pubchem": ({"run": str(pc_run), "k_m2": args.pc_k_m2, "k_g": args.pc_k_g, "n_pool": n_pool}
                                                         if pc_run is not None else None),
                                             "baseline_m3": args.baseline_m3, **run_cv.git_state()})

@@ -126,6 +126,10 @@ def main():
                 m1["pubchem"] = {"index_key": manifest["key"], "sha256": manifest["stats"]["sha256"],
                                  "compounds": manifest["stats"]["compounds"], "cv_run": pc["run"],
                                  "channel": {**pc_config["channel"], "k_m2": pc["k_m2"], "k_g": pc["k_g"]}}
+            if m3_config.get("generated"):   # ... and with generated candidates (class 3)
+                gen = m3_config["generated"]
+                m1["generated"] = {"cv_run": gen["run"], "channel": json.loads((Path(gen["run"]) / "config.json").read_text(
+                    encoding="utf-8"))["channel"]}
     commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, cwd=paths.repo_root()).stdout.strip()
     dirty = bool(subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True, cwd=paths.repo_root()).stdout.strip())
     config = {"format": "casmi-v3", "method": args.method, "search_params": v_spec["params"],

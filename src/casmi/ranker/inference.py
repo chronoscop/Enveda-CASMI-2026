@@ -69,12 +69,18 @@ def pubchem_inputs(tables, bundles, bundle_logits):
             for i, bundle in enumerate(bundles)]
 
 
-def add_pubchem(tables, lists, pool, ecfp):
+def add_pubchem(tables, lists, pool, ecfp, gen_lists=None):
     """M3 tables with each query's PubChem candidates (lists: per query records of the channel) appended as
-    pool ids n_pool + pc_id. Returns (queries, candidates, analogs, m2, extended pool, extended ECFP,
-    PubChem structures); pass the first six to m3_orders."""
+    pool ids n_pool + pc_id and, with gen_lists, its generated candidates (those not on its PubChem list) as
+    n_pool + n_pc + gen_id. Returns (queries, candidates, analogs, m2, extended pool, extended ECFP, PubChem
+    structures, generated structures or None); pass the first six to m3_orders."""
     queries, candidates, analogs, m2 = tables
     structures, pc = structures_from_records(lists)
-    merged = merge_candidates(candidates.assign(m2=np.asarray(m2, np.float32)), pubchem_rows(pc, len(pool)))
-    ext_pool, ext_ecfp = extended_pool(pool, ecfp, structures)
-    return queries, merged, analogs, merged.m2.to_numpy(), ext_pool, ext_ecfp, structures
+    generated, gen_rows = None, None
+    if gen_lists is not None:
+        listed = [{rec["official_key"] for rec in records} for records in lists]
+        generated, gen = structures_from_records(gen_lists, "gen_id", skip=listed)
+        gen_rows = pubchem_rows(gen, len(pool) + len(structures), "gen_id")
+    merged = merge_candidates(candidates.assign(m2=np.asarray(m2, np.float32)), pubchem_rows(pc, len(pool)), gen_rows)
+    ext_pool, ext_ecfp = extended_pool(pool, ecfp, structures, generated)
+    return queries, merged, analogs, merged.m2.to_numpy(), ext_pool, ext_ecfp, structures, generated

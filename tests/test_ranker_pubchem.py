@@ -5,7 +5,8 @@ import sys
 import numpy as np
 import pandas as pd
 
-from casmi.ranker.pubchem import TWIN_OFFSET, extended_pool, merge_candidates, pubchem_rows, select_pubchem, twin_queries
+from casmi.ranker.pubchem import (GEN_TWIN_OFFSET, TWIN_OFFSET, extended_pool, merge_candidates, pubchem_rows, select_pubchem,
+                                  view_tables)
 
 
 def _tables():
@@ -24,7 +25,8 @@ def _tables():
 
 def test_twins_move_the_answer_to_pubchem():
     queries, candidates, analogs, pc, pool_component = _tables()
-    q, pool_rows, pc_rows, a = twin_queries(queries, candidates, analogs, pc, pool_component)
+    q, pool_rows, pc_rows, gen_rows, a = view_tables(queries, candidates, analogs, pc, pool_component)
+    assert gen_rows is None
     twin = TWIN_OFFSET + 1
     assert sorted(q.qidx) == [0, 1, twin]
     t = q.set_index("qidx").loc[twin]
@@ -51,6 +53,32 @@ def test_select_and_extended_pool():
     structures = pd.DataFrame({"formula": ["C3"], "heavy_atoms": [3], "ecfp": [bytes(range(4))]})
     frame, ecfp = extended_pool(pool, np.zeros((2, 4), np.uint8), structures)
     assert frame.formula.tolist() == ["C1", "C2", "C3"] and ecfp.shape == (3, 4) and ecfp[2].tolist() == [0, 1, 2, 3]
+    assert frame.pubchem.tolist() == [0, 0, 1] and frame.generated.tolist() == [0, 0, 0]
+    generated = pd.DataFrame({"formula": ["C4"], "heavy_atoms": [4], "ecfp": [bytes([9, 9, 9, 9])]})
+    frame, ecfp = extended_pool(pool, np.zeros((2, 4), np.uint8), structures, generated)
+    assert frame.generated.tolist() == [0, 0, 0, 1] and ecfp[3].tolist() == [9, 9, 9, 9]
+
+
+def test_generated_rows_and_the_c_gen_twin():
+    queries, candidates, analogs, pc, pool_component = _tables()
+    pc_key = np.array(["K0", "K1", "KA"], dtype=object)              # pc 2 is the B answer KA
+    # generated: for B query 1, gen 0 = the answer KA (component), gen 1 = K1 (also on PubChem), gen 2 = new K9
+    gen = pd.DataFrame({"qidx": [1, 1, 1, 0], "gen_id": [0, 1, 2, 2], "m2": np.float32([5, 4, 3, 1]), "mass_ppm": [1.0] * 4,
+                        "is_answer": [True, False, False, False], "in_answer_component": [True, False, False, False],
+                        "gen_sim": np.float32([0.8, 0.7, 0.6, 0.5]), "gen_rank": np.float32([1, 2, 3, 1]), "gen_edit": np.float32([9, 1, 3, 3])})
+    gen_key = np.array(["KA", "K1", "K9"], dtype=object)
+    q, pool_rows, pc_rows, gen_rows, a = view_tables(queries, candidates, analogs, pc, pool_component, gen, pc_key, gen_key)
+    twin_pc, twin_gen = TWIN_OFFSET + 1, GEN_TWIN_OFFSET + 1
+    assert set(q.view) == {"A", "B", "B_pc", "C_gen"} and q.set_index("qidx").loc[twin_gen, "qidx_base"] == 1
+    by_q = gen_rows.groupby("qidx").gen_id.apply(sorted).to_dict()
+    assert by_q[1] == [2]                    # B: the answer's component is dropped, K1 is kept once (as the PubChem row)
+    assert by_q[twin_pc] == [2]              # B_pc: KA and K1 are on the PubChem list, only K9 is new
+    assert by_q[twin_gen] == [0, 2]          # C_gen: KA is no longer on PubChem rows, so generation brings it back
+    assert sorted(pc_rows[pc_rows.qidx == twin_gen].pc_id) == [1] and pool_rows[pool_rows.qidx == twin_gen].pool_id.tolist() == [1]
+    merged = merge_candidates(pool_rows, pubchem_rows(pc_rows, n_pool=4), pubchem_rows(gen_rows, n_pool=4 + 3, id_column="gen_id"))
+    answer = merged[merged.is_answer].set_index("qidx").pool_id.to_dict()
+    assert answer[twin_gen] == 4 + 3 + 0 and answer[twin_pc] == 4 + 2 and answer[1] == 2
+    assert (merged[merged.pool_id < 7].gen_sim == 0).all() and merged[merged.qidx == twin_gen].gen_edit.max() == 9
 
 
 def test_query_weights_split_class_two():
