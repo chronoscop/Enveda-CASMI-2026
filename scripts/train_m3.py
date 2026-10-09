@@ -92,10 +92,10 @@ def lgb_dataset(frame, weights_by_q, used, reference=None):
                        weight=weights_by_q.reindex(f.qidx).to_numpy(), reference=reference, free_raw_data=False)
 
 
-def fit(train, dev, weights_by_q, rounds, used, log):
+def fit(train, dev, weights_by_q, rounds, used, log, overrides=None):
     d_train = lgb_dataset(train, weights_by_q, used)
     d_dev = lgb_dataset(dev, weights_by_q, used, reference=d_train)
-    params = dict(PARAMS, num_threads=available_cpus())
+    params = dict(PARAMS, num_threads=available_cpus(), **(overrides or {}))
     model = lgb.train(params, d_train, num_boost_round=rounds, valid_sets=[d_dev], valid_names=["dev"],
                       callbacks=[lgb.early_stopping(100, verbose=False), lgb.log_evaluation(0)])
     log(f"  best iteration {model.best_iteration}, dev map@25 {model.best_score['dev']['map@25']:.4f}")
@@ -116,6 +116,9 @@ def main():
     parser.add_argument("--pc-k-g", type=int, default=100, help="PubChem rows picked by the top k of s_g (at most the run's)")
     parser.add_argument("--pi", type=float, default=0.5, help="with --pubchem: share of class 2's training weight on B_pc")
     parser.add_argument("--baseline-m3", help="earlier M3 run, reported as m3_prev (paired comparison)")
+    parser.add_argument("--num-leaves", type=int, help="LightGBM num_leaves (default %d)" % PARAMS["num_leaves"])
+    parser.add_argument("--min-data-in-leaf", type=int, help="LightGBM min_data_in_leaf (default %d)" % PARAMS["min_data_in_leaf"])
+    parser.add_argument("--learning-rate", type=float, help="LightGBM learning_rate (default %g)" % PARAMS["learning_rate"])
     parser.add_argument("--density-weights", action="store_true",
                         help="weight class-2 queries (B, B_pc) by their answers' analog-density weights (answer_density.py)")
     args = parser.parse_args()
@@ -124,6 +127,8 @@ def main():
     if unknown:
         raise SystemExit(f"Unknown features: {unknown}")
     pi = args.pi if args.pubchem else 0.0
+    overrides = {k: v for k, v in (("num_leaves", args.num_leaves), ("min_data_in_leaf", args.min_data_in_leaf),
+                                   ("learning_rate", args.learning_rate)) if v is not None}
     used = [f for f in FEATURES if f not in dropped and (args.pubchem or f not in PUBCHEM_FEATURES)]
     started = time.monotonic()
     out = paths.new_run_dir("m3")
@@ -207,7 +212,7 @@ def main():
         print(f"[fold {fold}]", flush=True)
         train_mask = (features.fold.to_numpy() != fold) & has_answer
         model = fit(features[train_mask & ~features.dev.to_numpy()], features[train_mask & features.dev.to_numpy()],
-                    weights_by_q, args.rounds, used, lambda m: print(m, flush=True))
+                    weights_by_q, args.rounds, used, lambda m: print(m, flush=True), overrides)
         model.save_model(str(out / f"fold_{fold}.txt"), num_iteration=model.best_iteration)
         best_iterations[int(fold)] = int(model.best_iteration)
         test = features[features.fold.to_numpy() == fold]
@@ -218,7 +223,7 @@ def main():
     if args.final:
         print("[final]", flush=True)
         model = fit(features[has_answer & ~features.dev.to_numpy()], features[has_answer & features.dev.to_numpy()],
-                    weights_by_q, args.rounds, used, lambda m: print(m, flush=True))
+                    weights_by_q, args.rounds, used, lambda m: print(m, flush=True), overrides)
         model.save_model(str(out / "final.txt"), num_iteration=model.best_iteration)
         best_iterations["final"] = int(model.best_iteration)
     base = pd.read_parquet(m1_run / f"score_{args.m1_tag}" / "results.parquet")
@@ -277,7 +282,7 @@ def main():
     text += f"\nBest iterations: {json.dumps(best_iterations)}; total {(time.monotonic() - started) / 60:.1f} min.\n"
     (out / "report.md").write_text(text, encoding="utf-8")
     write_json_atomic(out / "config.json", {"m1_run": str(m1_run), "m1_tag": args.m1_tag, "m2_run": args.m2_run,
-                                            "features": used, "dropped": dropped, "params": PARAMS, "dev_percent": DEV_PERCENT,
+                                            "features": used, "dropped": dropped, "params": dict(PARAMS, **overrides), "dev_percent": DEV_PERCENT,
                                             "weights": {"f1": SELECT_F1, "f2": SELECT_F2, "pi": pi, "density": bool(args.density_weights)},
                                             "pubchem": ({"run": str(pc_run), "k_m2": args.pc_k_m2, "k_g": args.pc_k_g, "n_pool": n_pool}
                                                         if pc_run is not None else None),
