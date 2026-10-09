@@ -13,7 +13,7 @@ predicted 0.410, LB 0.229).
 View B_pc (scripts/pubchem_cv.py): the B queries again, with the answer reachable only through the PubChem
 channel. Its density weights are those of the same answers. Class-2 answers that only PubChem has were
 worth 0 in every submission so far, so their weight is unknown: LB_hat_pc = LB_hat + f2pc·B_pc_all_dm is
-reported over F2PC_GRID until a submission with the channel fixes it.
+reported over F2PC_GRID, and a change must hold up over that range (not be tuned to one public LB point).
 """
 from __future__ import annotations
 
@@ -33,7 +33,8 @@ OLD_F1, OLD_F2RHO = 0.15, 0.45
 # first composite's values so that the M1 and M3 runs stay reproducible; changing them is its own experiment.
 SELECT_F1, SELECT_F2 = 0.15, 0.45
 # f2pc = F2·π/(1−π) for π = 0.25, 0.5, 0.67, the share of class-2 answers that only PubChem has, if they transfer
-# like the pool's class-2 answers. Refit from the first submission that includes the PubChem channel.
+# like the pool's class-2 answers. π is not fitted to the public LB (about 124 molecules: one point pins f2pc only
+# to about ±0.13, and fitting it invites a private shake-up); decisions must hold over this whole range.
 F2PC_GRID = (0.064, 0.191, 0.382)
 # Density-matched subsets: name -> (view, weight column of scripts/answer_density.py).
 DM_SUBSETS = {"B_all_dm": ("B", "w_B_all"), "B_other_dm": ("B", "w_B_other"), "B_tims_np_dm": ("B", "w_B_tims_np"),
@@ -195,7 +196,7 @@ def markdown(rep, title):
     pc_head = "".join(f" LB_hat_pc ({f}) |" for f in F2PC_GRID) if with_pc else ""
     lines += ["", f"Composite LB_hat = {F1}·A_np + {F2}·B_all_dm (calibrated on the M0 and M1 submissions; range: refits "
               f"with each calibration LB moved by ±{LB_NOISE}). Old = {OLD_F1}·A_np + {OLD_F2RHO}·B_tims_np (optimistic)."
-              + (" LB_hat_pc (f2pc) = LB_hat + f2pc·B_pc_all_dm (f2pc unknown until a submission with the PubChem channel)."
+              + (" LB_hat_pc (f2pc) = LB_hat + f2pc·B_pc_all_dm (f2pc unknown: judge a change over the whole range)."
                  if with_pc else ""), "",
               "| method | A_np | B_tims_np | B_all_dm |" + (" B_pc_all_dm |" if with_pc else "") + " LB_hat | range | old LB_hat |" + pc_head,
               "|---|---:|---:|---:|" + ("---:|" if with_pc else "") + "---:|---|---:|" + "---:|" * (len(F2PC_GRID) if with_pc else 0)]
