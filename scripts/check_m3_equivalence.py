@@ -26,7 +26,7 @@ from casmi.assets import available_cpus, read_json
 from casmi.chem.pool import load_pool
 from casmi.cv.design import library_mask
 from casmi.data.library import Library
-from casmi.models.fingerprint import GpuCSR, TrainParams, load_model, predict_logits
+from casmi.models.fingerprint import TrainParams, library_inputs, load_model, predict_batch, predict_logits
 from casmi.ranker.inference import add_pubchem, m3_orders, m3_tables, pubchem_inputs
 from casmi.ranker.pubchem import TWIN_OFFSET
 from casmi.retrieval.analog import AnalogParams
@@ -71,11 +71,9 @@ def main():
     m1 = M1Ranker(ranker, meta, view, fps, AnalogParams(**stage1["analog_params"]), ScoreParams(),
                   Dispatch(0.7, float("inf"), 1))
     m2_config = read_json(m2_run / "config.json")
-    binned = Path(m2_config["binned_dir"])
+    m2_params = TrainParams(**m2_config["train_params"])
     device = torch.device("cuda")
-    csr = GpuCSR(np.load(binned / "indptr.npy"), np.load(binned / "indices.npy"), np.load(binned / "values.npy"),
-                 read_json(binned / "manifest.json")["stats"]["n_bins"], device)
-    cond = torch.as_tensor(np.load(binned / "cond.npy"), device=device)
+    csr, cond = library_inputs(m2_params, m2_config["binned_dir"], m2_config["dirs"]["library"], device)   # MLP bins or peaks
     channel, pool_keys, members = None, None, None
     if pubchem:
         from casmi.chem.pubchem_reader import PubChemBlocks
@@ -91,15 +89,14 @@ def main():
     for (seed, fold), block in sample.groupby(["role_seed", "fold"]):
         keep, _ = library_mask(meta, structures, fold, seed)
         m1.set_keep(keep)
-        m2_model = load_model(m2_run / f"fold_{fold}" / "best.pt", csr.n_cols, cond.shape[1],
-                              TrainParams(**m2_config["train_params"]), device)
+        m2_model = load_model(m2_run / f"fold_{fold}" / "best.pt", csr.n_cols, cond.shape[1], m2_params, device)
         booster = lgb.Booster(model_file=str(m3_run / f"fold_{fold}.txt"))
         rows = [np.asarray(cv_rows[q], np.int64) for q in block.query_id]
         bundles = [ranker.library_rows_bundle(r, meta) for r in rows]
         spectra = [s for b in bundles for s in b]
         a_rows, a_sims = m1.search(spectra, meta.precursor_mz.to_numpy()[np.concatenate(rows)])
         starts = np.concatenate(([0], np.cumsum([len(b) for b in bundles])))
-        logits = [predict_logits(m2_model, csr, cond, r).mean(dim=0).cpu().numpy() for r in rows]
+        logits = [predict_logits(m2_model, csr, cond, r, batch_size=predict_batch(m2_params)).mean(dim=0).cpu().numpy() for r in rows]
         twin = block.view.eq("B_pc").to_numpy()
         component = [members.get(c, frozenset()) if t else frozenset() for c, t in zip(block.component_id, twin)] if pubchem else None
         excludes = [code.reindex(list(m)).dropna().astype(np.int64).to_numpy() for m in component] if pubchem else None

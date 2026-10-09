@@ -33,8 +33,8 @@ import run_cv
 from casmi import paths
 from casmi.assets import asset_dir, is_complete, read_json, write_json_atomic
 from casmi.cv.design import library_mask
-from casmi.models.fingerprint import (DevSet, GpuCSR, TrainParams, load_model, predict_logits, score_candidates, train_model,
-                                      unpack_fingerprints)
+from casmi.models.fingerprint import (DevSet, TrainParams, library_inputs, load_model, predict_batch, predict_logits,
+                                      score_candidates, train_model, unpack_fingerprints)
 from casmi.utils import stable_hash
 
 DEV_PERCENT = 5
@@ -63,11 +63,11 @@ def build_dev(meta, rows_mask, lib_pool, pool, per_stratum, seed):
     return DevSet.build(rows, lib_pool[rows], meta.precursor_neutral_mass.to_numpy()[rows], pool.exact_mass.to_numpy(), stratum)
 
 
-def score_fold(model, csr, cond, pool_bits, queries, row_ids, cand_qidx, cand_pool, out):
+def score_fold(model, csr, cond, pool_bits, queries, row_ids, cand_qidx, cand_pool, out, batch_size=8192):
     """Write the M2 score of every M1 candidate of `queries` into out (aligned with candidates.parquet)."""
     rows = [np.asarray(row_ids[q], np.int64) for q in queries.query_id]
     owner = np.repeat(np.arange(len(rows)), [len(r) for r in rows])
-    logits = predict_logits(model, csr, cond, np.concatenate(rows))
+    logits = predict_logits(model, csr, cond, np.concatenate(rows), batch_size=batch_size)
     owner_t = torch.as_tensor(owner, device=logits.device)
     mean = torch.zeros((len(rows), logits.shape[1]), device=logits.device).index_add_(0, owner_t, logits)
     mean /= torch.bincount(owner_t, minlength=len(rows)).clamp_min(1).unsqueeze(1).float()
@@ -129,25 +129,17 @@ def main():
     code = pd.Series(np.arange(len(pool)), index=pool.official_key.to_numpy())
     lib_pool = meta.official_key.map(code).fillna(-1).astype(np.int64).to_numpy()
     indptr = np.load(binned_dir / "indptr.npy")
-    csr = GpuCSR(indptr, np.load(binned_dir / "indices.npy"), np.load(binned_dir / "values.npy"),
-                 read_json(binned_dir / "manifest.json")["stats"]["n_bins"], device)
-    cond = torch.as_tensor(np.load(binned_dir / "cond.npy"), device=device)
-    inputs = csr
-    if params.arch == "transformer":   # peak tokens of the same curated spectra, the same 1% floor as the bins
-        from casmi.models.transformer import PeakInputs, peak_arrays
-        t = time.monotonic()
-        floor = params.peak_floor if params.peak_floor >= 0 else read_json(binned_dir / "manifest.json")["spec"]["params"]["floor"]
-        mz_p, int_p, n_p = peak_arrays(np.load(dirs["library"] / "mz.npy"), np.load(dirs["library"] / "intensity.npy"),
-                                       np.load(dirs["library"] / "offsets.npy"), params.max_peaks, floor)
-        inputs = PeakInputs(mz_p, int_p, n_p, meta.precursor_mz.to_numpy(), cond, device)
-        print(f"Peak tensors in {time.monotonic() - t:.0f} s (floor {floor}, cap {params.max_peaks}): peaks per spectrum median "
-              f"{np.median(n_p):.0f}, at the cap {(n_p == params.max_peaks).mean():.3f}", flush=True)
-        del mz_p, int_p
+    t = time.monotonic()
+    inputs, cond = library_inputs(params, binned_dir, dirs["library"], device)   # binned CSR or peak tensors
+    if params.arch == "transformer":
+        n_p = inputs.count.cpu().numpy()
+        print(f"Peak tensors in {time.monotonic() - t:.0f} s (cap {params.max_peaks}, floor {params.peak_floor} (<0: binned)): "
+              f"peaks per spectrum median {np.median(n_p):.0f}, at the cap {(n_p == params.max_peaks).mean():.3f}", flush=True)
     row_target = torch.as_tensor(np.maximum(lib_pool, 0), device=device)
     usable = (meta.adduct_n.to_numpy() == 1) & (lib_pool >= 0) & (np.diff(indptr) > 0)
     structures = pd.read_parquet(dirs["cv"] / "structures.parquet")
     dev_rows_flag = dev_components(meta, structures)
-    print(f"Loaded in {time.monotonic() - started:.0f} s: {int(usable.sum()):,} usable rows, {csr.indptr[-1].item():,} feature "
+    print(f"Loaded in {time.monotonic() - started:.0f} s: {int(usable.sum()):,} usable rows, {int(indptr[-1]):,} feature "
           f"entries, pool bits {tuple(pool_bits.shape)}, GPU memory {torch.cuda.memory_allocated() / 1e9:.1f} GB", flush=True)
 
     m1_run = Path(args.m1_run)
@@ -186,7 +178,8 @@ def main():
               flush=True)
         if fold is not None:
             model = load_model(job_dir / "best.pt", inputs.n_cols, cond.shape[1], params, device)
-            n = score_fold(model, inputs, cond, pool_bits, m1_queries[m1_queries.fold.eq(fold)], cv_rows, cand_qidx, cand_pool, scores)
+            n = score_fold(model, inputs, cond, pool_bits, m1_queries[m1_queries.fold.eq(fold)], cv_rows, cand_qidx, cand_pool, scores,
+                           predict_batch(params))
             pd.DataFrame({"qidx": cand_qidx, "pool_id": cand_pool, "m2": scores}).to_parquet(scores_path, index=False)
             print(f"[{name}] scored {n:,} M1 candidates", flush=True)
             del model

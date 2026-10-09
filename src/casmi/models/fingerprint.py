@@ -107,6 +107,31 @@ def build_model(n_bins, n_cond, params):
     raise ValueError(params.arch)
 
 
+def library_inputs(params, binned_dir, library_dir, device):
+    """(inputs, cond) to run an M2 model on library rows, as the run trained it: the binned CSR rows (MLP) or the
+    peak tensors of the library's curated lists (transformer: the run's max_peaks and floor, default the binned
+    floor). cond is the condition vector of the binned asset."""
+    import pandas as pd
+    binned_dir, library_dir = Path(binned_dir), Path(library_dir)
+    manifest = json.loads((binned_dir / "manifest.json").read_text(encoding="utf-8"))
+    cond = torch.as_tensor(np.load(binned_dir / "cond.npy"), device=device)
+    if params.arch == "transformer":
+        from .transformer import PeakInputs, peak_arrays
+        floor = params.peak_floor if params.peak_floor >= 0 else manifest["spec"]["params"]["floor"]
+        mz, intensity, count = peak_arrays(np.load(library_dir / "mz.npy"), np.load(library_dir / "intensity.npy"),
+                                           np.load(library_dir / "offsets.npy"), params.max_peaks, floor)
+        precursor = pd.read_parquet(library_dir / "spectra.parquet", columns=["precursor_mz"]).precursor_mz.to_numpy()
+        return PeakInputs(mz, intensity, count, precursor, cond, device), cond
+    csr = GpuCSR(np.load(binned_dir / "indptr.npy"), np.load(binned_dir / "indices.npy"), np.load(binned_dir / "values.npy"),
+                 manifest["stats"]["n_bins"], device)
+    return csr, cond
+
+
+def predict_batch(params):
+    """Rows per forward pass when predicting: the transformer's attention needs smaller batches."""
+    return 2048 if params.arch == "transformer" else 8192
+
+
 def model_inputs(source, cond, rows):
     """The model's arguments for library rows: the binned CSR rows and condition vectors (MLP), or the inputs
     of any source with an inputs(rows) method (transformer.PeakInputs, which carries its own conditions)."""

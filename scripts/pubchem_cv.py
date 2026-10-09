@@ -38,7 +38,7 @@ from casmi.assets import asset_dir, available_cpus, is_complete, read_json, writ
 from casmi.chem.structures import limit_child_threads
 from casmi.data.library import Library
 from casmi.evaluation.views import bootstrap_ci, reciprocal_rank
-from casmi.models.fingerprint import GpuCSR, TrainParams, load_model, predict_logits
+from casmi.models.fingerprint import TrainParams, library_inputs, load_model, predict_batch, predict_logits
 from casmi.retrieval.rank import neutral_mass
 
 _W = {}
@@ -93,19 +93,15 @@ def _chunk(task):
 def bundle_logits(m2_run, row_lists, fold_of, device):
     """Mean M2 logits per query from the model of the query's fold (trained without that fold)."""
     config = read_json(m2_run / "config.json")
-    binned = Path(config["binned_dir"])
     params = TrainParams(**config["train_params"])
-    indptr = np.load(binned / "indptr.npy")
-    csr = GpuCSR(indptr, np.load(binned / "indices.npy"), np.load(binned / "values.npy"),
-                 read_json(binned / "manifest.json")["stats"]["n_bins"], device)
-    cond = torch.as_tensor(np.load(binned / "cond.npy"), device=device)
+    csr, cond = library_inputs(params, config["binned_dir"], config["dirs"]["library"], device)   # MLP bins or peaks
     out = np.zeros((len(row_lists), 2215), np.float32)
     for fold in sorted(set(fold_of.tolist())):
         mine = np.flatnonzero(fold_of == fold)
         model = load_model(m2_run / f"fold_{fold}" / "best.pt", csr.n_cols, cond.shape[1], params, device)
         rows = [row_lists[i] for i in mine]
         owner = torch.as_tensor(np.repeat(np.arange(len(rows)), [len(r) for r in rows]), device=device)
-        logits = predict_logits(model, csr, cond, np.concatenate(rows))
+        logits = predict_logits(model, csr, cond, np.concatenate(rows), batch_size=predict_batch(params))
         mean = torch.zeros((len(rows), logits.shape[1]), device=device).index_add_(0, owner, logits)
         mean /= torch.bincount(owner, minlength=len(rows)).clamp_min(1).unsqueeze(1).float()
         out[mine] = mean.cpu().numpy()

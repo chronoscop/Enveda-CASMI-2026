@@ -98,19 +98,26 @@ def find_pubchem_index(pubchem_config, pubchem_dir=None):
 
 
 def m2_logits(bundle, m2_config, test, curated):
-    """Per-spectrum M2 logits of the test spectra on the CPU (models/features.py + models/fingerprint.py)."""
+    """Per-spectrum M2 logits of the test spectra on the CPU: binned features + MLP (models/features.py), or
+    peak tokens + transformer (models/transformer.py, M5) with the run's peak cap and floor."""
     import torch
     from ..data.library import spectrum_metadata
     from ..models.features import FeatureParams, binned_csr, condition_vector
-    from ..models.fingerprint import GpuCSR, TrainParams, load_model, predict_logits
+    from ..models.fingerprint import GpuCSR, TrainParams, load_model, predict_batch, predict_logits
     params = FeatureParams(**m2_config["feature_params"])
+    train_params = TrainParams(**m2_config["train_params"])
     mz, intensity, offsets, precursor = curated
-    indptr, indices, values = binned_csr(mz, intensity, offsets, precursor, params)
-    cond = condition_vector(spectrum_metadata(test.reset_index(drop=True), {}))
+    cond = torch.as_tensor(condition_vector(spectrum_metadata(test.reset_index(drop=True), {})))
     device = torch.device("cpu")
-    csr = GpuCSR(indptr, indices, values, params.n_bins, device)
-    model = load_model(bundle / m2_config["weights"], params.n_bins, cond.shape[1], TrainParams(**m2_config["train_params"]), device)
-    return predict_logits(model, csr, torch.as_tensor(cond), np.arange(len(test))).numpy()
+    if train_params.arch == "transformer":
+        from ..models.transformer import PeakInputs, peak_arrays
+        floor = train_params.peak_floor if train_params.peak_floor >= 0 else params.floor
+        inputs = PeakInputs(*peak_arrays(mz, intensity, offsets, train_params.max_peaks, floor), precursor, cond, device)
+    else:
+        indptr, indices, values = binned_csr(mz, intensity, offsets, precursor, params)
+        inputs = GpuCSR(indptr, indices, values, params.n_bins, device)
+    model = load_model(bundle / m2_config["weights"], params.n_bins, cond.shape[1], train_params, device)
+    return predict_logits(model, inputs, cond, np.arange(len(test)), batch_size=predict_batch(train_params)).numpy()
 
 
 def matched_training_keys(test, hashes, library):
