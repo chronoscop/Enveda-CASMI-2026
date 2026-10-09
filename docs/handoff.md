@@ -1,4 +1,4 @@
-# 交接：当前状态与下一步（2026-10-09 00:20 UTC）
+# 交接：当前状态与下一步（2026-10-09 03:20 UTC）
 
 新会话先读：`CLAUDE.md` → 本文 → `docs/plan.md`（重点第 9 节）→ `docs/experiments.md`，以及 Claude 的记忆目录。
 
@@ -97,6 +97,14 @@ LB 历程：M0 谱库直搜 0.184 → M1 类似物 + 调度规则 0.229 → **M3
 4. **第③类：生成候选**（按质量差修饰类似物），用 C 视图衡量。
 5. **然后再慢慢优化细节**：M2 v2（更多 epoch、更强的结构、检索式训练目标）、特征、各类阈值、数据处理。
 
+## 5b. 正在进行（2026-10-09 03:20 UTC）
+
+| 任务 | screen | 日志 / 目录 | 下一步 |
+|---|---|---|---|
+| PubChem 通道跑全部 26,473 个 CV 查询 | `pcx` | `runs/logs/pcx_full.log` → `runs/pcx_20261009T011731Z` | `train_m3.py --pubchem runs/pcx_20261009T011731Z --baseline-m3 runs/m3_20261008T221721Z --final` → 一致性检查 → 干跑 → 上传、提交 |
+| M5 峰序列 Transformer（5 折 + final，每折 20 epoch） | `m5` | `runs/logs/m5_transformer.log` → `runs/m2_20261009T031250Z` | 早上比第 0 折 dev MRR 与 MLP 基线（0.4691，同一 dev 集）；更好就接进流水线（pubchem_cv / 一致性检查 / 提交里的 M2 推理要支持 transformer 输入） |
+| M2 MLP 单变量消融（第 0 折，5 个） | `mlp`（睡前启动） | `runs/logs/m2_ablations.log` | 同上，比 dev MRR |
+
 ## 6. 资产和运行目录
 
 | 名称 | 位置 |
@@ -106,7 +114,7 @@ LB 历程：M0 谱库直搜 0.184 → M1 类似物 + 调度规则 0.229 → **M3
 | 谱库 + 检索视图 | `artifacts/library/b9625c65ef8c5c80`（`search/96dc83a2f1175c19`） |
 | CV 设计 | `artifacts/cv/ae10ec8b3e29071c` |
 | M2 特征 | `artifacts/binned/394d5b4a3af8a385` |
-| PubChem 索引 | `artifacts/pubchem/c9945d167739e1cf`（1.07 亿个化合物，9.4 GB）；原始数据 `data/external/pubchem/*.gz`（不能删，代码靠它们的哈希找到索引） |
+| PubChem 索引 | `artifacts/pubchem/c9945d167739e1cf`（1.07 亿个化合物，9.4 GB，CID 顺序，v2 的来源）；v2 `artifacts/pubchem_blocks/8b181373709bfcbe`（按质量排序、分块压缩，2.2 GB，CV 和 Kaggle 都用它）；原始数据 `data/external/pubchem/*.gz`（不能删，代码靠它们的哈希找到索引） |
 | M1 缓存 | `runs/m1_20261008T190411Z`（`queries` / `candidates` / `analogs.parquet`、`score_top300`、`m3_features_v2_...parquet`） |
 | M2 / M3 / PubChem CV | `runs/m2_20261008T210853Z`、`runs/m3_20261008T221721Z`、`runs/pc_20261008T215030Z` |
 | 提交 bundle | `outputs/bundles/casmi-v3-m3` → Kaggle 数据集 `chronoscop/casmi-v3-m0`（最新版） |
