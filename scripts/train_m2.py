@@ -138,12 +138,12 @@ def main():
     if params.arch == "transformer":   # peak tokens of the same curated spectra, the same 1% floor as the bins
         from casmi.models.transformer import PeakInputs, peak_arrays
         t = time.monotonic()
-        floor = read_json(binned_dir / "manifest.json")["spec"]["params"]["floor"]
+        floor = params.peak_floor if params.peak_floor >= 0 else read_json(binned_dir / "manifest.json")["spec"]["params"]["floor"]
         mz_p, int_p, n_p = peak_arrays(np.load(dirs["library"] / "mz.npy"), np.load(dirs["library"] / "intensity.npy"),
                                        np.load(dirs["library"] / "offsets.npy"), params.max_peaks, floor)
         inputs = PeakInputs(mz_p, int_p, n_p, meta.precursor_mz.to_numpy(), cond, device)
-        print(f"Peak tensors in {time.monotonic() - t:.0f} s: peaks per spectrum median {np.median(n_p):.0f}, "
-              f"at the cap {(n_p == params.max_peaks).mean():.3f}", flush=True)
+        print(f"Peak tensors in {time.monotonic() - t:.0f} s (floor {floor}, cap {params.max_peaks}): peaks per spectrum median "
+              f"{np.median(n_p):.0f}, at the cap {(n_p == params.max_peaks).mean():.3f}", flush=True)
         del mz_p, int_p
     row_target = torch.as_tensor(np.maximum(lib_pool, 0), device=device)
     usable = (meta.adduct_n.to_numpy() == 1) & (lib_pool >= 0) & (np.diff(indptr) > 0)

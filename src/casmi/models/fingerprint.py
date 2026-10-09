@@ -47,7 +47,8 @@ class TrainParams:
     d_model: int = 256            # transformer only
     heads: int = 8                # transformer only
     n_freq: int = 32              # transformer only: Fourier wavelengths per m/z quantity
-    max_peaks: int = 64           # transformer only: most intense peaks kept (after the 1% floor)
+    max_peaks: int = 64           # transformer only: most intense peaks kept (after the floor)
+    peak_floor: float = -1.0      # transformer only: relative intensity floor; < 0 = the binned features' floor (1%)
 
     def as_dict(self):
         return asdict(self)
