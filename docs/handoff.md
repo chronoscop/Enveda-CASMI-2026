@@ -99,6 +99,8 @@ Kaggle 资源：notebook `chronoscop/casmi26-v3-submission`（v4 = M3 + PubChem�
 
 **第①类掉分（已查清）**：M3 在 250 个 NP 第①类查询里有 40 个不如纯谱库直搜（A_np 0.852 vs 0.931），29 个掉到第 2 名，被一个谱库相似度更低、但正向分和类似物分更高的近亲压过。原因是 A 视图 90% 是 enveda-180，谱库匹配在那里不可靠。按 s* 硬分流到谱库排序，在所有阈值下合成分数都更低（0.306 → 0.298–0.303）。和用户商定：第 1 层先做 NP 加权（`anp`）；第 2 层做软分流（分流分类器 P(①) + 两个专门排序器，按 p·P_A + (1−p)·P_B 排序）；完美分流的上限 A_np 0.951（LB 约 +0.016）。
 
+**双正向结果（16:45 UTC）**：`runs/m3_20261010T161820Z` 相对已提交版合成 +0.007..+0.013（CI 全部 > 0），B_all_dm +0.030，B_pc_all_dm +0.017 → 采纳。提交前待办：训 GNN final（`train_forward.py --fold -1 --encoder gnn`，约 50 分钟 GPU）；`submission/v3.py`、`export_bundle.py`、`check_m3_equivalence.py` 支持第二个正向模型（`gfwd_*`，GNN 需要候选的 SMILES → `models/graph.featurize`）。
+
 ## 8. 下一步（用户 2026-10-10 定的排序：先提升大且算力低，再提升大且算力高，再提升小且算力低，最后提升小且算力高）
 
 1. `dual` 出结果：MLP + GNN 两种正向特征相对已提交版的配对差（整个 π、f3 范围 + 冷门层）。若采纳：训 GNN final，`v3.py` / `export_bundle.py` / `check_m3_equivalence.py` 支持第二个正向模型（`gfwd_*`），再走提交流程。
