@@ -139,10 +139,10 @@ def main():
                 fwd_config = json.loads((fwd / "config.json").read_text(encoding="utf-8"))
                 if int(fwd_config["fold"]) != -1:
                     raise SystemExit(f"{fwd} was trained for fold {fwd_config['fold']}, not on all data")
-                (out / "forward").mkdir(exist_ok=True)
-                for name in ("best.pt", "vocab.npz", "config.json"):
-                    shutil.copyfile(fwd / name, out / "forward" / name)
-                m1["forward"] = {"dir": "forward", "run": str(fwd), "cv_run": m3_config["forward"]["run"], "scorer": {}}
+                for name in ("best.pt", "vocab.npz", "config.json"):   # flat: Kaggle dataset uploads skip subdirectories
+                    shutil.copyfile(fwd / name, out / f"forward_{name}")
+                m1["forward"] = {"weights": "forward_best.pt", "vocab": "forward_vocab.npz", "config": "forward_config.json",
+                                 "run": str(fwd), "cv_run": m3_config["forward"]["run"], "scorer": {}}
     commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, cwd=paths.repo_root()).stdout.strip()
     dirty = bool(subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True, cwd=paths.repo_root()).stdout.strip())
     config = {"format": "casmi-v3", "method": args.method, "search_params": v_spec["params"],

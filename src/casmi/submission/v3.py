@@ -125,7 +125,10 @@ def _forward_scorer(bundle, forward_config):
     import torch
     from ..models.forward import ForwardScorer, load_forward
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model, vocab = load_forward(bundle / forward_config["dir"], device)
+    if "weights" in forward_config:   # flat bundle files (Kaggle dataset uploads skip subdirectories)
+        model, vocab = load_forward(bundle, device, forward_config["weights"], forward_config["vocab"])
+    else:
+        model, vocab = load_forward(bundle / forward_config["dir"], device)
     return ForwardScorer(model, vocab, device, **forward_config.get("scorer", {}))
 
 

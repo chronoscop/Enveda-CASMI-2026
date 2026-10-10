@@ -293,12 +293,13 @@ class ForwardScorer:
         return self.score_many([(bits, formulas, spectra)])[0]
 
 
-def load_forward(run_dir, device):
-    """(model, vocabulary) of a train_forward.py run."""
+def load_forward(run_dir, device, weights="best.pt", vocab="vocab.npz"):
+    """(model, vocabulary) of a train_forward.py run, or of a submission bundle's flat copies (weights / vocab are
+    file names inside run_dir)."""
     from pathlib import Path
     run_dir = Path(run_dir)
-    ckpt = torch.load(run_dir / "best.pt", map_location=device, weights_only=False)
-    v = np.load(run_dir / "vocab.npz")
+    ckpt = torch.load(run_dir / weights, map_location=device, weights_only=False)
+    v = np.load(run_dir / vocab)
     if ckpt.get("encoder", "mlp") == "gnn":
         model = ForwardGNN(ckpt["n_extra"], ckpt["k"], ckpt["dim"], ckpt["gnn_layers"], ckpt["hidden"], ckpt["layers"],
                            ckpt["dropout"]).to(device)
