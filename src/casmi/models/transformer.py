@@ -89,7 +89,10 @@ class PeakInputs:
 
 
 class PeakTransformer(nn.Module):
-    def __init__(self, n_cond, n_out, d_model=256, layers=4, heads=8, hidden=1024, dropout=0.1, n_freq=32):
+    """peak_classes > 0 adds a per-peak head (forward_aux): the formula class of each peak's fragment, an auxiliary
+    task that teaches the encoder what each peak is (fragment interpretation before structure)."""
+
+    def __init__(self, n_cond, n_out, d_model=256, layers=4, heads=8, hidden=1024, dropout=0.1, n_freq=32, peak_classes=0):
         super().__init__()
         wavelengths = torch.logspace(math.log10(0.005), math.log10(2000.0), n_freq)
         self.register_buffer("freq", 2 * math.pi / wavelengths)
@@ -99,12 +102,21 @@ class PeakTransformer(nn.Module):
         self.encoder = nn.TransformerEncoder(layer, layers, enable_nested_tensor=False)
         self.norm = nn.LayerNorm(d_model)
         self.head = nn.Sequential(nn.Linear(d_model, hidden), nn.GELU(), nn.Dropout(dropout), nn.Linear(hidden, n_out))
+        self.peak_head = nn.Linear(d_model, peak_classes) if peak_classes > 0 else None
 
     def fourier(self, x):
         angle = x.unsqueeze(-1) * self.freq
         return torch.cat([torch.sin(angle), torch.cos(angle)], dim=-1)
 
     def forward(self, mz, intensity, count, precursor, cond):
+        return self.head(self.norm(self._encode(mz, intensity, count, precursor, cond)[:, 0]))
+
+    def forward_aux(self, mz, intensity, count, precursor, cond):
+        """(fingerprint logits [B, n_out], per-peak class logits [B, k, peak_classes])."""
+        hidden = self.norm(self._encode(mz, intensity, count, precursor, cond))
+        return self.head(hidden[:, 0]), self.peak_head(hidden[:, 1:])
+
+    def _encode(self, mz, intensity, count, precursor, cond):
         batch, k = mz.shape
         with torch.autocast(device_type=mz.device.type, enabled=False):   # m/z needs float32 (0.005 Da wavelengths)
             mz32, prec32 = mz.float(), precursor.float()
@@ -114,5 +126,4 @@ class PeakTransformer(nn.Module):
         tokens = torch.cat([self.prec(prec_in).unsqueeze(1), self.peak(peak_in)], dim=1)
         padding = torch.arange(k, device=mz.device)[None, :] >= count[:, None]
         mask = torch.cat([torch.zeros((batch, 1), dtype=torch.bool, device=mz.device), padding], dim=1)
-        hidden = self.encoder(tokens, src_key_padding_mask=mask)
-        return self.head(self.norm(hidden[:, 0]))
+        return self.encoder(tokens, src_key_padding_mask=mask)

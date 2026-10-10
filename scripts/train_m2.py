@@ -20,6 +20,7 @@ per row of the M1 run's candidates.parquet: the Bernoulli log-likelihood ranking
 bundle's mean logits), config.json. Then: python scripts/score_m1.py <m1 run> --m2 runs/m2_<UTC>.
 """
 import argparse
+import dataclasses
 import json
 from pathlib import Path
 import time
@@ -97,6 +98,10 @@ def main():
         if not args.m1_run:
             raise SystemExit("--m1-run is required")
         params = TrainParams(**{f: getattr(args, f) for f in TrainParams().as_dict()})
+        if params.peak_aux_weight > 0:   # per-peak fragment-formula head: its classes come from the targets run
+            if not params.peak_targets:
+                raise SystemExit("--peak-aux-weight needs --peak-targets runs/peaktargets_<UTC>")
+            params = dataclasses.replace(params, peak_classes=int(read_json(Path(params.peak_targets) / "meta.json")["classes"]))
         out = paths.new_run_dir("m2")
     if not torch.cuda.is_available():
         raise SystemExit("M2 training expects the GPU")
@@ -166,8 +171,12 @@ def main():
             t = time.monotonic()
             print(f"[{name}] training on {len(train_rows):,} spectra ({len(np.unique(lib_pool[train_rows])):,} structures); "
                   f"dev {len(dev.rows):,} spectra ({ {str(k): int(v) for k, v in zip(*np.unique(dev.stratum, return_counts=True))} })", flush=True)
+            peak_targets = None
+            if params.peak_aux_weight > 0:
+                peak_targets = torch.as_tensor(np.load(Path(params.peak_targets) / "targets.npy")[:, :params.max_peaks], device=device)
             history = train_model(inputs, cond, row_target, pool_bits, train_rows, dev, pool_bits, params, job_dir,
-                                  resume=True, log=lambda msg: print(f"[{name}] {msg}", flush=True))
+                                  resume=True, log=lambda msg: print(f"[{name}] {msg}", flush=True), peak_targets=peak_targets)
+            del peak_targets
             best = max(history, key=lambda h: h["selection"])
             write_json_atomic(job_dir / "done.json", {"best_epoch": best["epoch"], "best": best, "epochs_run": len(history),
                                                       "train_rows": int(len(train_rows)), "dev_rows": int(len(dev.rows)),

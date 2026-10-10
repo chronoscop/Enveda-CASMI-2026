@@ -49,6 +49,9 @@ class TrainParams:
     n_freq: int = 32              # transformer only: Fourier wavelengths per m/z quantity
     max_peaks: int = 64           # transformer only: most intense peaks kept (after the floor)
     peak_floor: float = -1.0      # transformer only: relative intensity floor; < 0 = the binned features' floor (1%)
+    peak_aux_weight: float = 0.0  # transformer only: weight of the per-peak fragment-formula loss (0 = off)
+    peak_classes: int = 0         # transformer only: fragment-formula classes of the per-peak head (set from peak_targets)
+    peak_targets: str = ""        # transformer only: scripts/build_peak_targets.py run with targets.npy [rows, max_peaks]
 
     def as_dict(self):
         return asdict(self)
@@ -103,7 +106,7 @@ def build_model(n_bins, n_cond, params):
     if params.arch == "transformer":
         from .transformer import PeakTransformer
         return PeakTransformer(n_cond, N_TARGETS, params.d_model, params.layers, params.heads, params.hidden, params.dropout,
-                               params.n_freq)
+                               params.n_freq, params.peak_classes if params.peak_aux_weight > 0 else 0)
     raise ValueError(params.arch)
 
 
@@ -226,10 +229,13 @@ def _schedule(step, warmup, total):
     return min(1.0, (step + 1) / max(warmup, 1)) * 0.5 * (1.0 + math.cos(math.pi * min(step, total) / max(total, 1)))
 
 
-def train_model(csr, cond, row_target, targets, train_rows, dev, pool_bits, params, out_dir, resume=False, log=print):
+def train_model(csr, cond, row_target, targets, train_rows, dev, pool_bits, params, out_dir, resume=False, log=print,
+                peak_targets=None):
     """Train with per-epoch checkpoints (last.pt; best.pt by dev selection MRR). Returns the history.
 
-    row_target: [n_rows] long tensor, library row -> index into targets ([n_struct, N_TARGETS] uint8)."""
+    row_target: [n_rows] long tensor, library row -> index into targets ([n_struct, N_TARGETS] uint8).
+    peak_targets: [n_rows, max_peaks] int16 tensor of fragment-formula classes (-1 = none) for the auxiliary per-peak
+    loss when params.peak_aux_weight > 0."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     device = csr.device
@@ -259,9 +265,15 @@ def train_model(csr, cond, row_target, targets, train_rows, dev, pool_bits, para
         total_loss, n_batches = 0.0, 0
         for rows in epoch_batches(csr, order, params.batch_size, generator):
             x, y = model_inputs(csr, cond, rows), targets[row_target[rows]].float()
+            aux = params.peak_aux_weight > 0 and peak_targets is not None
             with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
-                logits = model(*x)
+                logits, peak_logits = model.forward_aux(*x) if aux else (model(*x), None)
             loss = F.binary_cross_entropy_with_logits(logits.float(), y)
+            if aux:
+                t_peak = peak_targets[rows, :peak_logits.shape[1]].long()
+                valid = t_peak >= 0
+                if bool(valid.any()):
+                    loss = loss + params.peak_aux_weight * F.cross_entropy(peak_logits[valid].float(), t_peak[valid])
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
