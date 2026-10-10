@@ -101,6 +101,8 @@ Kaggle 资源：notebook `chronoscop/casmi26-v3-submission`（v4 = M3 + PubChem�
 
 **双正向结果（16:45 UTC）**：`runs/m3_20261010T161820Z` 相对已提交版合成 +0.007..+0.013（CI 全部 > 0），B_all_dm +0.030，B_pc_all_dm +0.017 → 采纳。提交前待办：训 GNN final（`train_forward.py --fold -1 --encoder gnn`，约 50 分钟 GPU）；`submission/v3.py`、`export_bundle.py`、`check_m3_equivalence.py` 支持第二个正向模型（`gfwd_*`，GNN 需要候选的 SMILES → `models/graph.featurize`）。
 
+**NP 加权结果（17:00 UTC）**：`--a-np-share 0.5` 相对已提交版 A_np +0.032、合成 +0.005（CI 全部 > 0），第②③类不变 → 采纳。screen `comb`：双正向 + NP 加权 + `--final`（`scripts/chains/combined.sh`，日志 `runs/logs/m3_combined.log`）= 下一个提交候选。
+
 ## 8. 下一步（用户 2026-10-10 定的排序：先提升大且算力低，再提升大且算力高，再提升小且算力低，最后提升小且算力高）
 
 1. `dual` 出结果：MLP + GNN 两种正向特征相对已提交版的配对差（整个 π、f3 范围 + 冷门层）。若采纳：训 GNN final，`v3.py` / `export_bundle.py` / `check_m3_equivalence.py` 支持第二个正向模型（`gfwd_*`），再走提交流程。
