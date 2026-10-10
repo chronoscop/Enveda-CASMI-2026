@@ -103,6 +103,8 @@ Kaggle 资源：notebook `chronoscop/casmi26-v3-submission`（v4 = M3 + PubChem�
 
 **NP 加权结果（17:00 UTC）**：`--a-np-share 0.5` 相对已提交版 A_np +0.032、合成 +0.005（CI 全部 > 0），第②③类不变 → 采纳。screen `comb`：双正向 + NP 加权 + `--final`（`scripts/chains/combined.sh`，日志 `runs/logs/m3_combined.log`）= 下一个提交候选。
 
+**2026-10-10 17:55 UTC 状态**：用户外出，再次授予全部决策权（到他回来的第一句话为止，含上传和提交一次）。下一个提交候选 = 合并版 `runs/m3_20261010T165451Z`（双正向 + NP 加权，CV 中心 0.322 vs 0.306）。screen `prep2`（`scripts/chains/submit_prep_fwd2.sh`）：等 GNN final → 一致性检查 → 导出 `outputs/bundles/casmi-v3-fwd2` → CPU 干跑。用户同意提交时用 Kaggle GPU（T4；提交重跑不计 GPU 时长）：`build_submission.py` 打开 GPU，`v3.m2_logits` 有 GPU 时用 GPU，用本地 GPU 干跑核对 Kaggle 输出。
+
 ## 8. 下一步（用户 2026-10-10 定的排序：先提升大且算力低，再提升大且算力高，再提升小且算力低，最后提升小且算力高）
 
 1. `dual` 出结果：MLP + GNN 两种正向特征相对已提交版的配对差（整个 π、f3 范围 + 冷门层）。若采纳：训 GNN final，`v3.py` / `export_bundle.py` / `check_m3_equivalence.py` 支持第二个正向模型（`gfwd_*`），再走提交流程。
