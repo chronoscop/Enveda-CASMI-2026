@@ -1,10 +1,15 @@
-# 交接：当前状态与下一步（2026-10-09 22:00 UTC = 亚利桑那 15:00）
+# 交接：当前状态与下一步（2026-10-10 02:40 UTC = 亚利桑那 2026-10-09 19:40）
 
 新会话先读：`CLAUDE.md` → 本文 → `docs/experiments.md`（全部实验数字）→ `docs/plan.md`（重点 §5、§9），以及 Claude 的记忆目录。用户在亚利桑那（UTC−7，无夏令时），日志和 pod 用 UTC。
 
 ## 0. 一句话
 
 **三类分子的完整框架都已搭好并在 CV 上跑通**：谱库直搜（①）、候选库排序（②a）、PubChem 候选（②b）、类似物编辑生成（③），由同一个 M3 排序器一起排。已提交的版本覆盖①②，**public LB 0.258**。现在主攻的是指纹模型：M5 Transformer 大模型（第 0 折 dev MRR 0.650，MLP 0.469），正在训，训完自动跑出新的完整 CV，然后做第一次"三类齐全"的提交。
+
+**2026-10-10 新进展（详见 experiments.md 最后几节）**：
+- 失分分析：测试代理分布里 45% 的第②类答案是冷门结构（maxT < 0.5），PubChem 路径在那里只有 MRR 0.03–0.08，瓶颈是同分异构体的区分（`scripts/loss_by_density.py`）。
+- **正向模型**（GrAFF-MS 表示法，自己的数据训练；`chem/decompose.py` 峰分子式标注 → `scripts/annotate_library.py` → `scripts/train_forward.py` → `models/forward.py`）：第 0 折检索探针上相对 M2 大幅领先（PubChem 列表冷门档 0.151 → 0.310，候选库窗口冷门档 0.323 → 0.527，同分异构体内也领先）。已接好 `scripts/forward_cv.py`、`train_m3.py --forward`、提交路径（`ranker.inference.forward_candidate_scores`，`export_bundle.py --forward-final`）和一致性检查。完整流水线的配对提升正在跑（见 §7）。
+- 主办方规则：任何用 NIST 或 NIST 训练权重的方案取消资格（含 GrAFF-MS 公开权重）；开源数据可以用（`CLAUDE.md`）。MassSpecGym 99.2% 的结构已在训练集。
 
 ## 1. 各类进度
 
@@ -82,17 +87,20 @@ Kaggle 资源：notebook `chronoscop/casmi26-v3-submission`（v4 = M3 + PubChem�
 
 | screen | 内容 | 日志 / 目录 | 预计完成 |
 |---|---|---|---|
-| `m5L` | M5 大模型 5 折 + final（每折约 2.2–2.3 小时） | `runs/logs/m5_large.log` → `runs/m2_20261009T151827Z` | 约 05:10 UTC（亚利桑那 22:10） |
-| `chain2` | 等 `m5L` 结束（且 `final/done.json` 存在）→ `pubchem_cv.py`（M2 = 大模型）→ `generation_cv.py` → `train_m3.py --final --baseline-m3 runs/m3_20261009T191654Z` | `runs/logs/pcx_m5L.log`、`gen_m5L.log`、`m3_m5L.log` | 约 09:30 UTC（亚利桑那 02:30） |
-| `m5XL` | 等 `m5L` 结束 → 更大一档 Transformer（d 768、8 层、头 12）只训第 0 折 | `runs/logs/m5_xl.log` | 约 11:00 UTC（亚利桑那 04:00） |
+| `m5L` | M5 大模型 5 折 + final（与正向模型共用 GPU，每 epoch 约 730 秒） | `runs/logs/m5_large.log` → `runs/m2_20261009T151827Z` | 约 06:30 UTC |
+| `fwd` | 正向模型第 1–4 折 + final（每个约 30 分钟） | `runs/logs/fwd_fold{1,2,3,4,-1}.log`（第 0 折：`runs/fwd_20261010T013242Z`） | 约 04:40 UTC |
+| `fwdm3` | 等第 4 折 → `forward_cv.py`（M5 基线的 PubChem / 生成候选）→ `train_m3.py --forward --final`，基线 `runs/m3_20261009T191654Z` | `scripts/chains/fwdm3_m5base.sh`；`runs/logs/fwdcv_m5base.log`、`m3_fwd_m5base.log` | 约 05:20 UTC |
+| `chain2` | 等 `m5L` → `pubchem_cv.py`（M2 = 大模型）→ `generation_cv.py` → `train_m3.py --final --baseline-m3 runs/m3_20261009T191654Z` | `runs/logs/pcx_m5L.log`、`gen_m5L.log`、`m3_m5L.log` | 约 11:30 UTC |
 
-## 8. 下一步（用户 2026-10-09：先做见效快的）
+m5XL（更大一档 Transformer）已撤下（2026-10-10 02:38，未开始），GPU 留给正向模型；之后有空再排。
 
-1. **`chain2` 跑完后**：读 `runs/logs/m3_m5L.log` 的报告，看相对 `m3_20261009T191654Z` 的配对差（合成分数在 π、f3 整个范围内）。更好就准备提交：`check_m3_equivalence.py`（≥ 99%）→ `export_bundle.py outputs/bundles/casmi-v3-m5L --m1-run runs/m1_20261008T190411Z --m1-tag top300 --m2-run runs/m2_20261009T151827Z --m3-run runs/m3_<新> --slug casmi-v3-m0` → 两次干跑（正常、`--mask-test-pool`；**重点看 Transformer 在 CPU 上的 m2 耗时**）→ `build_submission.py --pubchem-dataset chronoscop/casmi-pubchem-index` → 上传、push、核对 Kaggle 输出与干跑逐字节相同 → **问用户后**提交。
-2. `m5XL` 第 0 折 > 0.650 明显（> +0.015）就训全部折。
-3. 用大模型的特征重测 M3 叶子数 127。
-4. 修 q_tims 假信号：CV 补 NP 类的第①类查询（其他仪器测量组当 A 视图），要改 `cv/design.py` 并重跑整条链（M1 → M5 → PubChem → 生成 → M3）。
-5. 第③类：提升生成候选的排序（M3 只排对约一半）和覆盖（两步修饰、更多模板）。
+## 8. 下一步
+
+1. `fwdm3` 出结果：看带正向特征的 M3 相对基线的配对差（合成分数在 π、f3 整个范围内，以及冷门层，`scripts/loss_by_density.py`）。
+2. `chain2` 出结果后：在 M5 大模型的候选上跑 `forward_cv.py`（模型同上）+ `train_m3.py --forward --final` → 若最好：一致性检查 → `export_bundle.py ... --forward-final <fwd final run>` → 两次干跑（看 `forward_seconds`）→ 问用户后上传、提交。
+3. 正向模型改进：图神经网络编码器（GrAFF-MS 原版）、更大词表、更多 epoch；用正向模型生成合成谱（回译）。
+4. PubChem 元数据先验（数据已下载到 `data/external/pubchem_meta`，采纳规则：最冷门层也要有效 + 一次 LB 方向检查）。
+5. 修 q_tims 假信号；并入 MassSpecGym 缺的 232 个结构（下次整条链重建时）。
 
 ## 9. 资产和运行目录
 
