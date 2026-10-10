@@ -1,4 +1,4 @@
-# 交接：当前状态与下一步（2026-10-10 02:40 UTC = 亚利桑那 2026-10-09 19:40）
+# 交接：当前状态与下一步（2026-10-10 15:00 UTC = 亚利桑那 08:00）
 
 新会话先读：`CLAUDE.md` → 本文 → `docs/experiments.md`（全部实验数字）→ `docs/plan.md`（重点 §5、§9），以及 Claude 的记忆目录。用户在亚利桑那（UTC−7，无夏令时），日志和 pod 用 UTC。
 
@@ -28,7 +28,8 @@
 | M0 谱库直搜 | 0.184 | 0.184 | 56963042 |
 | M1 类似物 + 规则 | 0.229 | 0.229 | 56971459 |
 | M3 排序器 | 0.247 | 0.251 | 56976415 |
-| **M3 + PubChem（当前）** | 0.248–0.320（中心 0.277） | **0.258** | 56997364（notebook v4） |
+| M3 + PubChem | 0.248–0.320（中心 0.277） | 0.258 | 56997364（notebook v4） |
+| **M3 + PubChem + 生成 + 正向模型特征（当前）** | 0.265–0.356（中心 0.301） | **0.355** | 57044196（notebook v5，bundle `outputs/bundles/casmi-v3-fwd`） |
 
 Kaggle 资源：notebook `chronoscop/casmi26-v3-submission`（v4 = M3 + PubChem）；bundle 数据集 `chronoscop/casmi-v3-m0`（最新版 = `outputs/bundles/casmi-v3-m3pc`）；PubChem 索引数据集 `chronoscop/casmi-pubchem-index`（2.3 GB，只传一次，notebook 按 key 和 SHA256 校验）；RDKit wheel `metric/rdkit-2026-3-3-wheel`。当前 notebook 在 Kaggle 上 30 分钟（PubChem 22 分钟），上限 9 小时。
 
