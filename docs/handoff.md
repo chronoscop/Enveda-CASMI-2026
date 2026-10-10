@@ -105,6 +105,14 @@ Kaggle 资源：notebook `chronoscop/casmi26-v3-submission`（v4 = M3 + PubChem�
 
 **2026-10-10 17:55 UTC 状态**：用户外出，再次授予全部决策权（到他回来的第一句话为止，含上传和提交一次）。下一个提交候选 = 合并版 `runs/m3_20261010T165451Z`（双正向 + NP 加权，CV 中心 0.322 vs 0.306）。screen `prep2`（`scripts/chains/submit_prep_fwd2.sh`）：等 GNN final → 一致性检查 → 导出 `outputs/bundles/casmi-v3-fwd2` → CPU 干跑。用户同意提交时用 Kaggle GPU（T4；提交重跑不计 GPU 时长）：`build_submission.py` 打开 GPU，`v3.m2_logits` 有 GPU 时用 GPU，用本地 GPU 干跑核对 Kaggle 输出。
 
+**2026-10-10 18:25 UTC 状态（compact 后）**：
+- 用户已出门，授权有效。
+- GPU 提交代码已提交（4650b96）：`build_submission.py --accelerator NvidiaTeslaT4`（元数据 `machine_shape`；`kernels push` 也要加 `--accelerator NvidiaTeslaT4`）；`submission/v3.compute_device()` 先试一次 CUDA 矩阵乘，失败退回 CPU；manifest 记录设备名和显存峰值。
+- GNN final = `runs/fwd_20261010T172849Z`。
+- screen `prep2g`（`scripts/chains/submit_prep_fwd2_gpu.sh`，日志 `runs/logs/submit_prep2.log`）：一致性检查 → 导出 `outputs/bundles/casmi-v3-fwd2` → GPU 干跑 `outputs/dryrun_fwd2_gpu`（Kaggle 输出以它为准）→ CPU 干跑 `outputs/dryrun_fwd2_cpu`。
+- 新发现：NP 加权让 B_tims −0.035，合并版相对双正向版是 B_tims −0.022、A_np +0.038。5 个 LB 点分不出 B_all_dm 口径和 B_tims 口径；两种口径下合并版都比双正向版高约 +0.004 到 +0.005，所以仍交合并版（experiments.md 18:15）。
+- 探针 `scripts/probes/pubchem_forward_recall.py`（PubChem 第 1 遍加正向模型后召回能提高多少）已冒烟，GPU 干跑后跑全量：`python scripts/probes/pubchem_forward_recall.py runs/fwd_20261010T013242Z --per-band 120`。
+
 ## 8. 下一步（用户 2026-10-10 定的排序：先提升大且算力低，再提升大且算力高，再提升小且算力低，最后提升小且算力高）
 
 1. `dual` 出结果：MLP + GNN 两种正向特征相对已提交版的配对差（整个 π、f3 范围 + 冷门层）。若采纳：训 GNN final，`v3.py` / `export_bundle.py` / `check_m3_equivalence.py` 支持第二个正向模型（`gfwd_*`），再走提交流程。
