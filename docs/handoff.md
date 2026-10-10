@@ -113,6 +113,13 @@ Kaggle 资源：notebook `chronoscop/casmi26-v3-submission`（v4 = M3 + PubChem�
 - 新发现：NP 加权让 B_tims −0.035，合并版相对双正向版是 B_tims −0.022、A_np +0.038。5 个 LB 点分不出 B_all_dm 口径和 B_tims 口径；两种口径下合并版都比双正向版高约 +0.004 到 +0.005，所以仍交合并版（experiments.md 18:15）。
 - 探针 `scripts/probes/pubchem_forward_recall.py`（PubChem 第 1 遍加正向模型后召回能提高多少）已冒烟，GPU 干跑后跑全量：`python scripts/probes/pubchem_forward_recall.py runs/fwd_20261010T013242Z --per-band 120`。
 
+**2026-10-10 19:35 UTC 状态**：
+- 提交：notebook v6（T4）18:44 UTC 开始在 Kaggle 上运行；跑完后用 `kernels output` 下载输出，和 `outputs/dryrun_fwd2_gpu` 核对，再 `competitions submit -v 6`。
+- 探针结论（experiments.md 18:50）：PubChem 第 1 遍加正向前 50，测试代理召回 0.566 → 0.680。已实现（commit 4e6c76d）。
+- screen `night2`（`scripts/chains/night2_pcx_forward.sh`，日志 `runs/logs/night2.log`）：等 `gnnbig` 结束 → `pubchem_cv --k-f 50`（约 5–6 小时）→ MLP / GNN 正向 CV 分数 → M3 合并版配置 → 与 `runs/m3_20261010T165451Z` 配对比较。
+- screen `gnnbig`：GNN 大模型第 0 折（dim 512、8 层，`runs/logs/fwd_gnnbig_fold0.log`）。前 3 轮 dev NLL 都比基线同期低（第 2 轮 3.870 vs 3.906）。
+- 第①类软分流已试，不采纳（experiments.md 19:30）：跨仪器训练的门控学到的是仪器；只用 timsTOF 训练后没有收益。
+
 ## 8. 下一步（用户 2026-10-10 定的排序：先提升大且算力低，再提升大且算力高，再提升小且算力低，最后提升小且算力高）
 
 1. `dual` 出结果：MLP + GNN 两种正向特征相对已提交版的配对差（整个 π、f3 范围 + 冷门层）。若采纳：训 GNN final，`v3.py` / `export_bundle.py` / `check_m3_equivalence.py` 支持第二个正向模型（`gfwd_*`），再走提交流程。
