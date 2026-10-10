@@ -88,26 +88,19 @@ Kaggle 资源：notebook `chronoscop/casmi26-v3-submission`（v4 = M3 + PubChem�
 
 | screen | 内容 | 日志 / 目录 | 预计完成 |
 |---|---|---|---|
-| `m5L` | M5 大模型 5 折 + final（与正向模型共用 GPU，每 epoch 约 730 秒） | `runs/logs/m5_large.log` → `runs/m2_20261009T151827Z` | 约 06:30 UTC |
-| `fwd` | 正向模型第 1–4 折 + final（每个约 30 分钟） | `runs/logs/fwd_fold{1,2,3,4,-1}.log`（第 0 折：`runs/fwd_20261010T013242Z`） | 约 04:40 UTC |
-| `chain2` | 等 `m5L` → `pubchem_cv.py`（M2 = 大模型）→ `generation_cv.py` → `train_m3.py --final --baseline-m3 runs/m3_20261009T191654Z` | `runs/logs/pcx_m5L.log`、`gen_m5L.log`、`m3_m5L.log` | 约 11:30 UTC |
-| `night` | `scripts/chains/night_queue.sh`，严格排队：等 M5L final 和正向 final → `forward_cv.py`（M5 基线候选，GPU）→ 等 `chain2` 结束 → `train_m3.py --forward --final`（基线 `runs/m3_20261009T191654Z`）→ `forward_cv.py`（M5L 候选）→ `train_m3.py --forward --final`（基线 = chain2 的 M3）→ `loss_by_density.py` | `runs/logs/night_queue.log`、`fwdcv_m5base.log`、`m3_fwd_m5base.log`、`fwdcv_m5L.log`、`m3_fwd_m5L.log`、`loss_fwd_*.log` | 约 13:00 UTC |
+| `gnn32` | GNN 正向模型 5 折给 M5 基线候选打分（fp32） | `runs/logs/fwdcv32_gnn_m5base.log` → `runs/fwdcv_20261010T150928Z` | 约 16:25 UTC |
+| `dual` | 等 `gnn32` → `train_m3.py --forward <MLP fp32>,<GNN fp32>`（基线 = 已提交的 `runs/m3_20261010T113851Z`）→ `loss_by_density.py` | `scripts/chains/dual_forward.sh`；`runs/logs/m3_dualfwd.log`、`loss_dualfwd.log` | 约 16:55 UTC |
 
-| `gnn0` | 图神经网络版正向模型第 0 折（`train_forward.py --encoder gnn`），GPU 上唯一任务 | `runs/logs/fwd_gnn_fold0.log` → `runs/fwd_20261010T061637Z` | 约 07:00 UTC |
-
-已完成：正向模型（MLP）5 折 `runs/fwd_20261010T{013242,020611,023542,030414,033221}Z`、final `runs/fwd_20261010T040025Z`；M5 基线候选的正向分数 `runs/fwdcv_20261010T060300Z`（645 万个）。`gnn0` 训完后：用 `scripts/probes/forward_retrieval.py` 分别探针 MLP 和 GNN 第 0 折（PubChem、候选库两种候选），比较。
-
-用户 2026-10-10：GPU / CPU 任务一个一个排队，不并行抢资源；重精不重量。今晚（到用户早上第一条消息为止）用户授予全部决策权：若"M3 + 正向特征"过采纳规则，可自行完成一致性检查 → 导出 bundle（`--forward-final runs/fwd_20261010T040025Z`）→ 干跑 → 上传 → 提交一次 LB（只核对方向，不调参）；不 push。
-
-m5XL（更大一档 Transformer）已撤下（2026-10-10 02:38，未开始），GPU 留给正向模型；之后有空再排。
+已提交版本（LB 0.355）：bundle `outputs/bundles/casmi-v3-fwd`（M2 = M5 基线 `runs/m2_20261009T031250Z`，M3 = `runs/m3_20261010T113851Z`，正向 final = `runs/fwd_20261010T040025Z`，CV 正向分数 `runs/fwdcv_20261010T112637Z`），Kaggle 数据集 `chronoscop/casmi-v3-m0` 最新版、notebook v5。
+正向模型：MLP 5 折 `runs/fwd_20261010T{013242,020611,023542,030414,033221}Z`、final `runs/fwd_20261010T040025Z`；GNN 5 折 `runs/fwd_20261010T{061637,071110,075500,083843,092229}Z`（无 final）。M5 大模型全链：`runs/pcx_20261010T060437Z`、`runs/gen_20261010T094407Z`、`runs/m3_20261010T095752Z`（+ 正向 `runs/m3_20261010T110123Z`）。
 
 ## 8. 下一步
 
-1. `fwdm3` 出结果：看带正向特征的 M3 相对基线的配对差（合成分数在 π、f3 整个范围内，以及冷门层，`scripts/loss_by_density.py`）。
-2. `chain2` 出结果后：在 M5 大模型的候选上跑 `forward_cv.py`（模型同上）+ `train_m3.py --forward --final` → 若最好：一致性检查 → `export_bundle.py ... --forward-final <fwd final run>` → 两次干跑（看 `forward_seconds`）→ 问用户后上传、提交。
-3. 正向模型改进：图神经网络编码器（GrAFF-MS 原版）、更大词表、更多 epoch；用正向模型生成合成谱（回译）。
-4. PubChem 元数据先验（数据已下载到 `data/external/pubchem_meta`，采纳规则：最冷门层也要有效 + 一次 LB 方向检查）。
-5. 修 q_tims 假信号；并入 MassSpecGym 缺的 232 个结构（下次整条链重建时）。
+1. `dual` 出结果：MLP + GNN 两种正向特征相对已提交版的配对差（整个 π、f3 范围 + 冷门层）。若采纳：训 GNN final，`v3.py` / `export_bundle.py` / `check_m3_equivalence.py` 支持第二个正向模型（`gfwd_*`），再走提交流程。
+2. PubChem 召回（冷门答案只有 30–53% 进列表）：加大 k_m2、或用正向模型在第 1 遍里打分（Kaggle CPU 时间要算）。M5 大模型的 PubChem 召回更高（B_pc +0.010），召回改进时可以重新比较。
+3. 合成谱回译（正向模型给大量无谱分子生成训练数据）。
+4. 修 q_tims 假信号；并入 MassSpecGym 缺的 232 个结构（下次整条链重建时）。
+5. PubChem 知名度先验：不采纳（对冷门答案有害），只可能作为第二个最终提交的激进版，需与用户商量。
 
 ## 9. 资产和运行目录
 
