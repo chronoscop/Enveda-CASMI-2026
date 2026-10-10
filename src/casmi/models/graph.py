@@ -20,7 +20,8 @@ BOND_FEATURES = {"type": 4, "conjugated": 2, "ring": 2}
 
 def featurize(smiles):
     """(atoms int8 [n, A], edge_index int32 [2, 2b], bonds int8 [2b, B]) of a SMILES, or None if it does not parse."""
-    from rdkit import Chem
+    from rdkit import Chem, RDLogger
+    RDLogger.DisableLog("rdApp.*")   # parse warnings of odd PubChem SMILES would flood the logs
     mol = Chem.MolFromSmiles(smiles) if isinstance(smiles, str) else None
     if mol is None or mol.GetNumAtoms() == 0:
         return None
