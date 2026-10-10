@@ -29,7 +29,8 @@
 | M1 类似物 + 规则 | 0.229 | 0.229 | 56971459 |
 | M3 排序器 | 0.247 | 0.251 | 56976415 |
 | M3 + PubChem | 0.248–0.320（中心 0.277） | 0.258 | 56997364（notebook v4） |
-| **M3 + PubChem + 生成 + 正向模型特征（当前）** | 0.265–0.356（中心 0.301） | **0.355** | 57044196（notebook v5，bundle `outputs/bundles/casmi-v3-fwd`） |
+| M3 + PubChem + 生成 + 正向模型特征 | 0.265–0.356（中心 0.301） | 0.355 | 57044196（notebook v5，bundle `outputs/bundles/casmi-v3-fwd`） |
+| **合并版：双正向（MLP + GNN）+ NP 加权（当前，Kaggle T4）** | 中心 0.322（+0.016） | **0.366** | 57051427（notebook v6，bundle `outputs/bundles/casmi-v3-fwd2`） |
 
 Kaggle 资源：notebook `chronoscop/casmi26-v3-submission`（v4 = M3 + PubChem）；bundle 数据集 `chronoscop/casmi-v3-m0`（最新版 = `outputs/bundles/casmi-v3-m3pc`）；PubChem 索引数据集 `chronoscop/casmi-pubchem-index`（2.3 GB，只传一次，notebook 按 key 和 SHA256 校验）；RDKit wheel `metric/rdkit-2026-3-3-wheel`。当前 notebook 在 Kaggle 上 30 分钟（PubChem 22 分钟），上限 9 小时。
 
