@@ -14,7 +14,7 @@ import pandas as pd
 
 from ..retrieval.analog import bundle_analogs
 from ..retrieval.m1 import m2_candidate_scores
-from .features import build_features
+from .features import add_forward_features, build_features
 from .pubchem import extended_pool, merge_candidates, pubchem_rows, structures_from_records
 
 
@@ -50,9 +50,12 @@ def m3_tables(m1, bundles, analog_rows, analog_sims, bundle_logits, instruments,
     return queries, candidates, analogs, (np.concatenate(m2_parts) if m2_parts else np.zeros(0, np.float32))
 
 
-def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp):
-    """Ranked pool ids per query (list aligned with queries.qidx) and the feature table."""
+def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward=None):
+    """Ranked pool ids per query (list aligned with queries.qidx) and the feature table. forward: (ll, cosine)
+    arrays aligned with candidates (models/forward.py ForwardScorer) when the ranker uses FORWARD_FEATURES."""
     features = build_features(queries, candidates, analogs, pool, ecfp, m2, log=lambda *a, **k: None)
+    if forward is not None:
+        add_forward_features(features, *forward)
     scores = model.predict(features[used]) if len(features) else np.zeros(0)
     order = np.lexsort((features.pool_id.to_numpy(), features.mass_ppm.to_numpy(), -scores, features.qidx.to_numpy()))
     ordered = features.iloc[order]
@@ -84,3 +87,50 @@ def add_pubchem(tables, lists, pool, ecfp, gen_lists=None):
     merged = merge_candidates(candidates.assign(m2=np.asarray(m2, np.float32)), pubchem_rows(pc, len(pool)), gen_rows)
     ext_pool, ext_ecfp = extended_pool(pool, ecfp, structures, generated)
     return queries, merged, analogs, merged.m2.to_numpy(), ext_pool, ext_ecfp, structures, generated
+
+
+def forward_candidate_scores(scorer, candidates, molecule_rows, curated, adducts, cond, pool, extra, fingerprints, group=16):
+    """Forward-model (ll, cosine) of every candidate row against its query's spectra (models/forward.ForwardScorer),
+    shared by the submission and the CV equivalence check. candidates: rows sorted by qidx (query position) with
+    pool_id = extended id (pool, then each table of extra in order: PubChem, generated structures with formula /
+    ecfp / maccs); molecule_rows: per query, its spectra's positions in curated (mz, intensity, offsets, precursor),
+    adducts and cond; fingerprints: the pool's packed ecfp / maccs."""
+    import torch
+    from ..models.fingerprint import unpack_fingerprints
+    mz, intensity, offsets, precursor = curated
+    starts = np.cumsum([0, len(pool)] + [len(e) for e in extra])
+    formulas = [pool.formula.to_numpy()] + [e.formula.to_numpy() for e in extra]
+
+    def bits_of(ids):
+        out = np.zeros((len(ids), 2215), np.uint8)
+        src = np.searchsorted(starts, ids, side="right") - 1
+        for s in np.unique(src):
+            sel, local = src == s, ids[src == s] - starts[s]
+            if s == 0:
+                out[sel] = unpack_fingerprints(fingerprints["ecfp"][local], fingerprints["maccs"][local])
+            else:
+                e = extra[s - 1].iloc[local]
+                out[sel] = unpack_fingerprints(np.frombuffer(b"".join(e.ecfp.tolist()), np.uint8).reshape(len(e), -1),
+                                               np.frombuffer(b"".join(e.maccs.tolist()), np.uint8).reshape(len(e), -1))
+        return out
+
+    qidx = candidates.qidx.to_numpy()
+    ids_all = candidates.pool_id.to_numpy(np.int64)
+    bounds = np.searchsorted(qidx, np.arange(len(molecule_rows) + 1))
+    ll, cos = np.zeros(len(candidates)), np.zeros(len(candidates))
+    for g in range(0, len(molecule_rows), group):
+        items, spans = [], []
+        for i in range(g, min(g + group, len(molecule_rows))):
+            a, b = bounds[i], bounds[i + 1]
+            if a == b:
+                continue
+            ids = ids_all[a:b]
+            src = np.searchsorted(starts, ids, side="right") - 1
+            spectra = [(mz[offsets[r]:offsets[r + 1]], intensity[offsets[r]:offsets[r + 1]], float(precursor[r]), adducts[r], cond[r])
+                       for r in molecule_rows[i]]
+            items.append((torch.as_tensor(bits_of(ids), device=scorer.device).float(),
+                          [formulas[s][j - starts[s]] for s, j in zip(src.tolist(), ids.tolist())], spectra))
+            spans.append((a, b))
+        for (a, b), (l_, c_) in zip(spans, scorer.score_many(items)):
+            ll[a:b], cos[a:b] = l_, c_
+    return ll, cos

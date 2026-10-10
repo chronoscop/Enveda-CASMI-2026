@@ -120,6 +120,23 @@ def m2_logits(bundle, m2_config, test, curated):
     return predict_logits(model, inputs, cond, np.arange(len(test)), batch_size=predict_batch(train_params)).numpy()
 
 
+def _forward_scorer(bundle, forward_config):
+    """ForwardScorer of the bundle's final forward model (GPU when present)."""
+    import torch
+    from ..models.forward import ForwardScorer, load_forward
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model, vocab = load_forward(bundle / forward_config["dir"], device)
+    return ForwardScorer(model, vocab, device, **forward_config.get("scorer", {}))
+
+
+def _forward_inputs(test):
+    """(adducts, condition vectors) of the test spectra, as the M2 inputs use them."""
+    from ..data.library import spectrum_metadata
+    from ..models.features import condition_vector
+    test = test.reset_index(drop=True)
+    return test.adduct.astype(str).to_numpy(), condition_vector(spectrum_metadata(test, {}))
+
+
 def matched_training_keys(test, hashes, library):
     """Official keys of training spectra identical (curated peaks + precursor) to test spectra."""
     meta = library.meta
@@ -230,7 +247,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     m3_lists, pc_diagnostics, gen_count = None, None, None
     if method == "m3":
         import lightgbm as lgb
-        from ..ranker.inference import add_pubchem, m3_orders, m3_tables, pubchem_inputs
+        from ..ranker.inference import add_pubchem, forward_candidate_scores, m3_orders, m3_tables, pubchem_inputs
         t_m3 = time.monotonic()
         molecule_rows = list(rows_by_molecule.values())
         family = np.array([instrument_family(v) for v in test.instrument_type.reset_index(drop=True)], dtype=object) \
@@ -262,13 +279,25 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                 timings["generation_seconds"] = round(time.monotonic() - t_gen, 1)
             queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, structures, generated = add_pubchem(
                 tables, [r for r, _ in lists], pool, fingerprints["ecfp"], gen_lists)
-            orders, _ = m3_orders(booster, config["m3"]["features"], queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp)
             extra = [structures] + ([generated] if generated is not None else [])
+            forward = None
+            if "forward" in config:   # forward-model scores of every candidate (pool, PubChem, generated)
+                t_fwd = time.monotonic()
+                forward = forward_candidate_scores(_forward_scorer(bundle, config["forward"]), merged, molecule_rows, curated,
+                                                   *_forward_inputs(test), pool, extra, fingerprints)
+                timings["forward_seconds"] = round(time.monotonic() - t_fwd, 1)
+            orders, _ = m3_orders(booster, config["m3"]["features"], queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, forward)
             gen_count = len(generated) if generated is not None else None
             smiles = np.concatenate([smiles] + [e.output_smiles.to_numpy() for e in extra])
             keys = np.concatenate([keys] + [e.official_key.to_numpy() for e in extra])
         else:
-            orders, _ = m3_orders(booster, config["m3"]["features"], *tables, pool, fingerprints["ecfp"])
+            forward = None
+            if "forward" in config:
+                t_fwd = time.monotonic()
+                forward = forward_candidate_scores(_forward_scorer(bundle, config["forward"]), tables[1], molecule_rows, curated,
+                                                   *_forward_inputs(test), pool, [], fingerprints)
+                timings["forward_seconds"] = round(time.monotonic() - t_fwd, 1)
+            orders, _ = m3_orders(booster, config["m3"]["features"], *tables, pool, fingerprints["ecfp"], forward)
         m3_lists = dict(zip(rows_by_molecule.keys(), zip(orders, tables[0].to_dict("records"))))
         if pc_diagnostics is not None:
             pc_diagnostics = dict(zip(rows_by_molecule.keys(), pc_diagnostics))

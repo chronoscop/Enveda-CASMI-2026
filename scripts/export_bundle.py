@@ -56,6 +56,8 @@ def main():
     parser.add_argument("--m2-run", help="M2 run (runs/m2_<UTC>) whose final model the bundle uses")
     parser.add_argument("--list2-mode", default="mix", choices=["m2", "mix"], help="with --m2-run")
     parser.add_argument("--m3-run", help="M3 run (runs/m3_<UTC>) whose final ranker the bundle uses (needs --m1-run, --m2-run)")
+    parser.add_argument("--forward-final", help="forward model trained on all data (train_forward.py --fold -1) when the M3 run "
+                                                "uses forward features (train_m3.py --forward)")
     args = parser.parse_args()
     cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
     s_spec = B.structures_spec(cfg)
@@ -130,6 +132,17 @@ def main():
                 gen = m3_config["generated"]
                 m1["generated"] = {"cv_run": gen["run"], "channel": json.loads((Path(gen["run"]) / "config.json").read_text(
                     encoding="utf-8"))["channel"]}
+            if m3_config.get("forward"):     # ... and with forward-model scores of every candidate
+                if not args.forward_final:
+                    raise SystemExit("The M3 run uses forward features: pass --forward-final runs/fwd_<UTC> (train_forward.py --fold -1)")
+                fwd = Path(args.forward_final)
+                fwd_config = json.loads((fwd / "config.json").read_text(encoding="utf-8"))
+                if int(fwd_config["fold"]) != -1:
+                    raise SystemExit(f"{fwd} was trained for fold {fwd_config['fold']}, not on all data")
+                (out / "forward").mkdir(exist_ok=True)
+                for name in ("best.pt", "vocab.npz", "config.json"):
+                    shutil.copyfile(fwd / name, out / "forward" / name)
+                m1["forward"] = {"dir": "forward", "run": str(fwd), "cv_run": m3_config["forward"]["run"], "scorer": {}}
     commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, cwd=paths.repo_root()).stdout.strip()
     dirty = bool(subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True, cwd=paths.repo_root()).stdout.strip())
     config = {"format": "casmi-v3", "method": args.method, "search_params": v_spec["params"],
