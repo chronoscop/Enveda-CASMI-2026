@@ -182,8 +182,11 @@ class ForwardScorer:
     many bundles are scored together in batches of batch_rows."""
 
     def __init__(self, model, vocab, device, floor=0.01, ppm=10.0, tol_abs=0.002, eps=1e-4, top=256, max_peaks=64,
-                 batch_rows=1024):
+                 batch_rows=1024, bf16=False):
         self.model, self.device = model.eval(), device
+        # float32 by default: the submission scores on the CPU, so the CV must not use GPU bf16 (on 40 queries bf16
+        # moved |ll| by up to 0.41 and changed the answer's rank in 2)
+        self.bf16 = bool(bf16) and device.type == "cuda"
         counts, self.masses, self.is_loss = vocab.tensors(device)
         self.counts = counts.long()
         self.floor, self.ppm, self.tol_abs, self.eps = floor, ppm, tol_abs, eps
@@ -217,7 +220,7 @@ class ForwardScorer:
     def _score_rows(self, emb, ion, z, cond, obs_mz, obs_y):
         """Per row (candidate x spectrum): (ll, cosine). emb: the candidates' structure representation (model.embed);
         obs_*: [B, P] padded with mz 0 / y 0."""
-        with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=self.device.type == "cuda"):
+        with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=self.bf16):
             logits = self.model.head_logits(emb, ion, cond)
         logp = masked_log_softmax(logits, valid_entries(self.counts, self.is_loss, ion))
         p, idx = logp.exp().topk(self.top, dim=1)
@@ -240,7 +243,7 @@ class ForwardScorer:
         rows = []   # (item, candidate index, spectrum peaks index, parsed ion, cond)
         peaks, results = [], []
         offsets = np.concatenate(([0], np.cumsum([len(it[1]) for it in items])))
-        with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=self.device.type == "cuda"):
+        with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=self.bf16):
             all_emb = torch.cat([self.model.embed(it[0]).float() for it in items]) if items else None
         for k, (bits, formulas, spectra) in enumerate(items):
             n = len(formulas)
