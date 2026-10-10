@@ -121,3 +121,16 @@ def test_an_empty_source_keeps_numeric_columns():
     frame, ecfp = extended_pool(pool, np.zeros((1, 4), np.uint8), structures, generated)
     assert frame.heavy_atoms.dtype.kind == "i" and frame.heavy_atoms.tolist() == [1, 3] and ecfp.shape == (2, 4)
     assert pubchem_rows(gen_rows.assign(gen_sim=0.0, gen_rank=0.0, gen_edit=0.0), 2, "gen_id").qidx.dtype == np.int64
+
+
+def test_query_weights_np_share_of_class_one():
+    root = Path(__file__).resolve().parents[1] / "scripts"
+    sys.path.insert(0, str(root))
+    spec = importlib.util.spec_from_file_location("train_m3", root / "train_m3.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    queries = pd.DataFrame({"view": ["A", "A", "A", "A", "B"], "is_np": [True, False, False, False, False]})
+    w = module.query_weights(queries, a_np_share=0.5)
+    assert np.isclose(w[0], w[1:4].sum())                               # NP half of view A, the 3 others the other half
+    assert np.isclose(w[:4].sum() / w.sum(), 0.15 / 0.6)                # view A's total unchanged
+    assert np.allclose(module.query_weights(queries), module.query_weights(queries, a_np_share=None))
