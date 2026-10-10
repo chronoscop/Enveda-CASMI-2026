@@ -41,6 +41,7 @@ def main():
     parser.add_argument("--pubchem-run", required=True)
     parser.add_argument("--generated-run", default="")
     parser.add_argument("--max-queries", type=int, default=0, help="per fold (smoke test)")
+    parser.add_argument("--group", type=int, default=16, help="queries scored together")
     args = parser.parse_args()
     started = time.monotonic()
     device = torch.device("cuda")
@@ -87,23 +88,29 @@ def main():
         scorer = ForwardScorer(model, vocab, device)
         fold_q = queries[queries.fold.eq(fold)]
         t = time.monotonic()
-        for n, r in enumerate(fold_q.itertuples(index=False), 1):
-            spectra = []
-            for row in np.asarray(cv_rows[r.query_id], np.int64):
-                a, b = int(lib["offsets"][row]), int(lib["offsets"][row + 1])
-                spectra.append((lib["mz"][a:b], lib["intensity"][a:b], float(precursor[row]), adduct[row], cond_all[row]))
-            for source, groups, bits, formula in by_source:
-                g = groups.get(r.qidx)
-                if g is None:
+        for start in range(0, len(fold_q), args.group):
+            items, keys = [], []
+            for r in fold_q.iloc[start:start + args.group].itertuples(index=False):
+                spectra = []
+                for row in np.asarray(cv_rows[r.query_id], np.int64):
+                    a, b = int(lib["offsets"][row]), int(lib["offsets"][row + 1])
+                    spectra.append((lib["mz"][a:b], lib["intensity"][a:b], float(precursor[row]), adduct[row], cond_all[row]))
+                parts = [(source, groups[r.qidx].id.to_numpy(np.int64), bits, formula)
+                         for source, groups, bits, formula in by_source if r.qidx in groups]
+                if not parts:
                     continue
-                ids = g.id.to_numpy(np.int64)
-                table, f = (pool_bits, pool_formula[ids]) if source == 0 else (bits, formula[ids])
-                b_t = torch.as_tensor(table[ids], device=device).float()
-                ll, cos = scorer.score(b_t, list(f), spectra)
-                results.append(pd.DataFrame({"qidx": r.qidx, "source": np.int8(source), "id": ids, "fwd_ll": ll.astype(np.float32),
+                src = np.concatenate([np.full(len(ids), s, np.int8) for s, ids, _, _ in parts])
+                ids = np.concatenate([ids for _, ids, _, _ in parts])
+                b = np.concatenate([(pool_bits if s == 0 else bits)[i] for s, i, bits, _ in parts])
+                f = np.concatenate([(pool_formula if s == 0 else formula)[i] for s, i, _, formula in parts])
+                items.append((torch.as_tensor(b, device=device).float(), list(f), spectra))
+                keys.append((r.qidx, src, ids))
+            for (qidx, src, ids), (ll, cos) in zip(keys, scorer.score_many(items)):
+                results.append(pd.DataFrame({"qidx": qidx, "source": src, "id": ids, "fwd_ll": ll.astype(np.float32),
                                              "fwd_cos": cos.astype(np.float32)}))
-            if n % 1000 == 0 or n == len(fold_q):
-                print(f"fold {fold}: {n:,}/{len(fold_q):,} queries; {(time.monotonic() - t) / 60:.1f} min", flush=True)
+            done = min(start + args.group, len(fold_q))
+            if done % 1000 < args.group or done == len(fold_q):
+                print(f"fold {fold}: {done:,}/{len(fold_q):,} queries; {(time.monotonic() - t) / 60:.1f} min", flush=True)
     scores = pd.concat(results, ignore_index=True)
     scores.to_parquet(out / "scores.parquet", index=False)
     print(f"{len(scores):,} scores; non-finite ll {int((~np.isfinite(scores.fwd_ll)).sum()):,}; "

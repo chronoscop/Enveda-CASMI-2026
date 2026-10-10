@@ -139,68 +139,119 @@ def matched_cosine(q, y):
 
 
 class ForwardScorer:
-    """Forward-model scores of candidate structures against one query bundle, shared by the CV
-    (scripts/forward_cv.py) and the submission. For every spectrum of the bundle (curated peaks at >= floor of
-    the base peak and below the precursor m/z minus 0.5, normalized) and every candidate (its formula under the
-    spectrum's adduct, its ECFP4 + MACCS bits, the spectrum's condition vector): q_i = predicted probability
-    within max(ppm, abs) of observed peak i; ll = sum_i y_i log(q_i + eps) and the matched cosine. Both are
-    averaged over the bundle's spectra; a candidate whose ion formula cannot be formed gets -inf / 0."""
+    """Forward-model scores of candidate structures against query bundles, shared by the CV
+    (scripts/forward_cv.py) and the submission. For every spectrum of a bundle (curated peaks at >= floor of the
+    base peak and below the precursor m/z minus 0.5, the max_peaks most intense, normalized) and every candidate
+    (its formula under the spectrum's adduct, its ECFP4 + MACCS bits, the spectrum's condition vector), the
+    predicted spectrum's top entries (by probability) give q_i = predicted probability within max(ppm, abs) of
+    observed peak i; ll = sum_i y_i log(q_i + eps) and the matched cosine. Both are averaged over the bundle's
+    spectra; a candidate whose ion formula cannot be formed under some spectrum's adduct gets -inf / 0. Rows of
+    many bundles are scored together in batches of batch_rows."""
 
-    def __init__(self, model, vocab, device, floor=0.01, ppm=10.0, tol_abs=0.002, eps=1e-4):
+    def __init__(self, model, vocab, device, floor=0.01, ppm=10.0, tol_abs=0.002, eps=1e-4, top=256, max_peaks=64,
+                 batch_rows=1024):
         self.model, self.device = model.eval(), device
         counts, self.masses, self.is_loss = vocab.tensors(device)
         self.counts = counts.long()
         self.floor, self.ppm, self.tol_abs, self.eps = floor, ppm, tol_abs, eps
+        self.top, self.max_peaks, self.batch_rows = min(int(top), len(vocab)), int(max_peaks), int(batch_rows)
         self._ions = {}
+        self._electron_masses = torch.as_tensor(MASSES, device=device)
 
     def _ion(self, formula, adduct):
         from ..chem.decompose import precursor_ion
         key = (formula, adduct)
         if key not in self._ions:
-            parsed = precursor_ion(formula, adduct) if isinstance(formula, str) else None
-            self._ions[key] = parsed
-            if len(self._ions) > 200000:
+            if len(self._ions) > 500000:
                 self._ions.clear()
+            self._ions[key] = precursor_ion(formula, adduct) if isinstance(formula, str) else None
         return self._ions[key]
 
+    def _peaks(self, mz, intensity, precursor):
+        mz, intensity = np.asarray(mz, np.float64), np.asarray(intensity, np.float64)
+        if not len(mz) or intensity.max() <= 0:
+            return None
+        keep = (intensity >= self.floor * intensity.max()) & (mz < precursor - 0.5)
+        if not keep.any():
+            return None
+        mz, y = mz[keep], intensity[keep]
+        if len(mz) > self.max_peaks:
+            sel = np.sort(np.argsort(-y, kind="stable")[:self.max_peaks])
+            mz, y = mz[sel], y[sel]
+        return mz, y / y.sum()
+
     @torch.no_grad()
-    def score(self, bits, formulas, spectra):
-        """bits: [n, n_bits] float tensor on the device; formulas: n strings; spectra: list of (mz, intensity,
-        precursor_mz, adduct, cond vector). Returns (ll, cosine) numpy arrays of length n."""
-        n = len(formulas)
-        ll_sum, cos_sum, used = np.zeros(n), np.zeros(n), 0
-        bad_any = np.zeros(n, bool)
-        for mz, intensity, precursor, adduct, cond in spectra:
-            mz, intensity = np.asarray(mz, np.float64), np.asarray(intensity, np.float64)
-            if not len(mz) or intensity.max() <= 0:
-                continue
-            keep = (intensity >= self.floor * intensity.max()) & (mz < precursor - 0.5)
-            if not keep.any():
-                continue
-            mz, y = mz[keep], intensity[keep] / intensity[keep].sum()
-            parsed = [self._ion(f, adduct) for f in formulas]
-            bad = np.array([p is None for p in parsed])
-            ion = torch.as_tensor(np.stack([p[0] if p is not None else np.zeros(len(MASSES), np.int64) for p in parsed]),
+    def _score_rows(self, bits, ion, z, cond, obs_mz, obs_y):
+        """Per row (candidate x spectrum): (ll, cosine). obs_*: [B, P] padded with mz 0 / y 0."""
+        with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=self.device.type == "cuda"):
+            logits = self.model(torch.cat([bits, ion_features(ion), cond], dim=1))
+        logp = masked_log_softmax(logits, valid_entries(self.counts, self.is_loss, ion))
+        p, idx = logp.exp().topk(self.top, dim=1)
+        ion_mass = ion.to(torch.float64) @ self._electron_masses
+        v_mass = self.masses[idx]
+        frag = torch.where(self.is_loss[idx], ion_mass[:, None] - v_mass, v_mass) - z.to(torch.float64).sign()[:, None] * ELECTRON
+        tol = torch.clamp(obs_mz * self.ppm * 1e-6, min=self.tol_abs)
+        tol = torch.where(obs_y > 0, tol, torch.full_like(tol, -1.0))
+        near = (frag[:, :, None] - obs_mz[:, None, :]).abs() <= tol[:, None, :]
+        q = (p.double()[:, :, None] * near).sum(dim=1).float()
+        y = obs_y.float()
+        ll = (y * torch.log(q + self.eps)).sum(dim=1)
+        return ll, matched_cosine(q, y)
+
+    @torch.no_grad()
+    def score_many(self, items):
+        """items: list of (bits [n, n_bits] float tensor on the device, n formulas, spectra: list of (mz, intensity,
+        precursor_mz, adduct, cond vector)). Returns a list of (ll, cosine) numpy arrays."""
+        rows = []   # (item, candidate index, spectrum peaks index, parsed ion, cond)
+        peaks, results = [], []
+        offsets = np.concatenate(([0], np.cumsum([len(it[1]) for it in items])))
+        all_bits = torch.cat([it[0] for it in items]) if items else None
+        for k, (bits, formulas, spectra) in enumerate(items):
+            n = len(formulas)
+            results.append([np.zeros(n), np.zeros(n), np.zeros(n, bool), 0])
+            for mz, intensity, precursor, adduct, cond in spectra:
+                pk = self._peaks(mz, intensity, precursor)
+                if pk is None:
+                    continue
+                peaks.append(pk)
+                results[k][3] += 1
+                for i, f in enumerate(formulas):
+                    parsed = self._ion(f, adduct)
+                    rows.append((k, i, len(peaks) - 1, parsed, np.asarray(cond, np.float32)))
+        for s in range(0, len(rows), self.batch_rows):
+            chunk = rows[s:s + self.batch_rows]
+            ok = [r[3] is not None for r in chunk]
+            bits = all_bits[torch.as_tensor([offsets[r[0]] + r[1] for r in chunk], device=self.device)]
+            ion = torch.as_tensor(np.stack([r[3][0] if r[3] is not None else np.zeros(len(MASSES), np.int64) for r in chunk]),
                                   device=self.device)
-            z = torch.as_tensor([p[1] if p is not None else 1 for p in parsed], device=self.device)
-            c = torch.as_tensor(np.asarray(cond, np.float32), device=self.device)[None, :].expand(n, -1)
-            with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=self.device.type == "cuda"):
-                logits = self.model(torch.cat([bits, ion_features(ion), c], dim=1))
-            logp = masked_log_softmax(logits, valid_entries(self.counts, self.is_loss, ion))
-            frag = fragment_mz(self.counts, self.masses, self.is_loss, ion, z)
-            obs = torch.as_tensor(mz, device=self.device)[None, :].expand(n, -1)
-            tol = torch.clamp(obs * self.ppm * 1e-6, min=self.tol_abs)
-            q = match_peaks(logp.exp().double(), frag, obs, tol).float()
-            yt = torch.as_tensor(y, dtype=torch.float32, device=self.device)[None, :].expand(n, -1)
-            ll_sum += (yt * torch.log(q + self.eps)).sum(dim=1).cpu().numpy()
-            cos_sum += matched_cosine(q, yt).cpu().numpy()
-            bad_any |= bad
-            used += 1
-        if not used:
-            return np.zeros(n), np.zeros(n)
-        ll, cos = ll_sum / used, cos_sum / used
-        ll[bad_any], cos[bad_any] = -np.inf, 0.0
-        return ll, cos
+            z = torch.as_tensor([r[3][1] if r[3] is not None else 1 for r in chunk], device=self.device)
+            cond = torch.as_tensor(np.stack([r[4] for r in chunk]), device=self.device)
+            width = max(len(peaks[r[2]][0]) for r in chunk)
+            obs_mz, obs_y = np.zeros((len(chunk), width)), np.zeros((len(chunk), width))
+            for j, r in enumerate(chunk):
+                m, y = peaks[r[2]]
+                obs_mz[j, :len(m)], obs_y[j, :len(y)] = m, y
+            ll, cos = self._score_rows(bits, ion, z, cond, torch.as_tensor(obs_mz, device=self.device),
+                                       torch.as_tensor(obs_y, device=self.device))
+            ll, cos = ll.cpu().numpy(), cos.cpu().numpy()
+            for j, r in enumerate(chunk):
+                res = results[r[0]]
+                res[0][r[1]] += ll[j]
+                res[1][r[1]] += cos[j]
+                res[2][r[1]] |= not ok[j]
+        out = []
+        for ll_sum, cos_sum, bad, used in results:
+            if not used:
+                out.append((np.zeros(len(ll_sum)), np.zeros(len(ll_sum))))
+                continue
+            ll, cos = ll_sum / used, cos_sum / used
+            ll[bad], cos[bad] = -np.inf, 0.0
+            out.append((ll, cos))
+        return out
+
+    def score(self, bits, formulas, spectra):
+        """One bundle: (ll, cosine) numpy arrays over its candidates."""
+        return self.score_many([(bits, formulas, spectra)])[0]
 
 
 def load_forward(run_dir, device):
