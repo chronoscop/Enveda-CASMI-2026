@@ -64,6 +64,11 @@ def main():
         queries = pd.concat([queries, *twins], ignore_index=True)
     queries = queries[queries.qidx.isin(results.index)]
     stratum = queries.view + "|" + queries.query_instrument.eq("timstof").map({True: "tims", False: "other"})
+    if "pc_only" in queries:   # E twins are their own strata; their base B instances are not ranked by M3
+        stratum = np.where(queries.pc_only.to_numpy(bool), "E|" + stratum, stratum)
+        stratum = pd.Series(stratum, index=queries.index)
+        queries = queries[~(queries.pc_only.to_numpy(bool) & queries.view.eq("B").to_numpy())]
+        stratum = stratum.loc[queries.index]
     sample = (queries.groupby(stratum, group_keys=False)
               .apply(lambda g: g.sample(min(args.per_stratum, len(g)), random_state=2)).sort_values("qidx"))
     pool, ecfp, maccs = load_pool(dirs["pool"])

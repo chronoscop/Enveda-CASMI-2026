@@ -70,8 +70,9 @@ def main():
     ref_maxt = nearest_training_tanimoto(bits, counts, train_ids, reference.index.to_numpy(), [np.empty(0, np.int64)] * len(reference))
     ref_share = np.histogram(ref_maxt, BINS)[0] / len(ref_maxt)
     frame = b[["qidx", "query_id", "is_np", "query_instrument"]].assign(maxT=b_maxt, bin=np.digitize(b_maxt, BINS[1:-1]))
-    subsets = {"B_tims_np": frame.is_np & frame.query_instrument.eq("timstof"), "B_other": frame.query_instrument.ne("timstof"),
-               "B_all": pd.Series(True, index=frame.index)}
+    plain = ~b.pc_only.to_numpy(bool) if "pc_only" in b else np.ones(len(b), bool)   # E queries: only their twins count
+    subsets = {"B_tims_np": frame.is_np & frame.query_instrument.eq("timstof") & plain,
+               "B_other": frame.query_instrument.ne("timstof") & plain, "B_all": pd.Series(plain, index=frame.index)}
     shares = {}
     for name, sel in subsets.items():
         cv_share = np.bincount(frame.bin[sel], minlength=len(BINS) - 1) / max(int(sel.sum()), 1)

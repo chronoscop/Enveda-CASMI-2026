@@ -55,16 +55,25 @@ PARAMS = {"objective": "lambdarank", "metric": "map", "eval_at": [25], "learning
           "lambdarank_truncation_level": 30, "verbosity": -1, "seed": 0, "deterministic": True, "force_row_wise": True}
 
 
-def query_weights(queries, pi=0.0, density=None, f3=0.0, a_np_share=None):
+def query_weights(queries, pi=0.0, density=None, f3=0.0, a_np_share=None, e_share=0.0):
     """View A gets SELECT_F1, view B SELECT_F2·(1 - pi), view B_pc SELECT_F2·pi, view C_gen f3; equal within a
     view, or, with density (per query, aligned with queries), in proportion to it within B, B_pc and C_gen: the
     answers' analog-density weights of scripts/answer_density.py, so training sees classes 2 and 3 at the test's
     analog density. a_np_share: the share of view A's weight on its natural-product queries (is_np, a training
-    label used only for the weight; default: equal per query, about 10%)."""
+    label used only for the weight; default: equal per query, about 10%). E twins (pc_only, cv/design.py role class
+    E: timsTOF class-2 queries whose answer is not in COCONUT) get e_share of the B_pc and C_gen weights, equal per
+    query; their base B instances get no weight (a test molecule like them would not be in our pool)."""
     view = queries.view.to_numpy()
+    e = queries.pc_only.to_numpy(bool) if "pc_only" in queries else np.zeros(len(queries), bool)
     w = np.zeros(len(queries))
-    for name, share in (("A", SELECT_F1), ("B", SELECT_F2 * (1 - pi)), ("B_pc", SELECT_F2 * pi), ("C_gen", f3)):
-        mask = view == name
+    e_part = {name: e_share if (e & (view == name)).any() else 0.0 for name in ("B_pc", "C_gen")}
+    for name, share in (("B_pc", SELECT_F2 * pi), ("C_gen", f3)):
+        mask = (view == name) & e
+        if e_part[name]:
+            w[mask] = share * e_part[name] / mask.sum()
+    for name, share in (("A", SELECT_F1), ("B", SELECT_F2 * (1 - pi)), ("B_pc", SELECT_F2 * pi * (1 - e_part.get("B_pc", 0.0))),
+                        ("C_gen", f3 * (1 - e_part.get("C_gen", 0.0)))):
+        mask = (view == name) & ~e
         if density is not None and name != "A":
             d = np.asarray(density, np.float64)[mask]
             w[mask] = share * d / max(d.sum(), 1e-12)
@@ -207,6 +216,8 @@ def main():
     parser.add_argument("--learning-rate", type=float, help="LightGBM learning_rate (default %g)" % PARAMS["learning_rate"])
     parser.add_argument("--a-np-share", type=float, help="share of view A's training weight on natural-product queries "
                                                       "(default: equal per query)")
+    parser.add_argument("--e-share", type=float, default=0.3, help="share of the B_pc and C_gen training weights on the E twins "
+                        "(timsTOF class-2 queries of cv/design.py role class E; runs without them are unaffected)")
     parser.add_argument("--gate", action="store_true", help="also report m3_gate: the joint ranker mixed with a class-1 specialist "
                         "through a query-level gate (ranker/gate.py), fitted on the training folds only")
     parser.add_argument("--reuse-m3", help="load the fold models (fold_<k>.txt) of this M3 run instead of fitting them (same "
@@ -340,7 +351,8 @@ def main():
         density = table.reindex(queries.qidx_base).fillna(0.0).to_numpy()
         log(f"Density weights: class-2 queries with weight > 0: {(density > 0).sum():,}; effective n in view B "
             f"{density[queries.view.eq('B').to_numpy()].sum() ** 2 / max((density[queries.view.eq('B').to_numpy()] ** 2).sum(), 1e-12):,.0f}")
-    weights_by_q = pd.Series(query_weights(queries, pi, density, f3, args.a_np_share), index=queries.qidx.to_numpy())
+    weights_by_q = pd.Series(query_weights(queries, pi, density, f3, args.a_np_share, args.e_share), index=queries.qidx.to_numpy())
+    has_answer &= weights_by_q.reindex(features.qidx).to_numpy() > 0      # weightless queries (E base instances) do not train
     ranks = pd.Series(0, index=queries.qidx.to_numpy(), dtype=np.int64)
     top1 = pd.Series(-1, index=queries.qidx.to_numpy(), dtype=np.int64)
     importance, best_iterations = [], {}
@@ -448,7 +460,7 @@ def main():
     write_json_atomic(out / "config.json", {"m1_run": str(m1_run), "m1_tag": args.m1_tag, "m2_run": args.m2_run,
                                             "features": used, "dropped": dropped, "params": dict(PARAMS, **overrides), "dev_percent": DEV_PERCENT,
                                             "weights": {"f1": SELECT_F1, "f2": SELECT_F2, "pi": pi, "density": bool(args.density_weights),
-                                                        "a_np_share": args.a_np_share},
+                                                        "a_np_share": args.a_np_share, "e_share": args.e_share},
                                             "generated": ({"run": str(gen_run), "f3": f3, "n_pc": int(len(structures))}
                                                           if gen_run is not None else None),
                                             "pubchem": ({"run": str(pc_run), "k_m2": args.pc_k_m2, "k_g": args.pc_k_g, "k_f": pc_k_f,

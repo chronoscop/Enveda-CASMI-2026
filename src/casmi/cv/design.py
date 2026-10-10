@@ -9,6 +9,12 @@ Roles, decided per leakage component so masks never contradict each other:
      the library. Candidates: an eligible timsTOF group plus a non-empty monomer spectrum elsewhere.
   B (class 2): the whole component leaves the library; the answer stays reachable only because it is
      in COCONUT. Reported as B-timsTOF and B-other by query instrument.
+  E (class 2 or 3 on the test's platform, "E twins"): a sample of enveda-180 components with an eligible timsTOF
+     group, not natural products, not in COCONUT and without another role. Masked like B (the whole component
+     leaves the library and the fold's training data), but the answer is not in COCONUT, so a test molecule like
+     it would not be in our pool: its query is a B query flagged pc_only, and only its twins count (answer through
+     PubChem or generation; ranker/pubchem.py). Without them the CV's class 2 is 99% other instruments and its
+     class 1 all timsTOF, and models learn the instrument as the class (2026-10-10).
 The 250 enveda-np-examples structures are split in two halves that swap roles between role seed 0
 and role seed 1, so each is evaluated once as class 1 and once as class 2. Role seed 1 evaluates
 only those swapped components; every other structure has the same role in both seeds.
@@ -23,7 +29,9 @@ from ..data.registry import _UnionFind
 from ..utils import stable_hash
 
 NP_LIB = "enveda-np-examples"
+E_LIB = "enveda-180"
 TIMS = "timstof"
+E_COMPONENTS = 3000   # timsTOF class-2 components drawn from enveda-180 (role class E)
 # Spectra per molecule in the format example (1-9, median 3); the hidden test allows 1-16.
 BUNDLE_SIZE_WEIGHTS = {1: 55, 2: 97, 3: 99, 4: 106, 5: 24, 6: 14, 7: 2, 8: 2, 9: 1}
 
@@ -71,7 +79,7 @@ def _mass_band(mass):
     return np.select([mass < 250, mass < 400, mass < 600], ["<250", "250-400", "400-600"], ">=600")
 
 
-def build_design(meta, pool, conflicts=None, nearcopies=None, n_folds=5, seed=20261008):
+def build_design(meta, pool, conflicts=None, nearcopies=None, n_folds=5, seed=20261008, e_components=E_COMPONENTS):
     """Return (structures, queries, summary). `meta` is the library spectra table, `pool` the pool table."""
     meta = meta[["row_id", "official_key", "inchikey14", "ingest_lib", "instrument_family", "ionization_mode",
                  "adduct_n", "adduct_z", "is_test_adduct", "n_peaks", "precursor_error_ppm", "base_peak_intensity",
@@ -80,9 +88,10 @@ def build_design(meta, pool, conflicts=None, nearcopies=None, n_folds=5, seed=20
     conflict_rows = set(conflicts.row_id.astype(int)) if conflicts is not None and len(conflicts) else set()
     meta["eligible"] = eligible_query_rows(meta, conflict_rows)
     meta["is_np"] = meta.ingest_lib.eq(NP_LIB)
+    meta["is_e180"] = meta.ingest_lib.eq(E_LIB)
     meta["usable_other"] = meta.instrument_family.ne(TIMS) & meta.adduct_n.eq(1) & (meta.n_peaks > 0)
     keyed = meta[meta.official_key.notna()]
-    structures = keyed.groupby("official_key").agg(n_spectra=("row_id", "size"), is_np=("is_np", "any"),
+    structures = keyed.groupby("official_key").agg(n_spectra=("row_id", "size"), is_np=("is_np", "any"), is_e180=("is_e180", "any"),
                                                    has_other=("usable_other", "any"), mass=("index_mass", "median"))
     structures = structures.join(components(meta, conflicts, nearcopies))
     pool_flags = pool.set_index("official_key").in_coconut
@@ -100,12 +109,19 @@ def build_design(meta, pool, conflicts=None, nearcopies=None, n_folds=5, seed=20
     structures["b_group"] = b_group.reindex(structures.index)
     structures["a_candidate"] = structures.a_group.notna() & structures.has_other & structures.in_pool
     structures["b_candidate"] = structures.b_group.notna() & structures.in_coconut
+    structures["e_candidate"] = (structures.a_group.notna() & structures.is_e180 & ~structures.is_np & ~structures.in_coconut
+                                 & structures.in_pool)
     comp = structures.groupby("component_id").agg(any_np=("is_np", "any"), any_a=("a_candidate", "any"),
                                                   any_b=("b_candidate", "any"), all_a=("a_candidate", "all"),
-                                                  mass=("mass", "median"))
+                                                  any_e=("e_candidate", "any"), mass=("mass", "median"))
     comp["role_class"] = np.select(
         [comp.any_np & (comp.any_a | comp.any_b), comp.any_a & ~(comp.any_b & ~comp.all_a), comp.any_b],
         ["np_swap", "A", "B"], "none")
+    # E: a fixed-size hash sample of the components left without a role (their own strata, so the folds of the
+    # other roles do not move)
+    spare = comp.index[comp.role_class.eq("none") & comp.any_e]
+    e_pick = pd.Series([stable_hash(c, seed + 4) for c in spare], index=spare).sort_values().index[:int(e_components)]
+    comp.loc[e_pick, "role_class"] = "E"
     comp = comp[comp.role_class.ne("none")].copy()
     comp["half"] = [stable_hash(c, seed) % 2 for c in comp.index]
     comp["stratum"] = comp.role_class + "|" + _mass_band(comp.mass.to_numpy())
@@ -119,10 +135,12 @@ def build_design(meta, pool, conflicts=None, nearcopies=None, n_folds=5, seed=20
     for role_seed in (0, 1):
         cls = structures.role_class.to_numpy()
         swapped = np.where((structures.half.to_numpy() + role_seed) % 2 == 0, "A", "B")
-        role = np.where(cls == "np_swap", swapped, np.where(cls == "A", "A", np.where(cls == "B", "B", "")))
+        role = np.where(cls == "np_swap", swapped, np.where(cls == "A", "A", np.where(np.isin(cls, ["B", "E"]), "B", "")))
         role = np.where((role == "A") & ~structures.a_candidate.to_numpy(), "", role)
-        role = np.where((role == "B") & ~structures.b_candidate.to_numpy(), "", role)
+        b_ok = structures.b_candidate.to_numpy() | ((cls == "E") & structures.e_candidate.to_numpy())
+        role = np.where((role == "B") & ~b_ok, "", role)
         structures[f"role_{role_seed}"] = role
+    structures["pc_only"] = structures.role_class.eq("E").to_numpy()   # its answer is not in COCONUT: only the twins count
     structures = structures.reset_index().rename(columns={"index": "official_key"})
     queries = _bundles(structures, meta, seed)
     return structures, queries, _summary(structures, queries, meta)
@@ -154,7 +172,7 @@ def _bundles(structures, meta, seed):
                             "official_key": row.official_key, "component_id": row.component_id, "fold": int(row.fold),
                             "query_group": group, "query_instrument": group.rsplit("|", 1)[1],
                             "query_lib": group.split("|")[1], "is_np": bool(row.is_np),
-                            "in_coconut": bool(row.in_coconut), "mass": float(row.mass), "n_spectra": k,
+                            "in_coconut": bool(row.in_coconut), "pc_only": bool(row.pc_only), "mass": float(row.mass), "n_spectra": k,
                             "row_ids": np.sort(rng.choice(available, size=k, replace=False)).tolist()})
     return pd.DataFrame.from_records(records)
 
@@ -167,6 +185,7 @@ def _summary(structures, queries, meta):
             "components_with_role": int(structures.loc[structures.fold >= 0, "component_id"].nunique()),
             "role_class_structures": counts(structures.role_class.value_counts()),
             "queries_by_seed_view_np": counts(queries.groupby(["role_seed", "view", "is_np"]).size()),
+            "queries_pc_only_by_instrument": counts(queries[queries.pc_only].groupby("query_instrument").size()),
             "queries_by_view_instrument": counts(queries.groupby(["view", "query_instrument"]).size()),
             "queries_by_seed_fold": counts(queries.groupby(["role_seed", "fold"]).size()),
             "bundle_size": counts(queries.n_spectra.value_counts().sort_index())}

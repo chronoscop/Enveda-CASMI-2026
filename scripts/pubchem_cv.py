@@ -142,7 +142,7 @@ def merge(out, queries, pool_dir, m2_run, old_run=None):
     candidates = candidates.sort_values(["qidx", "list_rank"], kind="stable").reset_index(drop=True)
     _write_parquet(structures, out / "structures.parquet")
     _write_parquet(candidates.drop(columns=["official_key"]), out / "candidates.parquet")
-    meta_cols = ["qidx", "query_id", "fold", "view", "official_key", "component_id", "is_np", "query_instrument", "n_spectra",
+    meta_cols = ["qidx", "query_id", "fold", "view", "official_key", "component_id", "is_np", "pc_only", "query_instrument", "n_spectra",
                  "answer_pool_id", "mass"]
     qres = queries[meta_cols].merge(qres, on="qidx", how="inner").sort_values("qidx").reset_index(drop=True)
     _write_parquet(qres, out / "queries.parquet")

@@ -80,6 +80,7 @@ class Batches:
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--annot", required=True)
+    parser.add_argument("--m1-run", default=M1_RUN, help="M1 run whose CV design (stage1.json dirs) defines the fold masks")
     parser.add_argument("--fold", type=int, default=0, help="CV fold whose structures are held out; -1 = final")
     parser.add_argument("--k", type=int, default=30000)
     parser.add_argument("--encoder", choices=("mlp", "gnn"), default="mlp", help="structure encoder: ECFP4 + MACCS bits or a graph network")
@@ -100,9 +101,9 @@ def main():
     device = torch.device("cuda")
     out = paths.new_run_dir("fwd")
     print("Run directory:", out, flush=True)
-    dirs = {k: Path(v) for k, v in read_json(Path(M1_RUN) / "stage1.json")["dirs"].items()}
+    dirs = {k: Path(v) for k, v in read_json(Path(args.m1_run) / "stage1.json")["dirs"].items()}
     m2_config = read_json(Path(M2_RUN) / "config.json")
-    write_json_atomic(out / "config.json", {**vars(args), "m1_run": M1_RUN, "binned_dir": m2_config["binned_dir"], **run_cv.git_state()})
+    write_json_atomic(out / "config.json", {**vars(args), "binned_dir": m2_config["binned_dir"], **run_cv.git_state()})
     annot = Path(args.annot)
     spec = pd.read_parquet(annot / "spectra.parquet")
     peaks = dict(np.load(annot / "peaks.npz"))

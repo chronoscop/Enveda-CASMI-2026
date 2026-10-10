@@ -138,7 +138,8 @@ def main():
     if mismatch:
         raise AssertionError(f"List 1 differs from the stage-1 M0 ranking for {mismatch} queries")
     a_mask = frame.view.eq("A").to_numpy()
-    b_mask = (frame.view.eq("B") & frame.query_instrument.eq("timstof")).to_numpy()
+    plain = ~frame.pc_only.to_numpy(bool) if "pc_only" in frame else np.ones(len(frame), bool)   # E queries: twins only (train_m3)
+    b_mask = (frame.view.eq("B") & frame.query_instrument.eq("timstof")).to_numpy() & plain
     gate_mass, rules_gate_mass, nested = choose(variant_frame(frame, "mass"), dispatch_grid(merge=False), a_mask, b_mask)
     gate, rules_gate, _ = choose(frame, dispatch_grid(merge=False), a_mask, b_mask)
     m1, rules_m1, _ = choose(frame, dispatch_grid(merge=True), a_mask, b_mask)

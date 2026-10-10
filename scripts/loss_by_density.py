@@ -32,6 +32,8 @@ def breakdown(m3_run):
     m1_run = Path(config["m1_run"])
     density = pd.read_parquet(m1_run / "answer_density.parquet").set_index("qidx")
     r = pd.read_parquet(Path(m3_run) / "results.parquet")
+    if "pc_only" in r:   # E twins are reported by train_m3.py (views E_pc, E_gen), not in the class-2 density bins
+        r = r[~r.pc_only.astype(bool)]
     r["base"] = r.qidx_base.fillna(r.qidx).astype(np.int64)
     r["bin"] = pd.cut(density.maxT.reindex(r.base).to_numpy(), BINS, right=False)
     r["rr"] = reciprocal(r.rank_m3)
