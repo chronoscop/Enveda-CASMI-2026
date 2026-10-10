@@ -29,7 +29,7 @@ from casmi.assets import read_json, write_json_atomic
 from casmi.chem.decompose import pack
 from casmi.cv.design import library_mask
 from casmi.models.fingerprint import unpack_fingerprints
-from casmi.models.forward import (ForwardMLP, Vocabulary, ion_features, masked_log_softmax, match_peaks, matched_cosine,
+from casmi.models.forward import (ForwardGNN, ForwardMLP, Vocabulary, masked_log_softmax, match_peaks, matched_cosine,
                                   peak_marginal_nll, valid_entries)
 from train_m2 import dev_components
 
@@ -82,6 +82,9 @@ def main():
     parser.add_argument("--annot", required=True)
     parser.add_argument("--fold", type=int, default=0, help="CV fold whose structures are held out; -1 = final")
     parser.add_argument("--k", type=int, default=30000)
+    parser.add_argument("--encoder", choices=("mlp", "gnn"), default="mlp", help="structure encoder: ECFP4 + MACCS bits or a graph network")
+    parser.add_argument("--dim", type=int, default=384, help="gnn: node / embedding width")
+    parser.add_argument("--gnn-layers", type=int, default=6)
     parser.add_argument("--hidden", type=int, default=2048)
     parser.add_argument("--layers", type=int, default=3)
     parser.add_argument("--dropout", type=float, default=0.1)
@@ -107,7 +110,7 @@ def main():
     meta = pd.read_parquet(dirs["library"] / "spectra.parquet",
                            columns=["official_key", "ingest_lib", "instrument_family", "n_peaks", "peak_hash"])
     structures = pd.read_parquet(dirs["cv"] / "structures.parquet")
-    pool = pd.read_parquet(dirs["pool"] / "pool.parquet", columns=["official_key"])
+    pool = pd.read_parquet(dirs["pool"] / "pool.parquet", columns=["official_key", "output_smiles"])
     code = pd.Series(np.arange(len(pool)), index=pool.official_key.to_numpy())
     lib_pool = meta.official_key.map(code).fillna(-1).astype(np.int64).to_numpy()
     allowed = np.ones(len(meta), bool)
@@ -147,10 +150,27 @@ def main():
           f"intensity: train mean {share[train_idx].mean():.3f}", flush=True)
     del product, loss_codes, spec_of_ann, weight, peak_of_ann
 
-    ecfp = np.load(dirs["pool"] / "ecfp4_2048.npy")
-    maccs = np.load(dirs["pool"] / "maccs167.npy")
-    pool_bits = torch.as_tensor(unpack_fingerprints(ecfp, maccs), device=device)
-    del ecfp, maccs
+    if args.encoder == "mlp":
+        ecfp = np.load(dirs["pool"] / "ecfp4_2048.npy")
+        maccs = np.load(dirs["pool"] / "maccs167.npy")
+        pool_bits = torch.as_tensor(unpack_fingerprints(ecfp, maccs), device=device)
+        del ecfp, maccs
+    else:   # graphs of the structures the training and dev rows use, indexed by a compact structure id
+        from casmi.chem.structures import limit_child_threads
+        from casmi.models.graph import GraphStore, featurize
+        import concurrent.futures, multiprocessing
+        used_pool = np.unique(lib_pool[rows[np.concatenate([train_idx, dev_idx])]])
+        t_graph = time.monotonic()
+        limit_child_threads()
+        with concurrent.futures.ProcessPoolExecutor(max_workers=6, mp_context=multiprocessing.get_context("spawn")) as ex:
+            graphs = list(ex.map(featurize, pool.output_smiles.to_numpy()[used_pool].tolist(), chunksize=2000))
+        store = GraphStore(graphs, device)
+        compact = np.full(len(pool), -1, np.int64)
+        compact[used_pool] = np.arange(len(used_pool))
+        spec_struct = torch.as_tensor(compact[np.maximum(lib_pool[rows], 0)], device=device)
+        print(f"Graphs of {len(used_pool):,} structures in {time.monotonic() - t_graph:.0f} s "
+              f"({sum(g is None for g in graphs)} unparseable)", flush=True)
+        del graphs
     cond_all = torch.as_tensor(np.load(Path(m2_config["binned_dir"]) / "cond.npy"), device=device).float()
     spec_pool = torch.as_tensor(lib_pool[rows], device=device)
     spec_row = torch.as_tensor(rows, device=device)
@@ -159,8 +179,14 @@ def main():
     data = Batches(spec, peaks, ann_p, ann_l, device)
     v_counts, v_masses, v_loss = vocab.tensors(device)
     v_counts = v_counts.long()
-    n_in = pool_bits.shape[1] + ion.shape[1] + cond_all.shape[1]
-    model = ForwardMLP(n_in, len(vocab), args.hidden, args.layers, args.dropout).to(device)
+    n_extra = ion.shape[1] + cond_all.shape[1]
+    if args.encoder == "mlp":
+        n_in = pool_bits.shape[1] + n_extra
+        model = ForwardMLP(n_in, len(vocab), args.hidden, args.layers, args.dropout).to(device)
+        meta_ckpt = {"encoder": "mlp", "n_in": n_in}
+    else:
+        model = ForwardGNN(n_extra, len(vocab), args.dim, args.gnn_layers, args.hidden, args.layers, args.dropout).to(device)
+        meta_ckpt = {"encoder": "gnn", "n_extra": n_extra, "dim": args.dim, "gnn_layers": args.gnn_layers}
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
     steps_per_epoch = math.ceil(len(train_idx) / args.batch_size)
     total = steps_per_epoch * args.epochs if not args.max_steps else args.max_steps
@@ -168,8 +194,9 @@ def main():
     print(f"Model {sum(p.numel() for p in model.parameters()) / 1e6:.1f} M parameters; GPU memory "
           f"{torch.cuda.memory_allocated() / 1e9:.1f} GB; loaded in {time.monotonic() - started:.0f} s", flush=True)
 
-    def inputs(b):
-        return torch.cat([pool_bits[spec_pool[b]].float(), ion_features(spec_ion[b]), cond_all[spec_row[b]]], dim=1)
+    def logits_of(b):
+        structs = pool_bits[spec_pool[b]].float() if args.encoder == "mlp" else (store, spec_struct[b])
+        return model.head_logits(model.embed(structs), spec_ion[b], cond_all[spec_row[b]])
 
     @torch.no_grad()
     def evaluate(idx):
@@ -178,7 +205,7 @@ def main():
         for s in range(0, len(idx), 512):
             b = torch.as_tensor(idx[s:s + 512], device=device)
             with torch.autocast("cuda", dtype=torch.bfloat16):
-                logits = model(inputs(b))
+                logits = logits_of(b)
             valid = valid_entries(v_counts, v_loss, spec_ion[b])
             logp = masked_log_softmax(logits, valid)
             nll += float(peak_marginal_nll(logp, *data.targets(b))) * len(b)
@@ -207,7 +234,7 @@ def main():
         for s in range(0, len(order), args.batch_size):
             b = order[s:s + args.batch_size]
             with torch.autocast("cuda", dtype=torch.bfloat16):
-                logits = model(inputs(b))
+                logits = logits_of(b)
             valid = valid_entries(v_counts, v_loss, spec_ion[b])
             loss = peak_marginal_nll(masked_log_softmax(logits, valid), *data.targets(b))
             opt.zero_grad(set_to_none=True)
@@ -227,8 +254,8 @@ def main():
         improved = dev_nll < best
         if improved:
             best = dev_nll
-            torch.save({"model": model.state_dict(), "epoch": epoch, "n_in": n_in, "k": len(vocab), "hidden": args.hidden,
-                        "layers": args.layers, "dropout": args.dropout}, out / "best.pt")
+            torch.save({"model": model.state_dict(), "epoch": epoch, "k": len(vocab), "hidden": args.hidden,
+                        "layers": args.layers, "dropout": args.dropout, **meta_ckpt}, out / "best.pt")
         (out / "history.json").write_text(json.dumps(history, indent=1), encoding="utf-8")
         print(f"epoch {epoch}: train NLL {record['train_nll']:.4f}, dev NLL {dev_nll:.4f}, dev matched cosine {dev_cos:.4f}, "
               f"{record['seconds']} s{' *' if improved else ''}", flush=True)
