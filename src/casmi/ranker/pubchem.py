@@ -121,6 +121,7 @@ def view_tables(queries, candidates, analogs, pc, pool_component, gen=None, pc_k
 
 
 STRUCTURE_FIELDS = ["official_key", "output_smiles", "formula", "exact_mass", "heavy_atoms", "ecfp", "maccs", "cid"]
+STRUCTURE_DTYPES = {"exact_mass": np.float64, "heavy_atoms": np.int64, "cid": np.int64}   # also when a source lists nothing
 
 
 def structures_from_records(lists, id_column="pc_id", skip=None):
@@ -140,6 +141,7 @@ def structures_from_records(lists, id_column="pc_id", skip=None):
                 seen[key] = len(structures)
                 structures.append({k: rec[k] for k in fields})
             rows.append((qidx, seen[key], rec["m2"], rec["mass_ppm"], *([rec[c] for c in GEN_ROW_COLUMNS] if generated else [])))
-    structures = pd.DataFrame(structures, columns=fields).assign(**{id_column: np.arange(len(structures), dtype=np.int64)})
+    structures = pd.DataFrame(structures, columns=fields).astype({k: v for k, v in STRUCTURE_DTYPES.items() if k in fields}) \
+        .assign(**{id_column: np.arange(len(structures), dtype=np.int64)})
     columns = ["qidx", id_column, "m2", "mass_ppm"] + (GEN_ROW_COLUMNS if generated else [])
     return structures, pd.DataFrame(rows, columns=columns).assign(is_answer=False)

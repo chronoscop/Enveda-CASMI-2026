@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 
 from casmi.ranker.pubchem import (GEN_TWIN_OFFSET, TWIN_OFFSET, extended_pool, merge_candidates, pubchem_rows, select_pubchem,
-                                  view_tables)
+                                  structures_from_records, view_tables)
 
 
 def _tables():
@@ -107,3 +107,17 @@ def test_query_weights_by_density():
     assert np.isclose(w[0] / total, 0.15 / 0.6)                          # view totals unchanged
     assert np.isclose(w[1] / w[2], 3.0) and np.isclose(w[3] / w[4], 3.0)  # within a view: by density
     assert np.isclose((w[1] + w[2]) / total, 0.225 / 0.6)
+
+
+def test_an_empty_source_keeps_numeric_columns():
+    # a block in which no query got a generated candidate: the ranker still needs numeric heavy_atoms
+    pc_records = [[{"official_key": "K1", "output_smiles": "CCO", "formula": "C2H6O", "exact_mass": 46.04, "heavy_atoms": 3,
+                    "ecfp": bytes(4), "maccs": bytes(2), "cid": 702, "m2": 1.5, "mass_ppm": 0.4}], []]
+    structures, rows = structures_from_records(pc_records)
+    generated, gen_rows = structures_from_records([[], []], "gen_id")
+    assert len(generated) == 0 and len(gen_rows) == 0
+    assert generated.heavy_atoms.dtype == np.int64 and generated.exact_mass.dtype == np.float64
+    pool = pd.DataFrame({"formula": ["C1"], "heavy_atoms": np.int32([1])})
+    frame, ecfp = extended_pool(pool, np.zeros((1, 4), np.uint8), structures, generated)
+    assert frame.heavy_atoms.dtype.kind == "i" and frame.heavy_atoms.tolist() == [1, 3] and ecfp.shape == (2, 4)
+    assert pubchem_rows(gen_rows.assign(gen_sim=0.0, gen_rank=0.0, gen_edit=0.0), 2, "gen_id").qidx.dtype == np.int64

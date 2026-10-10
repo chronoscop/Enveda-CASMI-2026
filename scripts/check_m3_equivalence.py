@@ -11,7 +11,9 @@ query's PubChem list is built live with the run's channel settings (the pool exc
 component for a B_pc twin, whose pool window also loses that component; with generated candidates also the
 generation channel's list, and C_gen twins whose PubChem list loses the component too) and joined by add_pubchem. The
 answer's rank must equal rank_m3 of the M3 results. M2 scores are summed on the CPU here and on the GPU in
-the CV, and PubChem structure ids are numbered per run, so a rare near-tie may flip; agreement must be >= 99%.
+the CV, and PubChem / generated structure ids are numbered per run, so a rare near-tie may flip, and candidates with
+exactly equal M3 scores (ties go by mass error, then id) may swap. Each mismatch is printed with the answer's source and
+its live exact-score tie group; a CV rank inside that group counts as a tie flip. Agreement up to tie flips must be >= 99%.
 """
 import argparse
 import json
@@ -94,7 +96,7 @@ def main():
             from casmi.retrieval.generation import GenerationChannel
             gen_channel = GenerationChannel(**read_json(Path(generated["run"]) / "config.json")["channel"])
             pool_smiles, pool_mass = pool.output_smiles.to_numpy(), pool.exact_mass.to_numpy()
-    compared, agree, mismatches = 0, 0, []
+    compared, agree, tie_flips, mismatches = 0, 0, 0, []
     for (seed, fold), block in sample.groupby(["role_seed", "fold"]):
         keep, _ = library_mask(meta, structures, fold, seed)
         m1.set_keep(keep)
@@ -126,12 +128,16 @@ def main():
                     gen_lists.append(gen_records)
             queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, pc_structures, gen_structures = add_pubchem(
                 tables, lists, pool, fps["ecfp"], gen_lists)
-            orders, _ = m3_orders(booster, used, queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp)
+            orders, features = m3_orders(booster, used, queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp)
             ext_keys = np.concatenate([pool.official_key.to_numpy(), pc_structures.official_key.to_numpy()]
                                       + ([gen_structures.official_key.to_numpy()] if gen_structures is not None else []))
+            n_pc = len(pc_structures)
         else:
-            orders, _ = m3_orders(booster, used, *tables, pool, fps["ecfp"])
-        for q, order in zip(block.itertuples(index=False), orders):
+            orders, features = m3_orders(booster, used, *tables, pool, fps["ecfp"])
+            n_pc = 0
+        scores = booster.predict(features[used]) if len(features) else np.zeros(0)   # as in m3_orders
+        f_q, f_id = features.qidx.to_numpy(), features.pool_id.to_numpy()
+        for i, (q, order) in enumerate(zip(block.itertuples(index=False), orders)):
             if pubchem:
                 hits = np.flatnonzero(ext_keys[np.asarray(order, np.int64)] == q.official_key)
                 live = int(hits[0]) + 1 if len(hits) else 0
@@ -140,15 +146,29 @@ def main():
             cached = int(results.rank_m3[q.qidx])
             compared += 1
             agree += int(live == cached)
-            if live != cached and len(mismatches) < 8:
-                mismatches.append({"qidx": int(q.qidx), "view": q.view, "live": live, "cached": cached})
-        print(f"seed {seed} fold {fold}: {len(block)} queries; agree {agree}/{compared}", flush=True)
+            if live == cached:
+                continue
+            detail = {"qidx": int(q.qidx), "view": q.view, "live": live, "cached": cached}
+            if live:   # the answer's exact-score tie group in the live list: ids are numbered per run, so ties may flip
+                answer_id = int(order[live - 1])
+                mine = scores[f_q == i]
+                s = scores[(f_q == i) & (f_id == answer_id)][0]
+                first, size = int((mine > s).sum()) + 1, int((mine == s).sum())
+                source = "pool" if answer_id < len(pool) else ("pubchem" if answer_id < len(pool) + n_pc else "generated")
+                detail.update(source=source, tie_first=first, tie_size=size)
+                tie_flips += int(first <= cached < first + size)
+            print("  mismatch", json.dumps(detail), flush=True)
+            if len(mismatches) < 20:
+                mismatches.append(detail)
+        print(f"seed {seed} fold {fold}: {len(block)} queries; agree {agree}/{compared} (+{tie_flips} exact-score tie flips)",
+              flush=True)
     out = {"compared": compared, "rank_agrees": agree, "share": round(agree / max(compared, 1), 4),
+           "exact_score_tie_flips": tie_flips, "share_up_to_ties": round((agree + tie_flips) / max(compared, 1), 4),
            "mismatch_examples": mismatches, "minutes": round((time.monotonic() - started) / 60, 1)}
     print(json.dumps(out, indent=1), flush=True)
-    if agree < 0.99 * compared:
-        raise SystemExit("Live M3 path differs from the CV beyond float rounding")
-    print("OK: the submission's M3 path reproduces the CV ranks.")
+    if agree + tie_flips < 0.99 * compared:
+        raise SystemExit("Live M3 path differs from the CV beyond float rounding and exact-score ties")
+    print("OK: the submission's M3 path reproduces the CV ranks" + (" (up to exact-score ties)." if tie_flips else "."))
 
 
 if __name__ == "__main__":
