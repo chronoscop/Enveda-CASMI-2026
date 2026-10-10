@@ -84,6 +84,7 @@ def fragment_mz(vocab_counts, vocab_masses, is_loss, ion, z):
 
 class ForwardMLP(nn.Module):
     """[structure bits, ion formula features, condition vector] -> logits over the vocabulary."""
+    encoder_kind = "mlp"
 
     def __init__(self, n_in, n_out, hidden=2048, layers=3, dropout=0.1):
         super().__init__()
@@ -96,6 +97,38 @@ class ForwardMLP(nn.Module):
 
     def forward(self, x):
         return self.head(self.body(x))
+
+    def embed(self, structs):
+        """Structure representation of candidates: their ECFP4 + MACCS bits ([n, 2215] float tensor)."""
+        return structs
+
+    def head_logits(self, emb, ion, cond):
+        return self.forward(torch.cat([emb, ion_features(ion), cond], dim=1))
+
+
+class ForwardGNN(nn.Module):
+    """Graph encoder (models/graph.py, GrAFF-MS style) + MLP head over [embedding, ion formula, condition]."""
+    encoder_kind = "gnn"
+
+    def __init__(self, n_extra, n_out, dim=384, layers=6, hidden=2048, head_layers=2, dropout=0.1):
+        super().__init__()
+        from .graph import GraphEncoder
+        self.encoder = GraphEncoder(dim, layers, dropout)
+        self.mlp = ForwardMLP(dim + n_extra, n_out, hidden, head_layers, dropout)
+
+    def embed(self, structs):
+        """structs: a list of featurized graphs (graph.featurize) or a (GraphStore, ids) pair -> [n, dim]."""
+        from .graph import GraphStore
+        if isinstance(structs, tuple):
+            store, ids = structs
+            ids = torch.as_tensor(ids, device=store.device)
+            unique, inverse = torch.unique(ids, return_inverse=True)   # many spectra share a structure
+            return self.encoder(*store.batch(unique))[inverse]
+        store = GraphStore(structs, next(self.parameters()).device)
+        return self.encoder(*store.batch(np.arange(len(structs))))
+
+    def head_logits(self, emb, ion, cond):
+        return self.mlp(torch.cat([emb, ion_features(ion), cond], dim=1))
 
 
 def ion_features(ion):
@@ -181,10 +214,11 @@ class ForwardScorer:
         return mz, y / y.sum()
 
     @torch.no_grad()
-    def _score_rows(self, bits, ion, z, cond, obs_mz, obs_y):
-        """Per row (candidate x spectrum): (ll, cosine). obs_*: [B, P] padded with mz 0 / y 0."""
+    def _score_rows(self, emb, ion, z, cond, obs_mz, obs_y):
+        """Per row (candidate x spectrum): (ll, cosine). emb: the candidates' structure representation (model.embed);
+        obs_*: [B, P] padded with mz 0 / y 0."""
         with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=self.device.type == "cuda"):
-            logits = self.model(torch.cat([bits, ion_features(ion), cond], dim=1))
+            logits = self.model.head_logits(emb, ion, cond)
         logp = masked_log_softmax(logits, valid_entries(self.counts, self.is_loss, ion))
         p, idx = logp.exp().topk(self.top, dim=1)
         ion_mass = ion.to(torch.float64) @ self._electron_masses
@@ -200,12 +234,14 @@ class ForwardScorer:
 
     @torch.no_grad()
     def score_many(self, items):
-        """items: list of (bits [n, n_bits] float tensor on the device, n formulas, spectra: list of (mz, intensity,
-        precursor_mz, adduct, cond vector)). Returns a list of (ll, cosine) numpy arrays."""
+        """items: list of (structures, n formulas, spectra: list of (mz, intensity, precursor_mz, adduct, cond vector));
+        structures as model.embed takes them (MLP: [n, 2215] float bits on the device; GNN: featurized graphs).
+        Returns a list of (ll, cosine) numpy arrays."""
         rows = []   # (item, candidate index, spectrum peaks index, parsed ion, cond)
         peaks, results = [], []
         offsets = np.concatenate(([0], np.cumsum([len(it[1]) for it in items])))
-        all_bits = torch.cat([it[0] for it in items]) if items else None
+        with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=self.device.type == "cuda"):
+            all_emb = torch.cat([self.model.embed(it[0]).float() for it in items]) if items else None
         for k, (bits, formulas, spectra) in enumerate(items):
             n = len(formulas)
             results.append([np.zeros(n), np.zeros(n), np.zeros(n, bool), 0])
@@ -221,7 +257,7 @@ class ForwardScorer:
         for s in range(0, len(rows), self.batch_rows):
             chunk = rows[s:s + self.batch_rows]
             ok = [r[3] is not None for r in chunk]
-            bits = all_bits[torch.as_tensor([offsets[r[0]] + r[1] for r in chunk], device=self.device)]
+            emb = all_emb[torch.as_tensor([offsets[r[0]] + r[1] for r in chunk], device=self.device)]
             ion = torch.as_tensor(np.stack([r[3][0] if r[3] is not None else np.zeros(len(MASSES), np.int64) for r in chunk]),
                                   device=self.device)
             z = torch.as_tensor([r[3][1] if r[3] is not None else 1 for r in chunk], device=self.device)
@@ -231,7 +267,7 @@ class ForwardScorer:
             for j, r in enumerate(chunk):
                 m, y = peaks[r[2]]
                 obs_mz[j, :len(m)], obs_y[j, :len(y)] = m, y
-            ll, cos = self._score_rows(bits, ion, z, cond, torch.as_tensor(obs_mz, device=self.device),
+            ll, cos = self._score_rows(emb, ion, z, cond, torch.as_tensor(obs_mz, device=self.device),
                                        torch.as_tensor(obs_y, device=self.device))
             ll, cos = ll.cpu().numpy(), cos.cpu().numpy()
             for j, r in enumerate(chunk):
@@ -260,6 +296,10 @@ def load_forward(run_dir, device):
     run_dir = Path(run_dir)
     ckpt = torch.load(run_dir / "best.pt", map_location=device, weights_only=False)
     v = np.load(run_dir / "vocab.npz")
-    model = ForwardMLP(ckpt["n_in"], ckpt["k"], ckpt["hidden"], ckpt["layers"], ckpt["dropout"]).to(device)
+    if ckpt.get("encoder", "mlp") == "gnn":
+        model = ForwardGNN(ckpt["n_extra"], ckpt["k"], ckpt["dim"], ckpt["gnn_layers"], ckpt["hidden"], ckpt["layers"],
+                           ckpt["dropout"]).to(device)
+    else:
+        model = ForwardMLP(ckpt["n_in"], ckpt["k"], ckpt["hidden"], ckpt["layers"], ckpt["dropout"]).to(device)
     model.load_state_dict(ckpt["model"])
     return model.eval(), Vocabulary(v["product"], v["loss"])
