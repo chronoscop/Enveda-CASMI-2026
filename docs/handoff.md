@@ -84,17 +84,22 @@ Kaggle 资源：notebook `chronoscop/casmi26-v3-submission`（v4 = M3 + PubChem�
 | M3 密度加权训练 | 合成 +0.003，但 B_pc_tims_np −0.100 | 不采纳 |
 | M3 叶子数 127 | 合成 +0.001（噪声内），NP timsTOF 两项 +0.018、一项 −0.018 | 暂不采纳，换大模型特征后再测 |
 
-## 7. 正在进行 / 自动接力（UTC → 亚利桑那 = UTC−7）
+## 7. 正在进行（2026-10-10 16:45 UTC = 亚利桑那 09:45；一种资源同时只跑一个任务）
 
 | screen | 内容 | 日志 / 目录 | 预计完成 |
 |---|---|---|---|
-| `gnn32` | GNN 正向模型 5 折给 M5 基线候选打分（fp32） | `runs/logs/fwdcv32_gnn_m5base.log` → `runs/fwdcv_20261010T150928Z` | 约 16:25 UTC |
-| `dual` | 等 `gnn32` → `train_m3.py --forward <MLP fp32>,<GNN fp32>`（基线 = 已提交的 `runs/m3_20261010T113851Z`）→ `loss_by_density.py` | `scripts/chains/dual_forward.sh`；`runs/logs/m3_dualfwd.log`、`loss_dualfwd.log` | 约 16:55 UTC |
+| `dual`（CPU） | M3 + MLP 正向 + GNN 正向（`train_m3.py --forward runs/fwdcv_20261010T112637Z,runs/fwdcv_20261010T150928Z`，GNN 特征名 `gfwd_*`），基线 = 已提交的 `runs/m3_20261010T113851Z` | `runs/m3_20261010T161820Z`；`runs/logs/m3_dualfwd.log`、`loss_dualfwd.log` | 约 16:45 UTC |
+| `anp`（CPU，排在 `dual` 后） | 已提交配置 + `--a-np-share 0.5`（第①类训练权重一半给 NP 查询） | `runs/logs/m3_anp05.log` | 约 17:15 UTC |
+| `aux`（GPU） | 你的碎片想法第一个实验：M5 基线配置第 0 折 + 每个峰的碎片分子式辅助头（`--peak-aux-weight 0.02 --peak-targets runs/peaktargets_20261010T161658Z`，3 万类 = 正向词表的碎片 + 中性丢失，64% 的峰位有标签） | `runs/m2_20261010T161843Z`；`runs/logs/m2_aux.log` | 约 17:30 UTC |
 
-已提交版本（LB 0.355）：bundle `outputs/bundles/casmi-v3-fwd`（M2 = M5 基线 `runs/m2_20261009T031250Z`，M3 = `runs/m3_20261010T113851Z`，正向 final = `runs/fwd_20261010T040025Z`，CV 正向分数 `runs/fwdcv_20261010T112637Z`），Kaggle 数据集 `chronoscop/casmi-v3-m0` 最新版、notebook v5。
-正向模型：MLP 5 折 `runs/fwd_20261010T{013242,020611,023542,030414,033221}Z`、final `runs/fwd_20261010T040025Z`；GNN 5 折 `runs/fwd_20261010T{061637,071110,075500,083843,092229}Z`（无 final）。M5 大模型全链：`runs/pcx_20261010T060437Z`、`runs/gen_20261010T094407Z`、`runs/m3_20261010T095752Z`（+ 正向 `runs/m3_20261010T110123Z`）。
+对照：`aux` 的基线 = `runs/m2_20261009T031250Z` 第 0 折（dev 0.518，COCONUT 0.360，epoch 0/1 = 0.252/0.342）；`aux` 的 epoch 0/1 = 0.295/0.394。
 
-## 8. 下一步
+已提交版本（LB 0.355）：bundle `outputs/bundles/casmi-v3-fwd`（M2 = `runs/m2_20261009T031250Z`，M3 = `runs/m3_20261010T113851Z`，正向 final = `runs/fwd_20261010T040025Z`，CV 正向分数 fp32 `runs/fwdcv_20261010T112637Z`），Kaggle 数据集 `chronoscop/casmi-v3-m0` 最新版、notebook v5。
+正向模型：MLP 5 折 `runs/fwd_20261010T{013242,020611,023542,030414,033221}Z`、final `runs/fwd_20261010T040025Z`；GNN 5 折 `runs/fwd_20261010T{061637,071110,075500,083843,092229}Z`（无 final），GNN 的 fp32 CV 分数 `runs/fwdcv_20261010T150928Z`。M5 大模型全链：`runs/pcx_20261010T060437Z`、`runs/gen_20261010T094407Z`、`runs/m3_20261010T095752Z`（+ 正向 `runs/m3_20261010T110123Z`，与基线 + 正向打平）。
+
+**第①类掉分（已查清）**：M3 在 250 个 NP 第①类查询里有 40 个不如纯谱库直搜（A_np 0.852 vs 0.931），29 个掉到第 2 名，被一个谱库相似度更低、但正向分和类似物分更高的近亲压过。原因是 A 视图 90% 是 enveda-180，谱库匹配在那里不可靠。按 s* 硬分流到谱库排序，在所有阈值下合成分数都更低（0.306 → 0.298–0.303）。和用户商定：第 1 层先做 NP 加权（`anp`）；第 2 层做软分流（分流分类器 P(①) + 两个专门排序器，按 p·P_A + (1−p)·P_B 排序）；完美分流的上限 A_np 0.951（LB 约 +0.016）。
+
+## 8. 下一步（用户 2026-10-10 定的排序：先提升大且算力低，再提升大且算力高，再提升小且算力低，最后提升小且算力高）
 
 1. `dual` 出结果：MLP + GNN 两种正向特征相对已提交版的配对差（整个 π、f3 范围 + 冷门层）。若采纳：训 GNN final，`v3.py` / `export_bundle.py` / `check_m3_equivalence.py` 支持第二个正向模型（`gfwd_*`），再走提交流程。
 2. PubChem 召回（冷门答案只有 30–53% 进列表）：加大 k_m2、或用正向模型在第 1 遍里打分（Kaggle CPU 时间要算）。M5 大模型的 PubChem 召回更高（B_pc +0.010），召回改进时可以重新比较。
