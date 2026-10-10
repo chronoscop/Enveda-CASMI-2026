@@ -66,6 +66,14 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward
     return [lists.get(q, np.empty(0, np.int64)) for q in queries.qidx], features
 
 
+def bundle_spectra(molecule_rows, curated, adducts, cond):
+    """Per query, its spectra as models.forward.ForwardScorer takes them: (mz, intensity, precursor m/z, adduct,
+    condition vector) for its positions in curated (mz, intensity, offsets, precursor), adducts and cond."""
+    mz, intensity, offsets, precursor = curated
+    return [[(mz[offsets[r]:offsets[r + 1]], intensity[offsets[r]:offsets[r + 1]], float(precursor[r]), adducts[r], cond[r])
+             for r in rows] for rows in molecule_rows]
+
+
 def pubchem_inputs(tables, bundles, bundle_logits):
     """Per bundle (masses, mean M2 logits, analog pool ids, analog similarities) for the PubChem channel."""
     analogs = tables[2]

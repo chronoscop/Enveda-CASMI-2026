@@ -107,6 +107,41 @@ def test_pubchem_channel_two_passes():
     assert stereo_free_smiles("C[C@H](N)C(=O)O") == stereo_free_smiles("CC(N)C(=O)O")
 
 
+def test_pubchem_channel_forward_pass1():
+    import pytest
+    pytest.importorskip("rdkit")
+    from casmi.chem.structures import structure_record
+    from casmi.models.fingerprint import unpack_fingerprints
+    from casmi.retrieval.fusion import tanimoto_packed
+    from casmi.retrieval.pubchem_channel import PubChemChannel, init_worker
+    init_worker()
+    smiles = ["C[C@H](N)C(=O)O", "NCCC(=O)O", "C[C@@H](N)C(=O)O", "CNCC(=O)O", "CC(N)C(=O)O", "CCOC(N)=O", "OCC(O)CO"]
+    index = _FakeIndex(smiles, [89.047678] * 6 + [92.047344], cids=[10, 20, 30, 40, 50, 60, 70])
+    alanine, beta = structure_record("CC(N)C(=O)O", False), structure_record("NCCC(=O)O", False)
+    bits = unpack_fingerprints(np.frombuffer(alanine["ecfp"], np.uint8)[None, :], np.frombuffer(alanine["maccs"], np.uint8)[None, :])[0]
+    logits = np.where(bits > 0, 2.0, -0.5).astype(np.float32)
+    beta_ecfp = np.frombuffer(beta["ecfp"], np.uint8)[None, :]
+    calls = []
+
+    def forward(ecfp, maccs, formulas):     # a "forward model" that likes beta-alanine
+        calls.append((len(ecfp), maccs.shape, list(formulas)))
+        return tanimoto_packed(ecfp, beta_ecfp)[:, 0].astype(np.float64)
+
+    channel = PubChemChannel(index, k_m2=1, k_g=0, k_f=1, forward_max=10)
+    out, diag = channel.query([89.0477], logits, target_smiles="NCCC(=O)O", forward=forward)
+    keys = [r["official_key"] for r in out]
+    assert keys == [alanine["official_key"], beta["official_key"]] and diag["selected"] == 2
+    assert calls[-1][0] == 4 and calls[-1][1] == (4, 21) and set(calls[-1][2]) == {"C3H7NO2"}   # the distinct structures
+    assert diag["target_rank_f"] == 1 and out[1]["rank_f"] == 1 and np.isclose(out[1]["s_f"], 1.0)
+    assert out[0]["rank_f"] > 1
+    without, _ = PubChemChannel(index, k_m2=1, k_g=0).query([89.0477], logits, forward=forward)
+    assert [r["official_key"] for r in without] == [alanine["official_key"]] and without[0]["rank_f"] == 0
+    capped, diag_c = PubChemChannel(index, k_m2=1, k_g=0, k_f=1, forward_max=1).query([89.0477], logits, target_smiles="NCCC(=O)O",
+                                                                                      forward=forward)
+    assert [r["official_key"] for r in capped] == [alanine["official_key"]] and diag_c["target_rank_f"] == 0
+    assert calls[-1][0] == 1                                                                 # only the top s_m2 structure
+
+
 def test_merged_rank_rules():
     from casmi.retrieval.pubchem_channel import merged_rank
     pc, pool = [1, 2, 0, 0], [0, 0, 1, 4]

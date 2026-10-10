@@ -19,6 +19,9 @@ when done, so a stopped run resumes.
 Outputs runs/pcx_<UTC>/: chunks/, logits.npy, then candidates.parquet (query x PubChem structure, no
 fingerprints), structures.parquet (one row per official key: record fields, fingerprints, pc_id),
 queries.parquet (window, pass-1 ranks of the answer, timing), report.md, config.json.
+With --k-f K --forward-models 0=runs/fwd_<UTC>,...,4=... (MLP forward models of the CV folds), pass 1 also ranks the
+top --forward-max structures by s_m2 with the forward model of the query's fold (retrieval/pubchem_channel.py; every
+worker holds the fold models on the GPU) and the top K by s_f join the list, as the submission does with the final model.
 """
 import argparse
 import concurrent.futures
@@ -42,8 +45,8 @@ from casmi.models.fingerprint import TrainParams, library_inputs, load_model, pr
 from casmi.retrieval.rank import neutral_mass
 
 _W = {}
-CANDIDATE_COLUMNS = ["qidx", "official_key", "m2", "mass_ppm", "cid", "rank_m2", "rank_g", "s_g", "in_answer_component",
-                     "is_answer", "list_rank"]
+CANDIDATE_COLUMNS = ["qidx", "official_key", "m2", "mass_ppm", "cid", "rank_m2", "rank_g", "s_g", "rank_f", "s_f",
+                     "in_answer_component", "is_answer", "list_rank"]
 STRUCTURE_COLUMNS = ["official_key", "output_smiles", "formula", "exact_mass", "heavy_atoms", "ecfp", "maccs"]
 
 
@@ -57,35 +60,47 @@ class _Exclude:
         return key in self.pool and key not in self.allowed
 
 
-def _init(index_dir, pool_dir, channel_config):
+def _init(index_dir, pool_dir, channel_config, forward_models=None):
     from casmi.chem.pubchem_reader import PubChemBlocks
     from casmi.retrieval.pubchem_channel import PubChemChannel, init_worker
     init_worker()
     _W["channel"] = PubChemChannel(PubChemBlocks(index_dir), **channel_config)
     _W["pool"] = frozenset(pd.read_parquet(Path(pool_dir) / "pool.parquet", columns=["official_key"]).official_key)
     _W["ecfp"] = np.load(Path(pool_dir) / "ecfp4_2048.npy", mmap_mode="r")
+    _W["scorers"] = {}
+    if forward_models and _W["channel"].k_f > 0:   # the forward model of each CV fold, on the GPU
+        from casmi.models.forward import ForwardScorer, load_forward
+        torch.set_num_threads(1)
+        device = torch.device("cuda")
+        for fold, run in forward_models.items():
+            _W["scorers"][int(fold)] = ForwardScorer(*load_forward(Path(run), device), device)
 
 
 def _chunk(task):
     """One chunk of queries (in mass order) -> (candidate rows, query rows)."""
+    from casmi.retrieval.pubchem_channel import forward_ranker
     chunk_id, items = task
     channel = _W["channel"]
     cand, qrows = [], []
-    for qidx, masses, logits, analog_ids, analog_sims, allowed, answer_key, answer_smiles in items:
+    for qidx, masses, logits, analog_ids, analog_sims, allowed, answer_key, answer_smiles, fold, spectra in items:
         started = time.monotonic()
         analog_ecfp = np.asarray(_W["ecfp"][np.asarray(analog_ids, np.int64)]) if len(analog_ids) else None
+        scorer = _W["scorers"].get(int(fold))
+        forward = forward_ranker(scorer, spectra) if scorer is not None and spectra else None
         out, diag = channel.query(masses, logits, analog_ecfp, analog_sims, _Exclude(_W["pool"], frozenset(allowed)),
-                                  target_smiles=answer_smiles)
+                                  target_smiles=answer_smiles, forward=forward)
         listed = 0
         for position, rec in enumerate(out, 1):
             is_answer = rec["official_key"] == answer_key
             listed = position if is_answer else listed
             cand.append({"qidx": qidx, **{k: rec[k] for k in STRUCTURE_COLUMNS}, "m2": rec["m2"], "mass_ppm": rec["mass_ppm"],
                          "cid": rec["cid"], "rank_m2": rec["rank_m2"], "rank_g": rec["rank_g"], "s_g": rec["s_g"],
+                         "rank_f": rec["rank_f"], "s_f": rec["s_f"],
                          "in_answer_component": rec["official_key"] in allowed, "is_answer": is_answer, "list_rank": position})
         qrows.append({"qidx": qidx, "pc_window": diag["window"], "pc_truncated": diag["truncated"], "pc_distinct": diag["distinct"],
                       "pc_selected": diag["selected"], "pc_listed": diag["listed"], "answer_rank_m2": diag.get("target_rank_m2", 0),
-                      "answer_rank_g": diag.get("target_rank_g", 0), "answer_list_rank": listed,
+                      "answer_rank_g": diag.get("target_rank_g", 0), "answer_rank_f": diag.get("target_rank_f", 0),
+                      "answer_list_rank": listed,
                       "seconds": round(time.monotonic() - started, 3)})
     return chunk_id, cand, qrows
 
@@ -136,16 +151,16 @@ def merge(out, queries, pool_dir, m2_run, old_run=None):
 
 def report(out, qres, candidates, structures, pool_dir, m2_run, ecfp_differs, old_run):
     config = read_json(out / "config.json")
-    k_m2, k_g = config["channel"]["k_m2"], config["channel"]["k_g"]
+    k_m2, k_g, k_f = config["channel"]["k_m2"], config["channel"]["k_g"], config["channel"].get("k_f", 0)
     lines = [f"# PubChem channel over the CV queries — {out.name}", "",
              f"M1 run {Path(config['m1_run']).name}, M2 run {Path(config['m2_run']).name}, index {Path(config['index_dir']).name}; "
-             f"pass 1 keeps the top {k_m2} by s_m2 and the top {k_g} by s_g. {len(qres):,} queries, "
+             f"pass 1 keeps the top {k_m2} by s_m2, the top {k_g} by s_g and the top {k_f} by the forward score s_f. {len(qres):,} queries, "
              f"{len(candidates):,} candidate rows, {len(structures):,} structures.", "",
              "Pass-1 recall: share of queries whose answer (by stereo-free SMILES, a lower bound) is among the window's "
              "structures / in the top k by each score / in the union. Listed: the answer is in the PubChem list after pass 2 "
              "(by official key), i.e. reachable in view B_pc. List MRR: the PubChem list alone in M2 order.", "",
-             "| subset | n | window p50 / p90 | distinct p50 | listed p50 | in window | top-100 s_m2 | top-100 s_g | union | listed | list MRR@25 (95% CI) |",
-             "|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|"]
+             "| subset | n | window p50 / p90 | distinct p50 | listed p50 | in window | top-100 s_m2 | top-100 s_g | top-k_f s_f | union | listed | list MRR@25 (95% CI) |",
+             "|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---|"]
     b = qres[qres.view.eq("B")]
     subsets = {"A": qres[qres.view.eq("A")], "B_tims_np": b[b.is_np & b.query_instrument.eq("timstof")],
                "B_tims": b[b.query_instrument.eq("timstof")], "B_other": b[b.query_instrument.ne("timstof")], "B_all": b}
@@ -155,16 +170,18 @@ def report(out, qres, candidates, structures, pool_dir, m2_run, ecfp_differs, ol
         cells = [name, f"{len(f):,}", f"{f.pc_window.median():.0f} / {f.pc_window.quantile(0.9):.0f}", f"{f.pc_distinct.median():.0f}",
                  f"{f.pc_listed.median():.0f}"]
         if name == "A":
-            cells += ["—"] * 5 + ["—"]
+            cells += ["—"] * 6 + ["—"]
         else:
             r_m2, r_g = f.answer_rank_m2.to_numpy(), f.answer_rank_g.to_numpy()
+            r_f = f.answer_rank_f.to_numpy() if "answer_rank_f" in f else np.zeros(len(f), np.int64)
             in_window = (r_m2 > 0).mean()
             top_m2, top_g = ((r_m2 > 0) & (r_m2 <= 100)).mean(), ((r_g > 0) & (r_g <= 100)).mean()
-            union = (((r_m2 > 0) & (r_m2 <= k_m2)) | ((r_g > 0) & (r_g <= k_g))).mean()
+            top_f = ((r_f > 0) & (r_f <= k_f)).mean()
+            union = (((r_m2 > 0) & (r_m2 <= k_m2)) | ((r_g > 0) & (r_g <= k_g)) | ((r_f > 0) & (r_f <= k_f))).mean()
             rr = reciprocal_rank(f.answer_list_rank.to_numpy())
             ci = bootstrap_ci(rr, f.component_id.to_numpy())
-            cells += [f"{in_window:.3f}", f"{top_m2:.3f}", f"{top_g:.3f}", f"{union:.3f}", f"{(f.answer_list_rank > 0).mean():.3f}",
-                      f"{rr.mean():.4f} ({ci[0]:.4f}–{ci[1]:.4f})"]
+            cells += [f"{in_window:.3f}", f"{top_m2:.3f}", f"{top_g:.3f}", f"{top_f:.3f}", f"{union:.3f}",
+                      f"{(f.answer_list_rank > 0).mean():.3f}", f"{rr.mean():.4f} ({ci[0]:.4f}–{ci[1]:.4f})"]
         lines.append("| " + " | ".join(cells) + " |")
     # Same answer through both paths: the PubChem record against the pool's own record and M2 score.
     pool = pd.read_parquet(Path(pool_dir) / "pool.parquet", columns=["official_key", "exact_mass"])
@@ -215,6 +232,9 @@ def main():
     parser.add_argument("--resume", help="run directory to continue (its config.json fixes every setting)")
     parser.add_argument("--k-m2", type=int, default=100)
     parser.add_argument("--k-g", type=int, default=100)
+    parser.add_argument("--k-f", type=int, default=0, help="pass 1 also keeps the top k by the forward model (needs --forward-models)")
+    parser.add_argument("--forward-max", type=int, default=5000, help="the forward model scores the top N structures by s_m2")
+    parser.add_argument("--forward-models", default="", help="MLP forward model per CV fold: 0=runs/fwd_<UTC>,1=...")
     parser.add_argument("--chunk-size", type=int, default=150)
     parser.add_argument("--max-queries", type=int, default=0, help="random subset of queries (smoke tests)")
     parser.add_argument("--workers", type=int, default=0)
@@ -233,9 +253,14 @@ def main():
         index_dir = asset_dir("pubchem_blocks", B.pubchem_blocks_spec(cfg))
         if not is_complete(index_dir):
             raise SystemExit("Build the PubChem block index first: python scripts/build_assets.py pubchem-blocks")
+        forward_models = dict(item.split("=", 1) for item in args.forward_models.split(",") if item)
+        if args.k_f and not forward_models:
+            raise SystemExit("--k-f needs --forward-models")
         out = paths.new_run_dir("pcx")
         config = {"m1_run": args.m1_run, "m2_run": args.m2_run, "index_dir": str(index_dir),
-                  "channel": {"k_m2": args.k_m2, "k_g": args.k_g, "ppm": 10.0, "max_window": 50000},
+                  "channel": {"k_m2": args.k_m2, "k_g": args.k_g, "ppm": 10.0, "max_window": 50000,
+                              **({"k_f": args.k_f, "forward_max": args.forward_max} if args.k_f else {})},
+                  "forward_models": forward_models,
                   "chunk_size": args.chunk_size, "max_queries": args.max_queries, **run_cv.git_state()}
         write_json_atomic(out / "config.json", config)
     print("Run directory:", out, flush=True)
@@ -264,12 +289,21 @@ def main():
     analogs = analogs[analogs.qidx.isin(queries.qidx)]
     by_query = {q: (g.pool_id.to_numpy(np.int64), g.sim.to_numpy(np.float32)) for q, g in analogs.groupby("qidx", sort=False)}
     empty = (np.empty(0, np.int64), np.empty(0, np.float32))
+    forward_models = config.get("forward_models") or {}
+    spectra = [None] * len(queries)
+    if config["channel"].get("k_f", 0) > 0:   # the bundle spectra as the forward model scores them (forward_cv.py)
+        lib = {k: np.load(dirs["library"] / f"{k}.npy", mmap_mode="r") for k in ("mz", "intensity", "offsets")}
+        cond_all = np.load(Path(read_json(Path(next(iter(forward_models.values()))) / "config.json")["binned_dir"]) / "cond.npy",
+                           mmap_mode="r")
+        spectra = [[(np.array(lib["mz"][lib["offsets"][r]:lib["offsets"][r + 1]]), np.array(lib["intensity"][lib["offsets"][r]:lib["offsets"][r + 1]]),
+                     float(precursor[r]), adduct[r], np.array(cond_all[r])) for r in rs] for rs in rows]
     items = []
     for i, q in enumerate(queries.itertuples(index=False)):
         allowed = members.get(q.component_id, [q.official_key]) if q.view == "B" else []
         answer_smiles = pool.output_smiles.iat[int(q.answer_pool_id)] if q.answer_pool_id >= 0 else None
         a_ids, a_sims = by_query.get(q.qidx, empty)
-        items.append((int(q.qidx), masses[i], logits[i], a_ids, a_sims, list(allowed), q.official_key, answer_smiles))
+        items.append((int(q.qidx), masses[i], logits[i], a_ids, a_sims, list(allowed), q.official_key, answer_smiles,
+                      int(q.fold), spectra[i]))
     order = np.argsort(queries.mass.to_numpy(), kind="stable")
     chunks = [order[s:s + config["chunk_size"]] for s in range(0, len(order), config["chunk_size"])]
     # The heaviest chunks first (pass 2 on 900-1,500 Da structures is 10-20x slower: the full run of
@@ -282,7 +316,8 @@ def main():
     limit_child_threads()
     done = len(chunks) - len(todo)
     with concurrent.futures.ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"),
-                                                initializer=_init, initargs=(config["index_dir"], str(dirs["pool"]), config["channel"])) as ex:
+                                                initializer=_init, initargs=(config["index_dir"], str(dirs["pool"]), config["channel"],
+                                                                             forward_models)) as ex:
         futures = [ex.submit(_chunk, (int(k), [items[i] for i in chunks[k]])) for k in todo]
         for future in concurrent.futures.as_completed(futures):
             k, cand, qrows = future.result()

@@ -128,7 +128,9 @@ def main():
                     raise SystemExit("The M3 run's PubChem ids assume a different pool size")
                 m1["pubchem"] = {"index_key": manifest["key"], "sha256": manifest["stats"]["sha256"],
                                  "compounds": manifest["stats"]["compounds"], "cv_run": pc["run"],
-                                 "channel": {**pc_config["channel"], "k_m2": pc["k_m2"], "k_g": pc["k_g"]}}
+                                 "channel": {**pc_config["channel"], "k_m2": pc["k_m2"], "k_g": pc["k_g"], "k_f": pc.get("k_f", 0)}}
+                if pc.get("k_f", 0) and not m3_config.get("forward"):
+                    raise SystemExit("PubChem pass 1 with the forward model needs the M3 run's forward model (--forward-final)")
             if m3_config.get("generated"):   # ... and with generated candidates (class 3)
                 gen = m3_config["generated"]
                 m1["generated"] = {"cv_run": gen["run"], "channel": json.loads((Path(gen["run"]) / "config.json").read_text(

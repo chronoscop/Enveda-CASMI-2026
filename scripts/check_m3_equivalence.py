@@ -30,7 +30,8 @@ from casmi.chem.pool import load_pool
 from casmi.cv.design import library_mask
 from casmi.data.library import Library
 from casmi.models.fingerprint import TrainParams, library_inputs, load_model, predict_batch, predict_logits
-from casmi.ranker.inference import add_pubchem, forward_candidate_scores, m3_orders, m3_tables, pubchem_inputs
+from casmi.ranker.inference import add_pubchem, bundle_spectra, forward_candidate_scores, m3_orders, m3_tables, pubchem_inputs
+from casmi.retrieval.pubchem_channel import forward_ranker
 from casmi.ranker.pubchem import GEN_TWIN_OFFSET, TWIN_OFFSET
 from casmi.retrieval.analog import AnalogParams
 from casmi.retrieval.fusion import Dispatch, ScoreParams, position
@@ -87,7 +88,9 @@ def main():
         pc_config = read_json(Path(pubchem["run"]) / "config.json")
         init_worker()
         channel = PubChemChannel(PubChemBlocks(pc_config["index_dir"]),
-                                 **{**pc_config["channel"], "k_m2": pubchem["k_m2"], "k_g": pubchem["k_g"]})
+                                 **{**pc_config["channel"], "k_m2": pubchem["k_m2"], "k_g": pubchem["k_g"], "k_f": pubchem.get("k_f", 0)})
+        # pass 1 with the forward model: the PubChem run's fold models (pubchem_cv.py --forward-models)
+        pass1_models = {int(k): v for k, v in (pc_config.get("forward_models") or {}).items()} if pubchem.get("k_f", 0) else {}
         pool_keys = frozenset(pool.official_key)
         members = structures.groupby("component_id").official_key.apply(frozenset)
         code = pd.Series(np.arange(len(pool)), index=pool.official_key.to_numpy())
@@ -97,6 +100,8 @@ def main():
             gen_channel = GenerationChannel(**read_json(Path(generated["run"]) / "config.json")["channel"])
             pool_smiles, pool_mass = pool.output_smiles.to_numpy(), pool.exact_mass.to_numpy()
     forward_models, forward_models2, fwd_inputs = {}, {}, None
+    if not pubchem:
+        pass1_models = {}
     if m3_config.get("forward"):   # the fold's forward model scores the live candidates (as forward_cv.py did)
         from casmi.models.forward import ForwardScorer, load_forward
         forward_models = {int(k): v for k, v in read_json(Path(m3_config["forward"]["run"]) / "config.json")["models"].items()}
@@ -117,6 +122,12 @@ def main():
             scorer = ForwardScorer(*load_forward(forward_models[int(fold)], device), device)
         if forward_models2:
             scorer2 = ForwardScorer(*load_forward(forward_models2[int(fold)], device), device)
+        pass1_scorer = None
+        if pass1_models:
+            from casmi.models.forward import ForwardScorer as _Scorer, load_forward as _load
+            if fwd_inputs is None:
+                raise SystemExit("PubChem pass 1 with the forward model needs an M3 run with forward features")
+            pass1_scorer = _Scorer(*_load(Path(pass1_models[int(fold)]), device), device)
         rows = [np.asarray(cv_rows[q], np.int64) for q in block.query_id]
         bundles = [ranker.library_rows_bundle(r, meta) for r in rows]
         spectra = [s for b in bundles for s in b]
@@ -131,11 +142,13 @@ def main():
                            excludes=excludes)
         if pubchem:
             lists, gen_lists = [], [] if generated else None
-            for (masses, bundle_logits, a_ids, a_sim), allowed, view in zip(pubchem_inputs(tables, bundles, logits), component, block.view):
+            spectra_q = bundle_spectra(rows, *fwd_inputs) if pass1_scorer is not None else [None] * len(rows)
+            for (masses, bundle_logits, a_ids, a_sim), allowed, view, sp in zip(pubchem_inputs(tables, bundles, logits), component,
+                                                                                block.view, spectra_q):
                 # C_gen: the answer's component is excluded from PubChem as from the pool, kept for generation
                 pc_allowed = frozenset() if view == "C_gen" else allowed
                 records, _ = channel.query(masses, bundle_logits, fps["ecfp"][a_ids] if len(a_ids) else None, a_sim,
-                                           pool_keys - pc_allowed)
+                                           pool_keys - pc_allowed, forward=forward_ranker(pass1_scorer, sp) if sp is not None else None)
                 lists.append(records)
                 if generated:
                     gen_records, _ = gen_channel.query(masses, bundle_logits, a_sim, pool_smiles[a_ids], pool_mass[a_ids],

@@ -276,7 +276,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     m3_lists, pc_diagnostics, gen_count = None, None, None
     if method == "m3":
         import lightgbm as lgb
-        from ..ranker.inference import add_pubchem, forward_candidate_scores, m3_orders, m3_tables, pubchem_inputs
+        from ..ranker.inference import add_pubchem, bundle_spectra, forward_candidate_scores, m3_orders, m3_tables, pubchem_inputs
         t_m3 = time.monotonic()
         molecule_rows = list(rows_by_molecule.values())
         family = np.array([instrument_family(v) for v in test.instrument_type.reset_index(drop=True)], dtype=object) \
@@ -292,9 +292,19 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
             pc_config = config["pubchem"]
             index_dir = find_pubchem_index(pc_config, pubchem_dir)
             timings["pubchem_index_check_seconds"] = round(time.monotonic() - t_pc, 1)
-            lists = run_bundles(index_dir, bundle / "pool.parquet", bundle / "ecfp4_2048.npy", pc_config["channel"],
-                                pubchem_inputs(tables, molecule_bundles, molecule_logits), threads or available_cpus(),
-                                allowed=hidden if mask_test_pool else ())
+            channel, forward_files = dict(pc_config["channel"]), None
+            pc_inputs = pubchem_inputs(tables, molecule_bundles, molecule_logits)
+            if channel.get("k_f", 0) > 0:   # pass 1 also ranks by the bundle's (MLP) forward model, in every worker
+                if compute_device().type == "cuda":
+                    forward_files = {"dir": str(bundle), "weights": config["forward"]["weights"], "vocab": config["forward"]["vocab"],
+                                     "device": "cuda"}
+                    pc_inputs = [(*item, spectra) for item, spectra in
+                                 zip(pc_inputs, bundle_spectra(molecule_rows, curated, *_forward_inputs(test)))]
+                else:   # whole windows on the CPU would take hours: lists without the forward picks (unlike the CV)
+                    print("No usable GPU: PubChem pass 1 without the forward model", flush=True)
+                    channel["k_f"] = 0
+            lists = run_bundles(index_dir, bundle / "pool.parquet", bundle / "ecfp4_2048.npy", channel, pc_inputs,
+                                threads or available_cpus(), allowed=hidden if mask_test_pool else (), forward_files=forward_files)
             pc_diagnostics = [d for _, d in lists]
             timings["pubchem_seconds"] = round(time.monotonic() - t_pc, 1)
             gen_lists = None
