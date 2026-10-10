@@ -111,6 +111,76 @@ def fit(train, dev, weights_by_q, rounds, used, log, overrides=None):
     return model
 
 
+GATE_PARAMS = {"objective": "binary", "learning_rate": 0.05, "num_leaves": 15, "min_data_in_leaf": 50, "feature_fraction": 0.8,
+               "bagging_fraction": 0.8, "bagging_freq": 1, "verbosity": -1, "seed": 0, "deterministic": True, "force_row_wise": True}
+
+
+def gate_ranks(features, queries, used, weights_by_q, oof, has_answer, rounds, overrides, f3):
+    """Answer ranks of the two-expert mixture (ranker/gate.py) per reported fold k, every part fitted on the other folds:
+    the gate (query level, label view A) and the class-1 specialist (LambdaRank on view A rows) on their non-dev part
+    with early stopping on the dev part, the temperatures and gate bias on the dev queries of the other folds (the joint
+    ranker's out-of-fold scores there come from models that never saw them).
+    timsTOF queries only (the test's platform): in the CV every view-A query is timsTOF and 99% of view B is not, so a gate
+    trained across instruments learns the instrument (2026-10-10: mean p 0.96 on A, 0.01 elsewhere), useless on an
+    all-timsTOF test. The gate and the mixture are fitted on timsTOF queries, reweighted to the assumed class prior
+    (class 1 : classes 2 and 3 = SELECT_F1 : SELECT_F2 + f3, each class's views keeping their relative weights), and
+    replace the joint ranker's order on timsTOF queries only; other queries keep it."""
+    from casmi.ranker.gate import fit_mixture, gate_table, mixture_scores, query_starts
+    order = np.argsort(features.qidx.to_numpy(), kind="stable")
+    f = features.iloc[order].reset_index(drop=True)
+    m_scores = oof[order]
+    starts = query_starts(f.qidx.to_numpy())
+    q_of_group = f.qidx.to_numpy()[starts[:-1]]
+    q = queries.set_index("qidx")
+    table = gate_table(f).reindex(q_of_group)
+    tims = table.q_tims.to_numpy() > 0
+    table = table.drop(columns=["q_tims"])
+    label = q.view.reindex(q_of_group).eq("A").to_numpy()
+    q_fold = q.fold.reindex(q_of_group).to_numpy()
+    q_dev = f.dev.to_numpy()[starts[:-1]]
+    q_has = has_answer[order][starts[:-1]]
+    q_w = weights_by_q.reindex(q_of_group).to_numpy().astype(np.float64)
+    prior = SELECT_F1 / (SELECT_F1 + SELECT_F2 + f3)   # class-1 share of the timsTOF queries' weight
+    for cls, share in ((label, prior), (~label, 1 - prior)):
+        sel = tims & cls
+        q_w[sel] *= share * tims.sum() / max(q_w[sel].sum(), 1e-12)
+    print(f"gate on {int(tims.sum()):,} timsTOF queries ({int((tims & label).sum()):,} view A); class-1 weight share {prior:.2f}",
+          flush=True)
+    answer_pos = np.full(len(q_of_group), -1, np.int64)
+    hit = np.flatnonzero(f.is_answer.to_numpy())
+    answer_pos[np.searchsorted(starts[:-1], hit, side="right") - 1] = hit
+    is_a_row = np.repeat(label, np.diff(starts))
+    row_fold, row_dev, row_has = np.repeat(q_fold, np.diff(starts)), np.repeat(q_dev, np.diff(starts)), np.repeat(q_has, np.diff(starts))
+    ranks = pd.Series(0, index=queries.qidx.to_numpy(), dtype=np.int64)
+    for fold in sorted(np.unique(q_fold)):
+        print(f"[gate fold {fold}]", flush=True)
+        other = (q_fold != fold) & q_has & tims
+        d_tr = lgb.Dataset(table[other & ~q_dev], label=label[other & ~q_dev], weight=q_w[other & ~q_dev])
+        d_dev = lgb.Dataset(table[other & q_dev], label=label[other & q_dev], weight=q_w[other & q_dev], reference=d_tr)
+        gate = lgb.train(dict(GATE_PARAMS, num_threads=available_cpus()), d_tr, num_boost_round=2000, valid_sets=[d_dev],
+                         callbacks=[lgb.early_stopping(100, verbose=False), lgb.log_evaluation(0)])
+        p = gate.predict(table, num_iteration=gate.best_iteration)
+        a_rows = is_a_row & (row_fold != fold) & row_has
+        spec = fit(f[a_rows & ~row_dev], f[a_rows & row_dev], weights_by_q, rounds, used, lambda m: print(m, flush=True), overrides)
+        a_scores = spec.predict(f[used], num_iteration=spec.best_iteration)
+        dev_q = np.flatnonzero((q_fold != fold) & q_dev & q_has & tims)
+        dev_rows = np.concatenate([np.arange(starts[i], starts[i + 1]) for i in dev_q])
+        dev_starts = np.r_[0, np.cumsum(np.diff(starts)[dev_q])]
+        dev_answer = np.where(answer_pos[dev_q] >= 0, answer_pos[dev_q] - starts[dev_q] + dev_starts[:-1], -1)
+        t_a, t_m, b = fit_mixture(a_scores[dev_rows], m_scores[dev_rows], p[dev_q], dev_starts, dev_answer, q_w[dev_q],
+                                  log=lambda m: print(m, flush=True))
+        test_q = np.flatnonzero(q_fold == fold)
+        test_rows = np.concatenate([np.arange(starts[i], starts[i + 1]) for i in test_q])
+        test_starts = np.r_[0, np.cumsum(np.diff(starts)[test_q])]
+        mix = mixture_scores(a_scores[test_rows], m_scores[test_rows], p[test_q], test_starts, t_a, t_m, b)
+        mix = np.where(np.repeat(tims[test_q], np.diff(starts)[test_q]), mix, m_scores[test_rows])   # timsTOF queries only
+        ranks.update(rank_answers(f.iloc[test_rows], mix))
+        t = test_q[tims[test_q]]
+        print(f"  gate on timsTOF test queries: mean p view A {p[t][label[t]].mean():.3f} (n {int(label[t].sum())}), "
+              f"other views {p[t][~label[t]].mean():.3f} (n {int((~label[t]).sum())})", flush=True)
+    return ranks
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--m1-run", required=True)
@@ -137,6 +207,10 @@ def main():
     parser.add_argument("--learning-rate", type=float, help="LightGBM learning_rate (default %g)" % PARAMS["learning_rate"])
     parser.add_argument("--a-np-share", type=float, help="share of view A's training weight on natural-product queries "
                                                       "(default: equal per query)")
+    parser.add_argument("--gate", action="store_true", help="also report m3_gate: the joint ranker mixed with a class-1 specialist "
+                        "through a query-level gate (ranker/gate.py), fitted on the training folds only")
+    parser.add_argument("--reuse-m3", help="load the fold models (fold_<k>.txt) of this M3 run instead of fitting them (same "
+                        "features and data; no --final); for experiments on top of the joint ranker such as --gate")
     parser.add_argument("--density-weights", action="store_true",
                         help="weight class-2 queries (B, B_pc) by their answers' analog-density weights (answer_density.py)")
     args = parser.parse_args()
@@ -270,18 +344,30 @@ def main():
     ranks = pd.Series(0, index=queries.qidx.to_numpy(), dtype=np.int64)
     top1 = pd.Series(-1, index=queries.qidx.to_numpy(), dtype=np.int64)
     importance, best_iterations = [], {}
+    oof = np.full(len(features), np.nan)
+    if args.reuse_m3 and args.final:
+        raise SystemExit("--reuse-m3 loads fold models only: no --final")
     for fold in sorted(queries.fold.unique()):
         print(f"[fold {fold}]", flush=True)
         train_mask = (features.fold.to_numpy() != fold) & has_answer
-        model = fit(features[train_mask & ~features.dev.to_numpy()], features[train_mask & features.dev.to_numpy()],
-                    weights_by_q, args.rounds, used, lambda m: print(m, flush=True), overrides)
+        if args.reuse_m3:
+            model = lgb.Booster(model_file=str(Path(args.reuse_m3) / f"fold_{fold}.txt"))
+            if model.feature_name() != used:
+                raise SystemExit(f"--reuse-m3 fold {fold}: the model's features differ from this run's")
+            model.best_iteration = model.current_iteration()
+        else:
+            model = fit(features[train_mask & ~features.dev.to_numpy()], features[train_mask & features.dev.to_numpy()],
+                        weights_by_q, args.rounds, used, lambda m: print(m, flush=True), overrides)
         model.save_model(str(out / f"fold_{fold}.txt"), num_iteration=model.best_iteration)
         best_iterations[int(fold)] = int(model.best_iteration)
-        test = features[features.fold.to_numpy() == fold]
+        in_fold = features.fold.to_numpy() == fold
+        test = features[in_fold]
         scores = model.predict(test[used], num_iteration=model.best_iteration)
+        oof[in_fold] = scores
         ranks.update(rank_answers(test, scores))
         top1.update(top1_pool_ids(test, scores))
         importance.append(pd.Series(model.feature_importance("gain"), index=used))
+    ranks_gate = gate_ranks(features, queries, used, weights_by_q, oof, has_answer, args.rounds, overrides, f3) if args.gate else None
     if args.final:
         print("[final]", flush=True)
         model = fit(features[has_answer & ~features.dev.to_numpy()], features[has_answer & features.dev.to_numpy()],
@@ -310,6 +396,8 @@ def main():
             parts.append(twins)
         base = pd.concat(parts, ignore_index=True)
     results = base.assign(rank_m3=ranks.reindex(base.qidx).fillna(0).astype(np.int64).to_numpy())
+    if ranks_gate is not None:
+        results["rank_m3_gate"] = ranks_gate.reindex(results.qidx).fillna(0).astype(np.int64).to_numpy()
     methods = ["mass", "library", "m1", "oracle"] + (["m3_prev"] if args.baseline_m3 else [])
     if pc_run is not None:   # rule-based merges of the previous list with the PubChem list (M2 order)
         listed = pc_rows.sort_values(["qidx", "list_rank"], kind="stable")
@@ -324,6 +412,8 @@ def main():
         results["top1_pubchem"] = (top >= n_pool) & (top < n_pool + len(structures))
         results["top1_generated"] = top >= n_pool + len(structures)
     methods.append("m3")
+    if ranks_gate is not None:
+        methods.append("m3_gate")
     results = attach_density(results, m1_run / "answer_density.parquet", on="qidx_base")   # scripts/answer_density.py
     rep = report(results, methods)
     pair_list = [("m3", "m1"), ("m3", "library"), ("m3", "mass")]
@@ -331,6 +421,8 @@ def main():
         pair_list = [("m3", "m3_prev")] + pair_list
     if pc_run is not None:
         pair_list += [("m3", "slots3"), ("slots3", "m1")]
+    if ranks_gate is not None:
+        pair_list = [("m3_gate", "m3")] + ([("m3_gate", "m3_prev")] if args.baseline_m3 else []) + pair_list
     pairs = {(new, old): paired(results, new, old) for new, old in pair_list}
     rep["paired"] = {f"{n}-{o}": v for (n, o), v in pairs.items()}
     gain = pd.concat(importance, axis=1).mean(axis=1).sort_values(ascending=False)
