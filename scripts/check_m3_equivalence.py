@@ -96,10 +96,12 @@ def main():
             from casmi.retrieval.generation import GenerationChannel
             gen_channel = GenerationChannel(**read_json(Path(generated["run"]) / "config.json")["channel"])
             pool_smiles, pool_mass = pool.output_smiles.to_numpy(), pool.exact_mass.to_numpy()
-    forward_models, fwd_inputs = {}, None
+    forward_models, forward_models2, fwd_inputs = {}, {}, None
     if m3_config.get("forward"):   # the fold's forward model scores the live candidates (as forward_cv.py did)
         from casmi.models.forward import ForwardScorer, load_forward
         forward_models = {int(k): v for k, v in read_json(Path(m3_config["forward"]["run"]) / "config.json")["models"].items()}
+        if m3_config["forward"].get("run2"):   # the second forward model (gfwd_*)
+            forward_models2 = {int(k): v for k, v in read_json(Path(m3_config["forward"]["run2"]) / "config.json")["models"].items()}
         binned = read_json(Path(next(iter(forward_models.values()))) / "config.json")["binned_dir"]
         fwd_inputs = ((np.load(dirs["library"] / "mz.npy", mmap_mode="r"), np.load(dirs["library"] / "intensity.npy", mmap_mode="r"),
                        np.load(dirs["library"] / "offsets.npy", mmap_mode="r"), meta.precursor_mz.to_numpy()),
@@ -110,9 +112,11 @@ def main():
         m1.set_keep(keep)
         m2_model = load_model(m2_run / f"fold_{fold}" / "best.pt", csr.n_cols, cond.shape[1], m2_params, device)
         booster = lgb.Booster(model_file=str(m3_run / f"fold_{fold}.txt"))
-        scorer = None
+        scorer = scorer2 = None
         if forward_models:
             scorer = ForwardScorer(*load_forward(forward_models[int(fold)], device), device)
+        if forward_models2:
+            scorer2 = ForwardScorer(*load_forward(forward_models2[int(fold)], device), device)
         rows = [np.asarray(cv_rows[q], np.int64) for q in block.query_id]
         bundles = [ranker.library_rows_bundle(r, meta) for r in rows]
         spectra = [s for b in bundles for s in b]
@@ -139,10 +143,10 @@ def main():
                     gen_lists.append(gen_records)
             queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, pc_structures, gen_structures = add_pubchem(
                 tables, lists, pool, fps["ecfp"], gen_lists)
-            forward = (forward_candidate_scores(scorer, merged, rows, fwd_inputs[0], fwd_inputs[1], fwd_inputs[2], pool,
-                                                [pc_structures] + ([gen_structures] if gen_structures is not None else []), fps)
-                       if scorer is not None else None)
-            orders, features = m3_orders(booster, used, queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, forward)
+            extra = [pc_structures] + ([gen_structures] if gen_structures is not None else [])
+            forward, forward2 = ((forward_candidate_scores(s, merged, rows, fwd_inputs[0], fwd_inputs[1], fwd_inputs[2], pool, extra, fps)
+                                  if s is not None else None) for s in (scorer, scorer2))
+            orders, features = m3_orders(booster, used, queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, forward, forward2)
             ext_keys = np.concatenate([pool.official_key.to_numpy(), pc_structures.official_key.to_numpy()]
                                       + ([gen_structures.official_key.to_numpy()] if gen_structures is not None else []))
             n_pc = len(pc_structures)

@@ -58,6 +58,7 @@ def main():
     parser.add_argument("--m3-run", help="M3 run (runs/m3_<UTC>) whose final ranker the bundle uses (needs --m1-run, --m2-run)")
     parser.add_argument("--forward-final", help="forward model trained on all data (train_forward.py --fold -1) when the M3 run "
                                                 "uses forward features (train_m3.py --forward)")
+    parser.add_argument("--forward2-final", help="the second forward model's all-data run when the M3 run used two (gfwd_*)")
     args = parser.parse_args()
     cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
     s_spec = B.structures_spec(cfg)
@@ -143,6 +144,16 @@ def main():
                     shutil.copyfile(fwd / name, out / f"forward_{name}")
                 m1["forward"] = {"weights": "forward_best.pt", "vocab": "forward_vocab.npz", "config": "forward_config.json",
                                  "run": str(fwd), "cv_run": m3_config["forward"]["run"], "scorer": {}}
+                if m3_config["forward"].get("run2"):
+                    if not args.forward2_final:
+                        raise SystemExit("The M3 run uses a second forward model: pass --forward2-final runs/fwd_<UTC>")
+                    fwd2 = Path(args.forward2_final)
+                    if int(json.loads((fwd2 / "config.json").read_text(encoding="utf-8"))["fold"]) != -1:
+                        raise SystemExit(f"{fwd2} was not trained on all data")
+                    for name in ("best.pt", "vocab.npz", "config.json"):
+                        shutil.copyfile(fwd2 / name, out / f"forward2_{name}")
+                    m1["forward2"] = {"weights": "forward2_best.pt", "vocab": "forward2_vocab.npz", "config": "forward2_config.json",
+                                      "run": str(fwd2), "cv_run": m3_config["forward"]["run2"], "scorer": {}}
     commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, cwd=paths.repo_root()).stdout.strip()
     dirty = bool(subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True, cwd=paths.repo_root()).stdout.strip())
     config = {"format": "casmi-v3", "method": args.method, "search_params": v_spec["params"],

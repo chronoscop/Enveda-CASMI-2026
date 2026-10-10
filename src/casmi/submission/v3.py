@@ -283,13 +283,19 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
             queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, structures, generated = add_pubchem(
                 tables, [r for r, _ in lists], pool, fingerprints["ecfp"], gen_lists)
             extra = [structures] + ([generated] if generated is not None else [])
-            forward = None
+            forward = forward2 = None
             if "forward" in config:   # forward-model scores of every candidate (pool, PubChem, generated)
                 t_fwd = time.monotonic()
                 forward = forward_candidate_scores(_forward_scorer(bundle, config["forward"]), merged, molecule_rows, curated,
                                                    *_forward_inputs(test), pool, extra, fingerprints)
                 timings["forward_seconds"] = round(time.monotonic() - t_fwd, 1)
-            orders, _ = m3_orders(booster, config["m3"]["features"], queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, forward)
+            if "forward2" in config:  # the second forward model (graph encoder): gfwd_* features
+                t_fwd = time.monotonic()
+                forward2 = forward_candidate_scores(_forward_scorer(bundle, config["forward2"]), merged, molecule_rows, curated,
+                                                    *_forward_inputs(test), pool, extra, fingerprints)
+                timings["forward2_seconds"] = round(time.monotonic() - t_fwd, 1)
+            orders, _ = m3_orders(booster, config["m3"]["features"], queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, forward,
+                                  forward2)
             gen_count = len(generated) if generated is not None else None
             smiles = np.concatenate([smiles] + [e.output_smiles.to_numpy() for e in extra])
             keys = np.concatenate([keys] + [e.official_key.to_numpy() for e in extra])
