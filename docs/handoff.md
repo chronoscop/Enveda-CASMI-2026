@@ -89,6 +89,7 @@ Kaggle 资源：notebook `chronoscop/casmi26-v3-submission`（v4 = M3 + PubChem�
 |---|---|---|---|
 | `m5L` | M5 大模型 5 折 + final（与正向模型共用 GPU，每 epoch 约 730 秒） | `runs/logs/m5_large.log` → `runs/m2_20261009T151827Z` | 约 06:30 UTC |
 | `fwd` | 正向模型第 1–4 折 + final（每个约 30 分钟） | `runs/logs/fwd_fold{1,2,3,4,-1}.log`（第 0 折：`runs/fwd_20261010T013242Z`） | 约 04:40 UTC |
+| `chain2` | 等 `m5L` → `pubchem_cv.py`（M2 = 大模型）→ `generation_cv.py` → `train_m3.py --final --baseline-m3 runs/m3_20261009T191654Z` | `runs/logs/pcx_m5L.log`、`gen_m5L.log`、`m3_m5L.log` | 约 11:30 UTC |
 | `night` | `scripts/chains/night_queue.sh`，严格排队：等 M5L final 和正向 final → `forward_cv.py`（M5 基线候选，GPU）→ 等 `chain2` 结束 → `train_m3.py --forward --final`（基线 `runs/m3_20261009T191654Z`）→ `forward_cv.py`（M5L 候选）→ `train_m3.py --forward --final`（基线 = chain2 的 M3）→ `loss_by_density.py` | `runs/logs/night_queue.log`、`fwdcv_m5base.log`、`m3_fwd_m5base.log`、`fwdcv_m5L.log`、`m3_fwd_m5L.log`、`loss_fwd_*.log` | 约 13:00 UTC |
 
 用户 2026-10-10：GPU / CPU 任务一个一个排队，不并行抢资源；重精不重量。
