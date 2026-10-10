@@ -71,3 +71,14 @@ def test_source_feature_and_within_source_ranks():
     no_source = build_features(queries, candidates, analogs, pool.drop(columns=["pubchem"]), ecfp,
                                m2=np.array([2.0, 1.0, 5.0, 0.5]), log=lambda *a, **k: None)
     assert no_source.m2_rank_src.tolist() == no_source.m2_rank.tolist()   # one source: the same as the merged ranks
+
+
+def test_forward_features_rank_within_query_and_source():
+    import numpy as np
+    import pandas as pd
+    from casmi.ranker.features import FWD_LL_FLOOR, add_forward_features
+    f = pd.DataFrame({"qidx": [0, 0, 0, 1], "pubchem": np.int8([0, 1, 1, 0]), "generated": np.int8([0, 0, 0, 0])})
+    add_forward_features(f, np.array([-3.0, -1.0, -np.inf, -2.0]), np.array([0.5, 0.9, 0.0, 0.7]))
+    assert f.fwd_ll.tolist() == [-3.0, -1.0, FWD_LL_FLOOR, -2.0]
+    assert f.fwd_rank.tolist() == [2.0, 1.0, 3.0, 1.0] and f.fwd_gap.tolist()[:2] == [2.0, 0.0]
+    assert f.fwd_rank_src.tolist() == [1.0, 1.0, 2.0, 1.0] and f.fwd_gap_src.tolist()[0] == 0.0

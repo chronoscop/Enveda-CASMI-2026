@@ -136,3 +136,79 @@ def matched_cosine(q, y):
     qq = torch.cat([q, unmatched], dim=1)
     yy = torch.cat([y, torch.zeros_like(unmatched)], dim=1)
     return (qq * yy).sum(dim=1) / (qq.norm(dim=1) * yy.norm(dim=1)).clamp_min(1e-12)
+
+
+class ForwardScorer:
+    """Forward-model scores of candidate structures against one query bundle, shared by the CV
+    (scripts/forward_cv.py) and the submission. For every spectrum of the bundle (curated peaks at >= floor of
+    the base peak and below the precursor m/z minus 0.5, normalized) and every candidate (its formula under the
+    spectrum's adduct, its ECFP4 + MACCS bits, the spectrum's condition vector): q_i = predicted probability
+    within max(ppm, abs) of observed peak i; ll = sum_i y_i log(q_i + eps) and the matched cosine. Both are
+    averaged over the bundle's spectra; a candidate whose ion formula cannot be formed gets -inf / 0."""
+
+    def __init__(self, model, vocab, device, floor=0.01, ppm=10.0, tol_abs=0.002, eps=1e-4):
+        self.model, self.device = model.eval(), device
+        counts, self.masses, self.is_loss = vocab.tensors(device)
+        self.counts = counts.long()
+        self.floor, self.ppm, self.tol_abs, self.eps = floor, ppm, tol_abs, eps
+        self._ions = {}
+
+    def _ion(self, formula, adduct):
+        from ..chem.decompose import precursor_ion
+        key = (formula, adduct)
+        if key not in self._ions:
+            parsed = precursor_ion(formula, adduct) if isinstance(formula, str) else None
+            self._ions[key] = parsed
+            if len(self._ions) > 200000:
+                self._ions.clear()
+        return self._ions[key]
+
+    @torch.no_grad()
+    def score(self, bits, formulas, spectra):
+        """bits: [n, n_bits] float tensor on the device; formulas: n strings; spectra: list of (mz, intensity,
+        precursor_mz, adduct, cond vector). Returns (ll, cosine) numpy arrays of length n."""
+        n = len(formulas)
+        ll_sum, cos_sum, used = np.zeros(n), np.zeros(n), 0
+        bad_any = np.zeros(n, bool)
+        for mz, intensity, precursor, adduct, cond in spectra:
+            mz, intensity = np.asarray(mz, np.float64), np.asarray(intensity, np.float64)
+            if not len(mz) or intensity.max() <= 0:
+                continue
+            keep = (intensity >= self.floor * intensity.max()) & (mz < precursor - 0.5)
+            if not keep.any():
+                continue
+            mz, y = mz[keep], intensity[keep] / intensity[keep].sum()
+            parsed = [self._ion(f, adduct) for f in formulas]
+            bad = np.array([p is None for p in parsed])
+            ion = torch.as_tensor(np.stack([p[0] if p is not None else np.zeros(len(MASSES), np.int64) for p in parsed]),
+                                  device=self.device)
+            z = torch.as_tensor([p[1] if p is not None else 1 for p in parsed], device=self.device)
+            c = torch.as_tensor(np.asarray(cond, np.float32), device=self.device)[None, :].expand(n, -1)
+            with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=self.device.type == "cuda"):
+                logits = self.model(torch.cat([bits, ion_features(ion), c], dim=1))
+            logp = masked_log_softmax(logits, valid_entries(self.counts, self.is_loss, ion))
+            frag = fragment_mz(self.counts, self.masses, self.is_loss, ion, z)
+            obs = torch.as_tensor(mz, device=self.device)[None, :].expand(n, -1)
+            tol = torch.clamp(obs * self.ppm * 1e-6, min=self.tol_abs)
+            q = match_peaks(logp.exp().double(), frag, obs, tol).float()
+            yt = torch.as_tensor(y, dtype=torch.float32, device=self.device)[None, :].expand(n, -1)
+            ll_sum += (yt * torch.log(q + self.eps)).sum(dim=1).cpu().numpy()
+            cos_sum += matched_cosine(q, yt).cpu().numpy()
+            bad_any |= bad
+            used += 1
+        if not used:
+            return np.zeros(n), np.zeros(n)
+        ll, cos = ll_sum / used, cos_sum / used
+        ll[bad_any], cos[bad_any] = -np.inf, 0.0
+        return ll, cos
+
+
+def load_forward(run_dir, device):
+    """(model, vocabulary) of a train_forward.py run."""
+    from pathlib import Path
+    run_dir = Path(run_dir)
+    ckpt = torch.load(run_dir / "best.pt", map_location=device, weights_only=False)
+    v = np.load(run_dir / "vocab.npz")
+    model = ForwardMLP(ckpt["n_in"], ckpt["k"], ckpt["hidden"], ckpt["layers"], ckpt["dropout"]).to(device)
+    model.load_state_dict(ckpt["model"])
+    return model.eval(), Vocabulary(v["product"], v["loss"])

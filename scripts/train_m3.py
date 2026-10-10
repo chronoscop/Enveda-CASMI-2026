@@ -39,7 +39,7 @@ from casmi.assets import available_cpus, read_json, write_json_atomic
 from casmi.chem.pool import load_pool
 from casmi.evaluation.views import SELECT_F1, SELECT_F2, SELECT_F3, attach_density, markdown, markdown_paired, paired, report
 from casmi.data.library import Library
-from casmi.ranker.features import FEATURES, GENERATED_FEATURES, PUBCHEM_FEATURES, build_features
+from casmi.ranker.features import FEATURES, FORWARD_FEATURES, GENERATED_FEATURES, PUBCHEM_FEATURES, add_forward_features, build_features
 from casmi.ranker.pubchem import (GEN_TWIN_OFFSET, TWIN_OFFSET, extended_pool, merge_candidates, pubchem_rows, select_pubchem,
                                   view_tables)
 from casmi.retrieval.pubchem_channel import merged_rank
@@ -121,6 +121,7 @@ def main():
     parser.add_argument("--generated", help="generation CV run (scripts/generation_cv.py; needs --pubchem): class-3 candidates "
                                             "join as a third source; view C_gen")
     parser.add_argument("--f3", type=float, default=SELECT_F3, help="with --generated: training weight of view C_gen")
+    parser.add_argument("--forward", help="forward-model CV scores (scripts/forward_cv.py run): adds FORWARD_FEATURES")
     parser.add_argument("--baseline-m3", help="earlier M3 run, reported as m3_prev (paired comparison)")
     parser.add_argument("--num-leaves", type=int, help="LightGBM num_leaves (default %d)" % PARAMS["num_leaves"])
     parser.add_argument("--min-data-in-leaf", type=int, help="LightGBM min_data_in_leaf (default %d)" % PARAMS["min_data_in_leaf"])
@@ -129,7 +130,7 @@ def main():
                         help="weight class-2 queries (B, B_pc) by their answers' analog-density weights (answer_density.py)")
     args = parser.parse_args()
     dropped = [f for f in args.drop_features.split(",") if f]
-    unknown = sorted(set(dropped) - set(FEATURES))
+    unknown = sorted(set(dropped) - set(FEATURES) - set(FORWARD_FEATURES))
     if unknown:
         raise SystemExit(f"Unknown features: {unknown}")
     pi = args.pi if args.pubchem else 0.0
@@ -138,7 +139,7 @@ def main():
     if args.generated and not args.pubchem:
         raise SystemExit("--generated needs --pubchem")
     used = [f for f in FEATURES if f not in dropped and (args.pubchem or f not in PUBCHEM_FEATURES)
-            and (args.generated or f not in GENERATED_FEATURES)]
+            and (args.generated or f not in GENERATED_FEATURES)] + ([f for f in FORWARD_FEATURES if f not in dropped] if args.forward else [])
     f3 = args.f3 if args.generated else 0.0
     started = time.monotonic()
     out = paths.new_run_dir("m3")
@@ -202,8 +203,9 @@ def main():
             f"candidate rows {len(merged):,}")
     queries = queries.sort_values("qidx").reset_index(drop=True)
     features = pd.read_parquet(cache) if cache.is_file() and not args.sample_queries else None
-    if features is not None and not set(used) <= set(features.columns):
-        log("Feature cache lacks", sorted(set(used) - set(features.columns)), "- recomputing:", cache)
+    cached_features = [f for f in used if f not in FORWARD_FEATURES]   # forward scores join after the cache
+    if features is not None and not set(cached_features) <= set(features.columns):
+        log("Feature cache lacks", sorted(set(cached_features) - set(features.columns)), "- recomputing:", cache)
         features = None
     if features is not None:
         if not (features.qidx.to_numpy() == merged.qidx.to_numpy()).all() or not (features.pool_id.to_numpy() == merged.pool_id.to_numpy()).all():
@@ -215,6 +217,20 @@ def main():
             features.to_parquet(cache, index=False)
         log(f"Features: {len(features):,} rows in {(time.monotonic() - started) / 60:.1f} min")
     features["is_answer"] = merged.is_answer.to_numpy()
+    if args.forward:   # scores of the base query's candidates (twins share them): pool id, PubChem id, generated id
+        n_pc = len(structures) if pc_run is not None else 0
+        ext = features.pool_id.to_numpy(np.int64)
+        source = np.where(ext < n_pool, 0, np.where(ext < n_pool + n_pc, 1, 2))
+        local = ext - np.where(source == 0, 0, np.where(source == 1, n_pool, n_pool + n_pc))
+        base_q = queries.set_index("qidx").qidx_base.reindex(features.qidx).to_numpy(np.int64)
+        scores = pd.read_parquet(Path(args.forward) / "scores.parquet")
+        key = lambda q, s, i: (np.asarray(q, np.int64) << 26) | (np.asarray(s, np.int64) << 24) | np.asarray(i, np.int64)  # noqa: E731
+        pos = pd.Index(key(scores.qidx, scores.source, scores.id)).get_indexer(key(base_q, source, local))
+        found = pos >= 0
+        log(f"Forward scores for {found.mean():.4f} of {len(features):,} rows")
+        ll = np.where(found, scores.fwd_ll.to_numpy()[np.maximum(pos, 0)], np.nan)
+        cos = np.where(found, scores.fwd_cos.to_numpy()[np.maximum(pos, 0)], np.nan)
+        add_forward_features(features, ll, cos)
     q = queries.set_index("qidx")
     features["fold"] = q.fold.reindex(features.qidx).to_numpy()
     component = q.component_id.reindex(features.qidx).to_numpy()
@@ -321,6 +337,7 @@ def main():
                                                           if gen_run is not None else None),
                                             "pubchem": ({"run": str(pc_run), "k_m2": args.pc_k_m2, "k_g": args.pc_k_g, "n_pool": n_pool}
                                                         if pc_run is not None else None),
+                                            "forward": ({"run": args.forward} if args.forward else None),
                                             "baseline_m3": args.baseline_m3, **run_cv.git_state()})
     print(text, flush=True)
 

@@ -38,6 +38,8 @@ def main():
     parser.add_argument("fwd_run")
     parser.add_argument("--per-band", type=int, default=300)
     parser.add_argument("--floor", type=float, default=0.01)
+    parser.add_argument("--source", choices=("pubchem", "pool"), default="pubchem",
+                        help="pubchem: the PubChem list of the PubChem CV run; pool: the M1 pool window (M2 = M5 base scores)")
     args = parser.parse_args()
     started = time.monotonic()
     device = torch.device("cuda")
@@ -58,14 +60,26 @@ def main():
     cv_rows = pd.read_parquet(dirs["cv"] / "queries.parquet", columns=["query_id", "row_ids"]).set_index("query_id").row_ids
     q = pd.read_parquet(f"{PCX}/queries.parquet")
     density = pd.read_parquet(f"{M1_RUN}/answer_density.parquet").set_index("qidx").maxT
-    q = q[q.view.eq("B") & q.fold.eq(config["fold"]) & (q.answer_list_rank > 0)].copy()
+    q = q[q.view.eq("B") & q.fold.eq(config["fold"]) & ((q.answer_list_rank > 0) | (args.source == "pool"))].copy()
     q["maxT"] = density.reindex(q.qidx).to_numpy()
     q["band"] = pd.cut(q.maxT, [0, 0.5, 0.7, 1.01], right=False, labels=["<0.5", "0.5-0.7", ">=0.7"])
     sample = q.groupby("band", observed=True, group_keys=False)[q.columns].apply(
         lambda g: g.sample(min(args.per_band, len(g)), random_state=0))
-    cand = pd.read_parquet(f"{PCX}/candidates.parquet", columns=["qidx", "pc_id", "m2", "is_answer"])
-    cand = cand[cand.qidx.isin(sample.qidx)]
-    structs = pd.read_parquet(f"{PCX}/structures.parquet", columns=["pc_id", "formula", "ecfp", "maccs"]).set_index("pc_id")
+    if args.source == "pubchem":
+        cand = pd.read_parquet(f"{PCX}/candidates.parquet", columns=["qidx", "pc_id", "m2", "is_answer"])
+        cand = cand[cand.qidx.isin(sample.qidx)]
+        structs = pd.read_parquet(f"{PCX}/structures.parquet", columns=["pc_id", "formula", "ecfp", "maccs"]).set_index("pc_id")
+    else:
+        cand = pd.read_parquet(f"{M1_RUN}/candidates.parquet", columns=["qidx", "pool_id", "is_answer"])
+        scores = pd.read_parquet("runs/m2_20261009T031250Z/m2_scores.parquet")
+        assert (scores.qidx.to_numpy() == cand.qidx.to_numpy()).all() and (scores.pool_id.to_numpy() == cand.pool_id.to_numpy()).all()
+        cand = cand.assign(m2=scores.m2.to_numpy(), pc_id=cand.pool_id.to_numpy())
+        cand = cand[cand.qidx.isin(sample.qidx)]
+        pool_frame = pd.read_parquet(dirs["pool"] / "pool.parquet", columns=["formula"])
+        ecfp_all, maccs_all = np.load(dirs["pool"] / "ecfp4_2048.npy"), np.load(dirs["pool"] / "maccs167.npy")
+        ids = np.unique(cand.pool_id.to_numpy())
+        structs = pd.DataFrame({"formula": pool_frame.formula.to_numpy()[ids], "ecfp": [r.tobytes() for r in ecfp_all[ids]],
+                                "maccs": [r.tobytes() for r in maccs_all[ids]]}, index=ids)
     print(f"{len(sample):,} queries ({sample.band.value_counts().to_dict()}), {len(cand):,} candidates", flush=True)
     rows_out = []
     by_q = dict(tuple(cand.groupby("qidx")))
@@ -115,19 +129,23 @@ def main():
         m2 = c.m2.to_numpy(np.float64)
         ll, cs = ll_sum / n_spec, cos_sum / n_spec
         z = lambda s: (s - s.mean()) / (s.std() + 1e-9)  # noqa: E731
-        rows_out.append({"band": r.band, "n": len(c), "m2": rank_of(m2, answer), "ll": rank_of(ll, answer), "cos": rank_of(cs, answer),
-                         "m2+ll": rank_of(z(m2) + z(ll), answer), "m2+cos": rank_of(z(m2) + z(cs), answer)})
+        same = (st.formula.to_numpy() == st.formula.to_numpy()[answer])
+        iso = int(np.flatnonzero(np.flatnonzero(same) == answer)[0])
+        rows_out.append({"band": r.band, "n": len(c), "n_iso": int(same.sum()), "m2": rank_of(m2, answer), "ll": rank_of(ll, answer),
+                         "cos": rank_of(cs, answer), "m2+ll": rank_of(z(m2) + z(ll), answer), "m2+cos": rank_of(z(m2) + z(cs), answer),
+                         "iso_m2": rank_of(m2[same], iso), "iso_ll": rank_of(ll[same], iso), "iso_m2+ll": rank_of(z(m2[same]) + z(ll[same]), iso)})
     res = pd.DataFrame(rows_out)
-    res.to_parquet(fwd / "probe_retrieval.parquet")
-    lines = [f"# Forward-model retrieval probe — {fwd.name} (fold {config['fold']})", "",
-             f"{len(res):,} B queries with the answer on the PubChem list (median {res.n.median():.0f} candidates).", "",
+    res.to_parquet(fwd / f"probe_retrieval_{args.source}.parquet")
+    lines = [f"# Forward-model retrieval probe — {fwd.name} (fold {config['fold']}, candidates: {args.source})", "",
+             f"{len(res):,} B queries with the answer on the candidate list (median {res.n.median():.0f} candidates, "
+             f"{res.n_iso.median():.0f} with the answer's formula). iso_*: ranks among the candidates with the answer's formula only.", "",
              "| band | n | scorer | MRR@25 | top-1 | top-25 | median rank |", "|---|---:|---|---:|---:|---:|---:|"]
     for band, g in res.groupby("band", observed=True):
-        for s in ("m2", "ll", "cos", "m2+ll", "m2+cos"):
+        for s in ("m2", "ll", "cos", "m2+ll", "m2+cos", "iso_m2", "iso_ll", "iso_m2+ll"):
             rr = np.where(g[s] <= 25, 1.0 / g[s], 0.0)
             lines.append(f"| {band} | {len(g)} | {s} | {rr.mean():.3f} | {(g[s] == 1).mean():.3f} | {(g[s] <= 25).mean():.3f} | {g[s].median():.0f} |")
     lines += ["", f"Total {(time.monotonic() - started) / 60:.1f} min."]
-    (fwd / "probe_retrieval.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (fwd / f"probe_retrieval_{args.source}.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines), flush=True)
 
 

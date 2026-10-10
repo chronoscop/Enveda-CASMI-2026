@@ -36,6 +36,12 @@ from ..retrieval.fusion import tanimoto_packed
 PUBCHEM_FEATURES = ["pubchem", "g_gap_src", "g_rank_src", "m2_gap_src", "m2_rank_src"]
 # With generated candidates only (train_m3.py --generated): their source feature and edit features (0 for other rows).
 GENERATED_FEATURES = ["generated", "gen_sim", "gen_rank", "gen_edit"]
+# With forward-model scores (train_m3.py --forward; models/forward.py ForwardScorer): the bundle's peak-marginal
+# log-likelihood under the candidate's predicted spectrum and the matched cosine, with ranks / gaps within the
+# query and within the candidate's source. They score the candidate's own structure and formula, so they apply
+# to every source alike.
+FORWARD_FEATURES = ["fwd_ll", "fwd_cos", "fwd_gap", "fwd_rank", "fwd_gap_src", "fwd_rank_src"]
+FWD_LL_FLOOR = -50.0   # a candidate whose ion formula cannot be formed under the spectrum's adduct
 FEATURES = ["s_lib", "in_lib", "lib_gap", "lib_rank", "g", "g_gap", "g_rank", "self_hybrid", "m2", "m2_gap", "m2_rank",
             "m2_z", "mass_ppm", "mass_rank", "formula_rank", "formula_size", "heavy_atoms",
             "q_s_star", "q_top_analog", "q_n_candidates", "q_n_spectra", "q_tims", "q_mass", *PUBCHEM_FEATURES, *GENERATED_FEATURES]
@@ -113,3 +119,17 @@ def build_features(queries, candidates, analogs, pool, ecfp, m2=None, log=print)
         f[col] = q[src].reindex(f.qidx).to_numpy(np.float32)
     f["q_tims"] = q.query_instrument.eq("timstof").reindex(f.qidx).to_numpy(np.int8)
     return f.drop(columns=["formula"])
+
+
+def add_forward_features(f, fwd_ll, fwd_cos):
+    """Add FORWARD_FEATURES to a build_features table (same row order as fwd_ll / fwd_cos)."""
+    ll = np.asarray(fwd_ll, np.float32)
+    f["fwd_ll"] = np.where(np.isneginf(ll), FWD_LL_FLOOR, ll).astype(np.float32)
+    f["fwd_cos"] = np.asarray(fwd_cos, np.float32)
+    grouped = f.groupby("qidx", sort=False)
+    f["fwd_gap"] = (grouped.fwd_ll.transform("max") - f.fwd_ll).astype(np.float32)
+    f["fwd_rank"] = grouped.fwd_ll.rank(ascending=False, method="min").astype(np.float32)
+    by_source = f.groupby(["qidx", "pubchem", "generated"], sort=False)
+    f["fwd_gap_src"] = (by_source.fwd_ll.transform("max") - f.fwd_ll).astype(np.float32)
+    f["fwd_rank_src"] = by_source.fwd_ll.rank(ascending=False, method="min").astype(np.float32)
+    return f
