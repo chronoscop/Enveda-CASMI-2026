@@ -42,6 +42,7 @@ from ..retrieval.rank import Ranker, neutral_mass
 
 BUNDLE_MARKER = "casmi_bundle.json"
 FALLBACK_SMILES = "C"
+_DEVICE = None
 
 
 def find_competition_dir(data_dir=None):
@@ -97,9 +98,26 @@ def find_pubchem_index(pubchem_config, pubchem_dir=None):
     raise FileNotFoundError(f"No PubChem block index with key {key} (looked in {[str(c) for c in candidates]})")
 
 
+def compute_device():
+    """CUDA when present and usable, else the CPU. A tiny matmul must run: an image's torch build may lack kernels
+    for the attached GPU, and the notebook has to finish either way. Inference is float32 on both (no autocast)."""
+    import torch
+    global _DEVICE
+    if _DEVICE is None:
+        _DEVICE = torch.device("cpu")
+        if torch.cuda.is_available():
+            try:
+                x = torch.ones((8, 8), device="cuda")
+                float((x @ x).sum())
+                _DEVICE = torch.device("cuda")
+            except Exception as error:   # noqa: BLE001 - any CUDA failure means: stay on the CPU
+                print(f"CUDA present but unusable ({error!r}); running on the CPU", flush=True)
+    return _DEVICE
+
+
 def m2_logits(bundle, m2_config, test, curated):
-    """Per-spectrum M2 logits of the test spectra on the CPU: binned features + MLP (models/features.py), or
-    peak tokens + transformer (models/transformer.py, M5) with the run's peak cap and floor."""
+    """Per-spectrum M2 logits of the test spectra (compute_device, float32): binned features + MLP
+    (models/features.py), or peak tokens + transformer (models/transformer.py, M5) with the run's peak cap and floor."""
     import torch
     from ..data.library import spectrum_metadata
     from ..models.features import FeatureParams, binned_csr, condition_vector
@@ -108,7 +126,7 @@ def m2_logits(bundle, m2_config, test, curated):
     train_params = TrainParams(**m2_config["train_params"])
     mz, intensity, offsets, precursor = curated
     cond = torch.as_tensor(condition_vector(spectrum_metadata(test.reset_index(drop=True), {})))
-    device = torch.device("cpu")
+    device = compute_device()
     if train_params.arch == "transformer":
         from ..models.transformer import PeakInputs, peak_arrays
         floor = train_params.peak_floor if train_params.peak_floor >= 0 else params.floor
@@ -117,19 +135,27 @@ def m2_logits(bundle, m2_config, test, curated):
         indptr, indices, values = binned_csr(mz, intensity, offsets, precursor, params)
         inputs = GpuCSR(indptr, indices, values, params.n_bins, device)
     model = load_model(bundle / m2_config["weights"], params.n_bins, cond.shape[1], train_params, device)
-    return predict_logits(model, inputs, cond, np.arange(len(test)), batch_size=predict_batch(train_params)).numpy()
+    return predict_logits(model, inputs, cond, np.arange(len(test)), batch_size=predict_batch(train_params)).cpu().numpy()
 
 
 def _forward_scorer(bundle, forward_config):
-    """ForwardScorer of the bundle's final forward model (GPU when present)."""
-    import torch
+    """ForwardScorer of the bundle's final forward model on compute_device()."""
     from ..models.forward import ForwardScorer, load_forward
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = compute_device()
     if "weights" in forward_config:   # flat bundle files (Kaggle dataset uploads skip subdirectories)
         model, vocab = load_forward(bundle, device, forward_config["weights"], forward_config["vocab"])
     else:
         model, vocab = load_forward(bundle / forward_config["dir"], device)
     return ForwardScorer(model, vocab, device, **forward_config.get("scorer", {}))
+
+
+def _device_summary():
+    """Device the models ran on, with the GPU name and peak memory when it was CUDA."""
+    if _DEVICE is None or _DEVICE.type != "cuda":
+        return {"type": "cpu" if _DEVICE is None else _DEVICE.type}
+    import torch
+    return {"type": "cuda", "name": torch.cuda.get_device_name(0),
+            "max_memory_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2)}
 
 
 def _forward_inputs(test):
@@ -361,8 +387,9 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                               "in_top25_mean": round(float(ranked.gen_in_top25.mean()), 2), "structures": gen_count}
                              if gen_count is not None else None),
                "placeholder_check": placeholder_check(test, hashes, library, ranked_keys),
+               "device": _device_summary(),
                "timings": {**timings, "total_seconds": round(time.monotonic() - started, 1)}}
     (out_dir / "submission_manifest.json").write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
-    print("submission.csv validated:", json.dumps({k: summary[k] for k in ("validation", "routes", "placeholder_check", "timings")}),
+    print("submission.csv validated:", json.dumps({k: summary[k] for k in ("validation", "routes", "placeholder_check", "device", "timings")}),
           flush=True)
     return summary

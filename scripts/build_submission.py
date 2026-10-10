@@ -6,8 +6,10 @@
 
 kernel-metadata.json attaches the competition data, the bundle dataset (its id is read from the
 bundle's dataset-metadata.json), the hosts' rdkit 2026.3.3 wheel dataset and, for bundles with the PubChem
-channel, the PubChem block index dataset (--pubchem-dataset), with Internet and GPU off, so
-`kaggle kernels push -p build` runs it as is. No GPU: M2 and the M3 ranker run on the CPU.
+channel, the PubChem block index dataset (--pubchem-dataset), with Internet off, so
+`kaggle kernels push -p build` runs it as is. --accelerator NvidiaTeslaT4 attaches a T4 (machine_shape; also pass
+`--accelerator NvidiaTeslaT4` to `kaggle kernels push`): M2 and the forward models then run on it in float32
+(submission/v3.compute_device falls back to the CPU if CUDA does not work); the M3 ranker always runs on the CPU.
 """
 import argparse
 import ast
@@ -40,6 +42,8 @@ def main():
     parser.add_argument("--rdkit-dataset", default="metric/rdkit-2026-3-3-wheel")
     parser.add_argument("--competition", default="enveda-CASMI26-molecule-id-mass-spectra")
     parser.add_argument("--pubchem-dataset", help="Kaggle dataset with the PubChem block index (bundles with a pubchem block)")
+    parser.add_argument("--accelerator", default="none", choices=["none", "NvidiaTeslaT4"],
+                        help="Kaggle machine shape; T4 runs M2 and the forward models on the GPU")
     args = parser.parse_args()
     package = ROOT / "src" / "casmi"
     sources = {str(p.relative_to(package)).replace("\\", "/"): p.read_text(encoding="utf-8")
@@ -87,7 +91,8 @@ def main():
     notebook = {"cells": cells, "nbformat": 4, "nbformat_minor": 5, "metadata": {
         "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
         "language_info": {"name": "python", "version": "3.13"},
-        "kaggle": {"accelerator": "none", "isInternetEnabled": False, "language": "python", "sourceType": "notebook"},
+        "kaggle": {"accelerator": "none" if args.accelerator == "none" else "nvidiaTeslaT4", "isInternetEnabled": False,
+                   "language": "python", "sourceType": "notebook"},
         "casmi": {"package_sha256": digest, "modules": len(sources), "entry": "casmi.submission.v3.run"}}}
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -103,11 +108,14 @@ def main():
         owner = bundle_id.split("/")[0]
         slug = "-".join(args.kernel_title.lower().split())
         metadata = {"id": f"{owner}/{slug}", "title": args.kernel_title, "code_file": out.name, "language": "python",
-                    "kernel_type": "notebook", "is_private": True, "enable_gpu": False, "enable_tpu": False,
+                    "kernel_type": "notebook", "is_private": True, "enable_gpu": args.accelerator != "none", "enable_tpu": False,
                     "enable_internet": False, "dataset_sources": datasets,
                     "competition_sources": [args.competition], "kernel_sources": [], "model_sources": []}
+        if args.accelerator != "none":
+            metadata["machine_shape"] = args.accelerator
         (out.parent / "kernel-metadata.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
-        print(f"Wrote {out.parent / 'kernel-metadata.json'}: kernel {metadata['id']}, inputs {metadata['dataset_sources']}")
+        print(f"Wrote {out.parent / 'kernel-metadata.json'}: kernel {metadata['id']}, inputs {metadata['dataset_sources']}, "
+              f"accelerator {args.accelerator}")
 
 
 if __name__ == "__main__":
