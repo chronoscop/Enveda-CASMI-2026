@@ -2,7 +2,7 @@
 # Foundation rebuild with E twins (cv/design.py role class E: ~3,000 enveda-180 timsTOF class-2 components, so the CV
 # has timsTOF class-2 queries and models stop learning the instrument as the class). Everything that depends on the
 # folds is recomputed; finals (M2, MLP forward) are fold-independent and reused. GPU jobs run one at a time with a
-# 10-minute pause between them (user: no long uninterrupted GPU load). Run from the main tree after merging.
+# 3-minute pause between them (user: no long uninterrupted GPU load; 3 min is enough). Run from the main tree after merging.
 #   cv asset -> M1 stage 1 -> score_m1 top300 -> answer density -> M2 M5-base folds -> MLP forward folds ->
 #   bigger-GNN forward folds + final -> PubChem CV (k_f 50) -> generation -> forward CV (MLP, bigger GNN) ->
 #   M3 combined config with E twins (e-share 0.3) and the paired control without them (e-share 0).
@@ -10,7 +10,7 @@ cd /root/Enveda-CASMI-2026 || exit 1
 source .venv/bin/activate
 log() { echo "[$(date -u +%H:%M:%S)] $*"; }
 run_dir() { grep -m1 "Run directory" "$1" | awk '{print $3}'; }
-pause() { log "GPU pause 10 min"; sleep 600; }
+pause() { log "GPU pause 3 min"; sleep 180; }
 ANNOT=runs/annot_full_20261010T012540Z
 
 log "CV design asset"
