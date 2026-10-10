@@ -92,7 +92,11 @@ Kaggle 资源：notebook `chronoscop/casmi26-v3-submission`（v4 = M3 + PubChem�
 | `chain2` | 等 `m5L` → `pubchem_cv.py`（M2 = 大模型）→ `generation_cv.py` → `train_m3.py --final --baseline-m3 runs/m3_20261009T191654Z` | `runs/logs/pcx_m5L.log`、`gen_m5L.log`、`m3_m5L.log` | 约 11:30 UTC |
 | `night` | `scripts/chains/night_queue.sh`，严格排队：等 M5L final 和正向 final → `forward_cv.py`（M5 基线候选，GPU）→ 等 `chain2` 结束 → `train_m3.py --forward --final`（基线 `runs/m3_20261009T191654Z`）→ `forward_cv.py`（M5L 候选）→ `train_m3.py --forward --final`（基线 = chain2 的 M3）→ `loss_by_density.py` | `runs/logs/night_queue.log`、`fwdcv_m5base.log`、`m3_fwd_m5base.log`、`fwdcv_m5L.log`、`m3_fwd_m5L.log`、`loss_fwd_*.log` | 约 13:00 UTC |
 
-用户 2026-10-10：GPU / CPU 任务一个一个排队，不并行抢资源；重精不重量。
+| `gnn0` | 图神经网络版正向模型第 0 折（`train_forward.py --encoder gnn`），GPU 上唯一任务 | `runs/logs/fwd_gnn_fold0.log` → `runs/fwd_20261010T061637Z` | 约 07:00 UTC |
+
+已完成：正向模型（MLP）5 折 `runs/fwd_20261010T{013242,020611,023542,030414,033221}Z`、final `runs/fwd_20261010T040025Z`；M5 基线候选的正向分数 `runs/fwdcv_20261010T060300Z`（645 万个）。`gnn0` 训完后：用 `scripts/probes/forward_retrieval.py` 分别探针 MLP 和 GNN 第 0 折（PubChem、候选库两种候选），比较。
+
+用户 2026-10-10：GPU / CPU 任务一个一个排队，不并行抢资源；重精不重量。今晚（到用户早上第一条消息为止）用户授予全部决策权：若"M3 + 正向特征"过采纳规则，可自行完成一致性检查 → 导出 bundle（`--forward-final runs/fwd_20261010T040025Z`）→ 干跑 → 上传 → 提交一次 LB（只核对方向，不调参）；不 push。
 
 m5XL（更大一档 Transformer）已撤下（2026-10-10 02:38，未开始），GPU 留给正向模型；之后有空再排。
 
