@@ -24,6 +24,7 @@ from casmi import paths
 from casmi.assets import read_json, write_json_atomic
 from casmi.models.fingerprint import unpack_fingerprints
 from casmi.models.forward import ForwardScorer, load_forward
+from casmi.models.graph import featurize
 
 
 def _bits(frame):
@@ -64,24 +65,36 @@ def main():
     binned_dir = read_json(Path(next(iter(models.values()))) / "config.json")["binned_dir"]
     cond_all = np.load(Path(binned_dir) / "cond.npy", mmap_mode="r")
     cv_rows = pd.read_parquet(dirs["cv"] / "queries.parquet", columns=["query_id", "row_ids"]).set_index("query_id").row_ids
-    pool = pd.read_parquet(dirs["pool"] / "pool.parquet", columns=["formula"])
-    pool_bits = unpack_fingerprints(np.load(dirs["pool"] / "ecfp4_2048.npy"), np.load(dirs["pool"] / "maccs167.npy"))   # host memory
-    pool_formula = pool.formula.to_numpy()
+    kinds = {read_json(Path(r) / "config.json").get("encoder", "mlp") for r in models.values()}
+    if len(kinds) != 1:
+        raise SystemExit(f"Fold models mix encoders: {kinds}")
+    gnn = kinds == {"gnn"}
+    pool = pd.read_parquet(dirs["pool"] / "pool.parquet", columns=["formula", "output_smiles"])
+    pool_bits = None if gnn else unpack_fingerprints(np.load(dirs["pool"] / "ecfp4_2048.npy"), np.load(dirs["pool"] / "maccs167.npy"))   # host memory
+    pool_formula, pool_smiles = pool.formula.to_numpy(), pool.output_smiles.to_numpy()
     sources = []
     cand = pd.read_parquet(m1_run / "candidates.parquet", columns=["qidx", "pool_id"])
-    sources.append((0, cand.rename(columns={"pool_id": "id"}), None, None))
+    sources.append((0, cand.rename(columns={"pool_id": "id"}), None, None, None))
     pc = pd.read_parquet(pc_run / "candidates.parquet", columns=["qidx", "pc_id"]).rename(columns={"pc_id": "id"})
-    pc_struct = pd.read_parquet(pc_run / "structures.parquet", columns=["pc_id", "formula", "ecfp", "maccs"]).sort_values("pc_id")
-    sources.append((1, pc, _bits(pc_struct), pc_struct.formula.to_numpy()))
+    pc_struct = pd.read_parquet(pc_run / "structures.parquet", columns=["pc_id", "formula", "ecfp", "maccs", "output_smiles"]).sort_values("pc_id")
+    sources.append((1, pc, None if gnn else _bits(pc_struct), pc_struct.formula.to_numpy(), pc_struct.output_smiles.to_numpy()))
     if args.generated_run:
         gen_run = Path(args.generated_run)
         gen = pd.read_parquet(gen_run / "candidates.parquet", columns=["qidx", "gen_id"]).rename(columns={"gen_id": "id"})
-        gen_struct = pd.read_parquet(gen_run / "structures.parquet", columns=["gen_id", "formula", "ecfp", "maccs"]).sort_values("gen_id")
-        sources.append((2, gen, _bits(gen_struct), gen_struct.formula.to_numpy()))
-    by_source = [(s, dict(tuple(frame[frame.qidx.isin(queries.qidx)].groupby("qidx"))), bits, formula)
-                 for s, frame, bits, formula in sources]
+        gen_struct = pd.read_parquet(gen_run / "structures.parquet", columns=["gen_id", "formula", "ecfp", "maccs", "output_smiles"]).sort_values("gen_id")
+        sources.append((2, gen, None if gnn else _bits(gen_struct), gen_struct.formula.to_numpy(), gen_struct.output_smiles.to_numpy()))
+    by_source = [(s, dict(tuple(frame[frame.qidx.isin(queries.qidx)].groupby("qidx"))), bits, formula, smiles)
+                 for s, frame, bits, formula, smiles in sources]
+    graphs = {}   # gnn: featurized graph per SMILES (structures recur across queries)
+
+    def graph_of(smiles):
+        g = graphs.get(smiles)
+        if g is None and smiles not in graphs:
+            g = graphs[smiles] = featurize(smiles)
+        return g
     print(f"{len(queries):,} base queries in folds {sorted(models)}; candidate rows: "
-          + ", ".join(f"source {s} {sum(len(g) for g in d.values()):,}" for s, d, _, _ in by_source), flush=True)
+          + ", ".join(f"source {s} {sum(len(g) for g in d.values()):,}" for s, d, _, _, _ in by_source)
+          + f"; encoder {'gnn' if gnn else 'mlp'}", flush=True)
     results = []
     for fold, run in sorted(models.items()):
         model, vocab = load_forward(run, device)
@@ -95,15 +108,20 @@ def main():
                 for row in np.asarray(cv_rows[r.query_id], np.int64):
                     a, b = int(lib["offsets"][row]), int(lib["offsets"][row + 1])
                     spectra.append((lib["mz"][a:b], lib["intensity"][a:b], float(precursor[row]), adduct[row], cond_all[row]))
-                parts = [(source, groups[r.qidx].id.to_numpy(np.int64), bits, formula)
-                         for source, groups, bits, formula in by_source if r.qidx in groups]
+                parts = [(source, groups[r.qidx].id.to_numpy(np.int64), bits, formula, smiles)
+                         for source, groups, bits, formula, smiles in by_source if r.qidx in groups]
                 if not parts:
                     continue
-                src = np.concatenate([np.full(len(ids), s, np.int8) for s, ids, _, _ in parts])
-                ids = np.concatenate([ids for _, ids, _, _ in parts])
-                b = np.concatenate([(pool_bits if s == 0 else bits)[i] for s, i, bits, _ in parts])
-                f = np.concatenate([(pool_formula if s == 0 else formula)[i] for s, i, _, formula in parts])
-                items.append((torch.as_tensor(b, device=device).float(), list(f), spectra))
+                src = np.concatenate([np.full(len(ids), s, np.int8) for s, ids, _, _, _ in parts])
+                ids = np.concatenate([ids for _, ids, _, _, _ in parts])
+                f = np.concatenate([(pool_formula if s == 0 else formula)[i] for s, i, _, formula, _ in parts])
+                if gnn:
+                    smi = np.concatenate([(pool_smiles if s == 0 else smiles)[i] for s, i, _, _, smiles in parts])
+                    structs_in = [graph_of(x) for x in smi.tolist()]
+                else:
+                    b = np.concatenate([(pool_bits if s == 0 else bits)[i] for s, i, bits, _, _ in parts])
+                    structs_in = torch.as_tensor(b, device=device).float()
+                items.append((structs_in, list(f), spectra))
                 keys.append((r.qidx, src, ids))
             for (qidx, src, ids), (ll, cos) in zip(keys, scorer.score_many(items)):
                 results.append(pd.DataFrame({"qidx": qidx, "source": src, "id": ids, "fwd_ll": ll.astype(np.float32),
