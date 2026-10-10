@@ -91,6 +91,7 @@ Kaggle 资源：notebook `chronoscop/casmi26-v3-submission`（v4 = M3 + PubChem�
 | `fwd` | 正向模型第 1–4 折 + final（每个约 30 分钟） | `runs/logs/fwd_fold{1,2,3,4,-1}.log`（第 0 折：`runs/fwd_20261010T013242Z`） | 约 04:40 UTC |
 | `fwdm3` | 等第 4 折 → `forward_cv.py`（M5 基线的 PubChem / 生成候选）→ `train_m3.py --forward --final`，基线 `runs/m3_20261009T191654Z` | `scripts/chains/fwdm3_m5base.sh`；`runs/logs/fwdcv_m5base.log`、`m3_fwd_m5base.log` | 约 05:20 UTC |
 | `chain2` | 等 `m5L` → `pubchem_cv.py`（M2 = 大模型）→ `generation_cv.py` → `train_m3.py --final --baseline-m3 runs/m3_20261009T191654Z` | `runs/logs/pcx_m5L.log`、`gen_m5L.log`、`m3_m5L.log` | 约 11:30 UTC |
+| `fwdm3L` | 等 `chain2` → `forward_cv.py`（大模型的候选）→ `train_m3.py --forward --final --baseline-m3 <chain2 的 M3>` → `loss_by_density.py` | `scripts/chains/fwdm3_m5L.sh`；`runs/logs/fwdcv_m5L.log`、`m3_fwd_m5L.log`、`loss_fwd_m5L.log` | 约 12:30 UTC |
 
 m5XL（更大一档 Transformer）已撤下（2026-10-10 02:38，未开始），GPU 留给正向模型；之后有空再排。
 
