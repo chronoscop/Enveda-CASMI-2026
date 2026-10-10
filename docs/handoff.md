@@ -108,7 +108,7 @@ Kaggle 资源：notebook `chronoscop/casmi26-v3-submission`（v4 = M3 + PubChem�
 |---|---|
 | 结构身份 / 候选库 | `artifacts/structures/122c7d310005d68f`（改 `chem/structures.py` 要重建约 2.3 小时）/ `artifacts/pool/5af2c82e445b5e69` |
 | 谱库 + 检索视图 / CV 设计 / MLP 特征 | `artifacts/library/b9625c65ef8c5c80`（`search/96dc83a2f1175c19`）/ `artifacts/cv/ae10ec8b3e29071c` / `artifacts/binned/394d5b4a3af8a385` |
-| PubChem 索引 | v1 `artifacts/pubchem/c9945d167739e1cf`（CID 顺序，v2 的来源）；**v2 `artifacts/pubchem_blocks/8b181373709bfcbe`**（按质量排序、zlib 分块，2.2 GB）；原始 `data/external/pubchem/*.gz` 不能删 |
+| PubChem 索引 | **v2 `artifacts/pubchem_blocks/8b181373709bfcbe`**（按质量排序、zlib 分块，2.2 GB）；v1 已于 2026-10-10 删除（需要时由原始文件重建）；原始 `data/external/pubchem/*.gz` 不能删。元数据原始文件（CID-SID 等）已删，计数结果在 `runs/probes/pubchem_meta_counts` |
 | M1 缓存 | `runs/m1_20261008T190411Z`（queries / candidates / analogs、`score_top300`、`answer_density.parquet`） |
 | 指纹模型 | MLP `runs/m2_20261008T210853Z`；M5 基线 `runs/m2_20261009T031250Z`；M5 大模型 `runs/m2_20261009T151827Z`（训练中） |
 | PubChem 阶段 | MLP 版 `runs/pcx_20261009T011731Z`；M5 基线版 `runs/pcx_20261009T151827Z` |
