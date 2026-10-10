@@ -132,6 +132,9 @@ m5XL（更大一档 Transformer）已撤下（2026-10-10 02:38，未开始），
 - `train_m3.py` 的 m3_prev 在孪生视图上曾一律记 0（已修，commit 后的报告才对）；`runs/m3_20261009T191654Z` 自己报告里的 m3_prev 列不可信，正确的配对差在 experiments.md。
 - public LB 标准误约 0.04，同一批分子两次提交之差约 ±0.03。CV 构造带来的假信号要警惕：q_tims、"像不像天然产物"。
 
+- Kaggle CLI 上传数据集默认跳过子目录（`dir_mode="skip"`）：bundle 里的文件必须平铺在根目录（正向模型为 `forward_best.pt` 等）。
+- 正向模型打分一律 fp32（`ForwardScorer` 默认）：GPU bf16 与提交端 CPU fp32 会改变少量名次。
+
 ## 11. 用户偏好和工作方式（详见记忆目录）
 
 中文回复和文档；长任务给完整命令由用户来跑（用 `screen -dmS`，不用 tmux）；**用户没跑的命令要提醒，并重新贴出完整命令**；本地 commit 不用问、提交信息不加 Claude 署名行；push、Kaggle 上传和提交先问；**不按 public LB 调任何参数**；先做见效快的；时间用亚利桑那时间说；会话 60 分钟无活动会失效，用 30 分钟的 Monitor 心跳续命（到期立即重设）。
