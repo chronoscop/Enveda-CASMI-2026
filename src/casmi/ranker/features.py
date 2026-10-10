@@ -41,6 +41,11 @@ GENERATED_FEATURES = ["generated", "gen_sim", "gen_rank", "gen_edit"]
 # query and within the candidate's source. They score the candidate's own structure and formula, so they apply
 # to every source alike.
 FORWARD_FEATURES = ["fwd_ll", "fwd_cos", "fwd_gap", "fwd_rank", "fwd_gap_src", "fwd_rank_src"]
+
+
+def forward_feature_names(prefix="fwd"):
+    """FORWARD_FEATURES of a forward model whose columns start with prefix (a second model: e.g. "gfwd")."""
+    return [prefix + name[3:] for name in FORWARD_FEATURES]
 FWD_LL_FLOOR = -50.0   # a candidate whose ion formula cannot be formed under the spectrum's adduct
 FEATURES = ["s_lib", "in_lib", "lib_gap", "lib_rank", "g", "g_gap", "g_rank", "self_hybrid", "m2", "m2_gap", "m2_rank",
             "m2_z", "mass_ppm", "mass_rank", "formula_rank", "formula_size", "heavy_atoms",
@@ -121,15 +126,16 @@ def build_features(queries, candidates, analogs, pool, ecfp, m2=None, log=print)
     return f.drop(columns=["formula"])
 
 
-def add_forward_features(f, fwd_ll, fwd_cos):
-    """Add FORWARD_FEATURES to a build_features table (same row order as fwd_ll / fwd_cos)."""
+def add_forward_features(f, fwd_ll, fwd_cos, prefix="fwd"):
+    """Add forward_feature_names(prefix) to a build_features table (same row order as fwd_ll / fwd_cos)."""
+    ll_name, cos_name, gap, rank, gap_src, rank_src = forward_feature_names(prefix)
     ll = np.asarray(fwd_ll, np.float32)
-    f["fwd_ll"] = np.where(np.isneginf(ll), FWD_LL_FLOOR, ll).astype(np.float32)
-    f["fwd_cos"] = np.asarray(fwd_cos, np.float32)
-    grouped = f.groupby("qidx", sort=False)
-    f["fwd_gap"] = (grouped.fwd_ll.transform("max") - f.fwd_ll).astype(np.float32)
-    f["fwd_rank"] = grouped.fwd_ll.rank(ascending=False, method="min").astype(np.float32)
-    by_source = f.groupby(["qidx", "pubchem", "generated"], sort=False)
-    f["fwd_gap_src"] = (by_source.fwd_ll.transform("max") - f.fwd_ll).astype(np.float32)
-    f["fwd_rank_src"] = by_source.fwd_ll.rank(ascending=False, method="min").astype(np.float32)
+    f[ll_name] = np.where(np.isneginf(ll), FWD_LL_FLOOR, ll).astype(np.float32)
+    f[cos_name] = np.asarray(fwd_cos, np.float32)
+    grouped = f.groupby("qidx", sort=False)[ll_name]
+    f[gap] = (grouped.transform("max") - f[ll_name]).astype(np.float32)
+    f[rank] = grouped.rank(ascending=False, method="min").astype(np.float32)
+    by_source = f.groupby(["qidx", "pubchem", "generated"], sort=False)[ll_name]
+    f[gap_src] = (by_source.transform("max") - f[ll_name]).astype(np.float32)
+    f[rank_src] = by_source.rank(ascending=False, method="min").astype(np.float32)
     return f

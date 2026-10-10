@@ -82,3 +82,14 @@ def test_forward_features_rank_within_query_and_source():
     assert f.fwd_ll.tolist() == [-3.0, -1.0, FWD_LL_FLOOR, -2.0]
     assert f.fwd_rank.tolist() == [2.0, 1.0, 3.0, 1.0] and f.fwd_gap.tolist()[:2] == [2.0, 0.0]
     assert f.fwd_rank_src.tolist() == [1.0, 1.0, 2.0, 1.0] and f.fwd_gap_src.tolist()[0] == 0.0
+
+
+def test_second_forward_model_gets_its_own_columns():
+    import numpy as np
+    import pandas as pd
+    from casmi.ranker.features import add_forward_features, forward_feature_names
+    f = pd.DataFrame({"qidx": [0, 0], "pubchem": np.int8([0, 1]), "generated": np.int8([0, 0])})
+    add_forward_features(f, np.array([-1.0, -2.0]), np.array([0.9, 0.1]))
+    add_forward_features(f, np.array([-3.0, -0.5]), np.array([0.2, 0.8]), prefix="gfwd")
+    assert forward_feature_names("gfwd") == ["gfwd_ll", "gfwd_cos", "gfwd_gap", "gfwd_rank", "gfwd_gap_src", "gfwd_rank_src"]
+    assert f.fwd_rank.tolist() == [1.0, 2.0] and f.gfwd_rank.tolist() == [2.0, 1.0] and f.gfwd_gap.tolist() == [2.5, 0.0]
