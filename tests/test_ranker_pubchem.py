@@ -134,3 +134,19 @@ def test_query_weights_np_share_of_class_one():
     assert np.isclose(w[0], w[1:4].sum())                               # NP half of view A, the 3 others the other half
     assert np.isclose(w[:4].sum() / w.sum(), 0.15 / 0.6)                # view A's total unchanged
     assert np.allclose(module.query_weights(queries), module.query_weights(queries, a_np_share=None))
+
+
+def test_query_weights_e_twins():
+    root = Path(__file__).resolve().parents[1] / "scripts"
+    sys.path.insert(0, str(root))
+    spec = importlib.util.spec_from_file_location("train_m3", root / "train_m3.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    queries = pd.DataFrame({"view": ["A", "B", "B_pc", "C_gen", "B", "B_pc", "C_gen"],
+                            "pc_only": [False, False, False, False, True, True, True]})
+    w = module.query_weights(queries, pi=0.5, f3=0.15, e_share=0.3)
+    assert w[4] == 0                                                    # an E query's base B instance does not train
+    assert np.isclose(w[5] / (w[2] + w[5]), 0.3) and np.isclose(w[6] / (w[3] + w[6]), 0.3)
+    assert np.isclose((w[2] + w[5]) / w.sum(), 0.225 / 0.75)            # the B_pc view keeps its total weight
+    plain = queries[~queries.pc_only].drop(columns="pc_only")           # runs without E twins are unaffected
+    assert np.allclose(module.query_weights(plain, pi=0.5, f3=0.15, e_share=0.3), module.query_weights(plain, pi=0.5, f3=0.15))

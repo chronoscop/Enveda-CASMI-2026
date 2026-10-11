@@ -39,8 +39,8 @@ from casmi.assets import available_cpus, read_json, write_json_atomic
 from casmi.chem.pool import load_pool
 from casmi.evaluation.views import SELECT_F1, SELECT_F2, SELECT_F3, attach_density, markdown, markdown_paired, paired, report
 from casmi.data.library import Library
-from casmi.ranker.features import (FEATURES, FORWARD_FEATURES, GENERATED_FEATURES, PUBCHEM_FEATURES, add_forward_features, build_features,
-                                   forward_feature_names)
+from casmi.ranker.features import (FEATURES, FORWARD_FEATURES, GENERATED_FEATURES, POPULARITY_FEATURES, PUBCHEM_FEATURES,
+                                   add_forward_features, add_popularity_features, build_features, forward_feature_names)
 from casmi.ranker.pubchem import (GEN_TWIN_OFFSET, TWIN_OFFSET, extended_pool, merge_candidates, pubchem_rows, select_pubchem,
                                   view_tables)
 from casmi.retrieval.pubchem_channel import merged_rank
@@ -55,16 +55,25 @@ PARAMS = {"objective": "lambdarank", "metric": "map", "eval_at": [25], "learning
           "lambdarank_truncation_level": 30, "verbosity": -1, "seed": 0, "deterministic": True, "force_row_wise": True}
 
 
-def query_weights(queries, pi=0.0, density=None, f3=0.0, a_np_share=None):
+def query_weights(queries, pi=0.0, density=None, f3=0.0, a_np_share=None, e_share=0.0):
     """View A gets SELECT_F1, view B SELECT_F2·(1 - pi), view B_pc SELECT_F2·pi, view C_gen f3; equal within a
     view, or, with density (per query, aligned with queries), in proportion to it within B, B_pc and C_gen: the
     answers' analog-density weights of scripts/answer_density.py, so training sees classes 2 and 3 at the test's
     analog density. a_np_share: the share of view A's weight on its natural-product queries (is_np, a training
-    label used only for the weight; default: equal per query, about 10%)."""
+    label used only for the weight; default: equal per query, about 10%). E twins (pc_only, cv/design.py role class
+    E: timsTOF class-2 queries whose answer is not in COCONUT) get e_share of the B_pc and C_gen weights, equal per
+    query; their base B instances get no weight (a test molecule like them would not be in our pool)."""
     view = queries.view.to_numpy()
+    e = queries.pc_only.to_numpy(bool) if "pc_only" in queries else np.zeros(len(queries), bool)
     w = np.zeros(len(queries))
-    for name, share in (("A", SELECT_F1), ("B", SELECT_F2 * (1 - pi)), ("B_pc", SELECT_F2 * pi), ("C_gen", f3)):
-        mask = view == name
+    e_part = {name: e_share if (e & (view == name)).any() else 0.0 for name in ("B_pc", "C_gen")}
+    for name, share in (("B_pc", SELECT_F2 * pi), ("C_gen", f3)):
+        mask = (view == name) & e
+        if e_part[name]:
+            w[mask] = share * e_part[name] / mask.sum()
+    for name, share in (("A", SELECT_F1), ("B", SELECT_F2 * (1 - pi)), ("B_pc", SELECT_F2 * pi * (1 - e_part.get("B_pc", 0.0))),
+                        ("C_gen", f3 * (1 - e_part.get("C_gen", 0.0)))):
+        mask = (view == name) & ~e
         if density is not None and name != "A":
             d = np.asarray(density, np.float64)[mask]
             w[mask] = share * d / max(d.sum(), 1e-12)
@@ -207,6 +216,9 @@ def main():
     parser.add_argument("--learning-rate", type=float, help="LightGBM learning_rate (default %g)" % PARAMS["learning_rate"])
     parser.add_argument("--a-np-share", type=float, help="share of view A's training weight on natural-product queries "
                                                       "(default: equal per query)")
+    parser.add_argument("--popularity", help="PubChem popularity artifact (scripts/build_popularity.py): adds POPULARITY_FEATURES")
+    parser.add_argument("--e-share", type=float, default=0.3, help="share of the B_pc and C_gen training weights on the E twins "
+                        "(timsTOF class-2 queries of cv/design.py role class E; runs without them are unaffected)")
     parser.add_argument("--gate", action="store_true", help="also report m3_gate: the joint ranker mixed with a class-1 specialist "
                         "through a query-level gate (ranker/gate.py), fitted on the training folds only")
     parser.add_argument("--reuse-m3", help="load the fold models (fold_<k>.txt) of this M3 run instead of fitting them (same "
@@ -215,7 +227,7 @@ def main():
                         help="weight class-2 queries (B, B_pc) by their answers' analog-density weights (answer_density.py)")
     args = parser.parse_args()
     dropped = [f for f in args.drop_features.split(",") if f]
-    unknown = sorted(set(dropped) - set(FEATURES) - set(FORWARD_FEATURES) - set(forward_feature_names("gfwd")))
+    unknown = sorted(set(dropped) - set(FEATURES) - set(FORWARD_FEATURES) - set(forward_feature_names("gfwd")) - set(POPULARITY_FEATURES))
     if unknown:
         raise SystemExit(f"Unknown features: {unknown}")
     pi = args.pi if args.pubchem else 0.0
@@ -231,6 +243,8 @@ def main():
         raise SystemExit("--forward takes at most two runs")
     all_forward = [n for prefix in forward_prefixes for n in forward_feature_names(prefix)]
     used += [f for f in all_forward if f not in dropped]
+    if args.popularity:
+        used += [f for f in POPULARITY_FEATURES if f not in dropped]
     f3 = args.f3 if args.generated else 0.0
     started = time.monotonic()
     out = paths.new_run_dir("m3")
@@ -299,7 +313,7 @@ def main():
             f"candidate rows {len(merged):,}")
     queries = queries.sort_values("qidx").reset_index(drop=True)
     features = pd.read_parquet(cache) if cache.is_file() and not args.sample_queries else None
-    cached_features = [f for f in used if f not in all_forward]   # forward scores join after the cache
+    cached_features = [f for f in used if f not in all_forward and f not in POPULARITY_FEATURES]   # these join after the cache
     if features is not None and not set(cached_features) <= set(features.columns):
         log("Feature cache lacks", sorted(set(cached_features) - set(features.columns)), "- recomputing:", cache)
         features = None
@@ -328,6 +342,16 @@ def main():
             ll = np.where(found, scores.fwd_ll.to_numpy()[np.maximum(pos, 0)], np.nan)
             cos = np.where(found, scores.fwd_cos.to_numpy()[np.maximum(pos, 0)], np.nan)
             add_forward_features(features, ll, cos, prefix)
+    if args.popularity:   # PubChem popularity of each candidate's structure, by official key
+        from casmi.chem.popularity import Popularity
+        ext_keys = np.concatenate([pool.official_key.to_numpy(dtype=object)]
+                                  + ([structures.official_key.to_numpy(dtype=object)] if pc_run is not None else [])
+                                  + ([gen_structures.official_key.to_numpy(dtype=object)] if gen_run is not None else []))
+        ids, inverse = np.unique(features.pool_id.to_numpy(np.int64), return_inverse=True)
+        counts = Popularity(args.popularity).lookup(ext_keys[ids])[inverse]
+        add_popularity_features(features, counts)
+        log(f"Popularity ({Path(args.popularity).name}): candidates in PubChem {(counts[:, 0] > 0).mean():.4f}, "
+            f"answers in PubChem {(counts[features.is_answer.to_numpy(bool), 0] > 0).mean():.4f}")
     q = queries.set_index("qidx")
     features["fold"] = q.fold.reindex(features.qidx).to_numpy()
     component = q.component_id.reindex(features.qidx).to_numpy()
@@ -340,7 +364,8 @@ def main():
         density = table.reindex(queries.qidx_base).fillna(0.0).to_numpy()
         log(f"Density weights: class-2 queries with weight > 0: {(density > 0).sum():,}; effective n in view B "
             f"{density[queries.view.eq('B').to_numpy()].sum() ** 2 / max((density[queries.view.eq('B').to_numpy()] ** 2).sum(), 1e-12):,.0f}")
-    weights_by_q = pd.Series(query_weights(queries, pi, density, f3, args.a_np_share), index=queries.qidx.to_numpy())
+    weights_by_q = pd.Series(query_weights(queries, pi, density, f3, args.a_np_share, args.e_share), index=queries.qidx.to_numpy())
+    has_answer &= weights_by_q.reindex(features.qidx).to_numpy() > 0      # weightless queries (E base instances) do not train
     ranks = pd.Series(0, index=queries.qidx.to_numpy(), dtype=np.int64)
     top1 = pd.Series(-1, index=queries.qidx.to_numpy(), dtype=np.int64)
     importance, best_iterations = [], {}
@@ -448,7 +473,7 @@ def main():
     write_json_atomic(out / "config.json", {"m1_run": str(m1_run), "m1_tag": args.m1_tag, "m2_run": args.m2_run,
                                             "features": used, "dropped": dropped, "params": dict(PARAMS, **overrides), "dev_percent": DEV_PERCENT,
                                             "weights": {"f1": SELECT_F1, "f2": SELECT_F2, "pi": pi, "density": bool(args.density_weights),
-                                                        "a_np_share": args.a_np_share},
+                                                        "a_np_share": args.a_np_share, "e_share": args.e_share},
                                             "generated": ({"run": str(gen_run), "f3": f3, "n_pc": int(len(structures))}
                                                           if gen_run is not None else None),
                                             "pubchem": ({"run": str(pc_run), "k_m2": args.pc_k_m2, "k_g": args.pc_k_g, "k_f": pc_k_f,
@@ -456,7 +481,7 @@ def main():
                                                         if pc_run is not None else None),
                                             "forward": ({"run": forward_runs[0], **({"run2": forward_runs[1]} if len(forward_runs) > 1 else {})}
                                                         if forward_runs else None),
-                                            "baseline_m3": args.baseline_m3, **run_cv.git_state()})
+                                            "popularity": args.popularity, "baseline_m3": args.baseline_m3, **run_cv.git_state()})
     print(text, flush=True)
 
 

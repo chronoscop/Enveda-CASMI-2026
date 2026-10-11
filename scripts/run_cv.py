@@ -130,6 +130,7 @@ def run_m0(cfg, dirs, folds, max_b_other, out):
             answer = code.get(q.official_key, -1)
             record = {"query_id": q.query_id, "role_seed": role_seed, "fold": fold, "view": q.view,
                       "official_key": q.official_key, "component_id": q.component_id, "is_np": q.is_np,
+                      "pc_only": bool(getattr(q, "pc_only", False)),
                       "query_lib": q.query_lib, "query_instrument": q.query_instrument, "n_spectra": q.n_spectra,
                       "mass": q.mass}
             for method in METHODS:
@@ -244,7 +245,8 @@ def run_m1(cfg, dirs, folds, max_b_other, out, params, sample=0):
             mass_order = ids[np.lexsort((ids, ranked.mass_ppm))]
             q_records.append({"qidx": qidx, "query_id": q.query_id, "role_seed": int(role_seed), "fold": int(fold),
                               "view": q.view, "official_key": q.official_key, "component_id": q.component_id,
-                              "is_np": bool(q.is_np), "query_lib": q.query_lib, "query_instrument": q.query_instrument,
+                              "is_np": bool(q.is_np), "pc_only": bool(getattr(q, "pc_only", False)),
+                              "query_lib": q.query_lib, "query_instrument": q.query_instrument,
                               "n_spectra": int(q.n_spectra), "mass": float(q.mass), "answer_pool_id": int(answer),
                               "rank_mass": position(mass_order, answer), "rank_library": position(ids, answer),
                               "s_star": float(ranked.library_sim[0]) if len(ids) else 0.0,

@@ -140,19 +140,28 @@ def summarize(frame, rank_column, reps=2000):
     return out
 
 
+def _e(f):
+    """E-twin rows (cv/design.py role class E: enveda-180 timsTOF class-2 queries whose answer is not in COCONUT)."""
+    return f.pc_only.astype(bool) if "pc_only" in f else pd.Series(False, index=f.index)
+
+
+# The B, B_pc and C_gen subsets leave the E twins out, so they and the calibrated composite mean what they meant
+# before E existed; E_pc / E_gen report the E twins (answer only through PubChem / only through generation).
 SUBSETS = {
     "A_all": lambda f: f.view.eq("A"),
     "A_np": lambda f: f.view.eq("A") & f.is_np,
     "A_e180": lambda f: f.view.eq("A") & f.query_lib.eq("enveda-180"),
-    "B_tims_np": lambda f: f.view.eq("B") & f.is_np & f.query_instrument.eq("timstof"),
-    "B_tims": lambda f: f.view.eq("B") & f.query_instrument.eq("timstof"),
-    "B_other": lambda f: f.view.eq("B") & f.query_instrument.ne("timstof"),
-    "B_pc_tims_np": lambda f: f.view.eq("B_pc") & f.is_np & f.query_instrument.eq("timstof"),
-    "B_pc_tims": lambda f: f.view.eq("B_pc") & f.query_instrument.eq("timstof"),
-    "B_pc_other": lambda f: f.view.eq("B_pc") & f.query_instrument.ne("timstof"),
-    "C_gen_tims_np": lambda f: f.view.eq("C_gen") & f.is_np & f.query_instrument.eq("timstof"),
-    "C_gen_tims": lambda f: f.view.eq("C_gen") & f.query_instrument.eq("timstof"),
-    "C_gen_other": lambda f: f.view.eq("C_gen") & f.query_instrument.ne("timstof"),
+    "B_tims_np": lambda f: f.view.eq("B") & f.is_np & f.query_instrument.eq("timstof") & ~_e(f),
+    "B_tims": lambda f: f.view.eq("B") & f.query_instrument.eq("timstof") & ~_e(f),
+    "B_other": lambda f: f.view.eq("B") & f.query_instrument.ne("timstof") & ~_e(f),
+    "B_pc_tims_np": lambda f: f.view.eq("B_pc") & f.is_np & f.query_instrument.eq("timstof") & ~_e(f),
+    "B_pc_tims": lambda f: f.view.eq("B_pc") & f.query_instrument.eq("timstof") & ~_e(f),
+    "B_pc_other": lambda f: f.view.eq("B_pc") & f.query_instrument.ne("timstof") & ~_e(f),
+    "C_gen_tims_np": lambda f: f.view.eq("C_gen") & f.is_np & f.query_instrument.eq("timstof") & ~_e(f),
+    "C_gen_tims": lambda f: f.view.eq("C_gen") & f.query_instrument.eq("timstof") & ~_e(f),
+    "C_gen_other": lambda f: f.view.eq("C_gen") & f.query_instrument.ne("timstof") & ~_e(f),
+    "E_pc": lambda f: f.view.eq("B_pc") & _e(f),
+    "E_gen": lambda f: f.view.eq("C_gen") & _e(f),
 }
 
 

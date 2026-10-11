@@ -14,7 +14,7 @@ import pandas as pd
 
 from ..retrieval.analog import bundle_analogs
 from ..retrieval.m1 import m2_candidate_scores
-from .features import add_forward_features, build_features
+from .features import add_forward_features, add_popularity_features, build_features
 from .pubchem import extended_pool, merge_candidates, pubchem_rows, structures_from_records
 
 
@@ -50,15 +50,17 @@ def m3_tables(m1, bundles, analog_rows, analog_sims, bundle_logits, instruments,
     return queries, candidates, analogs, (np.concatenate(m2_parts) if m2_parts else np.zeros(0, np.float32))
 
 
-def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward=None, forward2=None):
+def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward=None, forward2=None, popularity=None):
     """Ranked pool ids per query (list aligned with queries.qidx) and the feature table. forward / forward2: (ll, cosine)
     arrays aligned with candidates (models/forward.py ForwardScorer) when the ranker uses FORWARD_FEATURES (fwd_*) /
-    the second forward model's gfwd_* features."""
+    the second forward model's gfwd_* features; popularity: [len(candidates), 3] PubChem counts (POPULARITY_FEATURES)."""
     features = build_features(queries, candidates, analogs, pool, ecfp, m2, log=lambda *a, **k: None)
     if forward is not None:
         add_forward_features(features, *forward)
     if forward2 is not None:
         add_forward_features(features, *forward2, prefix="gfwd")
+    if popularity is not None:
+        add_popularity_features(features, popularity)
     scores = model.predict(features[used]) if len(features) else np.zeros(0)
     order = np.lexsort((features.pool_id.to_numpy(), features.mass_ppm.to_numpy(), -scores, features.qidx.to_numpy()))
     ordered = features.iloc[order]

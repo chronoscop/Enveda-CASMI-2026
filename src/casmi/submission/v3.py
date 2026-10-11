@@ -115,6 +115,36 @@ def compute_device():
     return _DEVICE
 
 
+def find_popularity(popularity_config, popularity_dir=None):
+    """The PubChem popularity table (scripts/build_popularity.py) the bundle was built with: popularity_dir, else an
+    attached Kaggle dataset, else the local artifact directory. Its manifest key and file SHA256s must match the bundle."""
+    from ..chem.pubchem_blocks import file_sha256
+    key = popularity_config["key"]
+    if popularity_dir:
+        candidates = [Path(popularity_dir)]
+    else:
+        kaggle = Path("/kaggle/input")
+        candidates = sorted({p.parent for p in kaggle.rglob("counts.npy")}) if kaggle.is_dir() else []
+        candidates.append(paths.artifacts_dir() / "pubchem_popularity" / key)
+    for directory in candidates:
+        manifest = directory / "manifest.json"
+        if not manifest.is_file() or json.loads(manifest.read_text(encoding="utf-8")).get("key") != key:
+            continue
+        bad = [name for name, digest in popularity_config["sha256"].items() if file_sha256(directory / name) != digest]
+        if bad:
+            raise AssertionError(f"Popularity table {directory}: files differ from the bundle's record: {bad}")
+        return directory
+    raise FileNotFoundError(f"No popularity table with key {key} (looked in {[str(c) for c in candidates]})")
+
+
+def _popularity_counts(config, popularity_dir, candidates, keys):
+    """[len(candidates), 3] PubChem counts of each candidate row's structure (keys: official key per extended pool id)."""
+    from ..chem.popularity import Popularity
+    table = Popularity(find_popularity(config["popularity"], popularity_dir))
+    ids, inverse = np.unique(candidates.pool_id.to_numpy(np.int64), return_inverse=True)
+    return table.lookup(np.asarray(keys, dtype=object)[ids])[inverse]
+
+
 def m2_logits(bundle, m2_config, test, curated):
     """Per-spectrum M2 logits of the test spectra (compute_device, float32): binned features + MLP
     (models/features.py), or peak tokens + transformer (models/transformer.py, M5) with the run's peak cap and floor."""
@@ -205,7 +235,7 @@ def validate_submission(submission, test, top_k=25):
 
 
 def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tmp/casmi_work", top_k=25,
-        threads=None, mask_test_structures=False, mask_test_pool=False, pubchem_dir=None):
+        threads=None, mask_test_structures=False, mask_test_pool=False, pubchem_dir=None, popularity_dir=None):
     import numba
     timings, started = {}, time.monotonic()
     out_dir, work = Path(out_dir), Path(work_dir)
@@ -330,8 +360,14 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                 forward2 = forward_candidate_scores(_forward_scorer(bundle, config["forward2"]), merged, molecule_rows, curated,
                                                     *_forward_inputs(test), pool, extra, fingerprints)
                 timings["forward2_seconds"] = round(time.monotonic() - t_fwd, 1)
+            popularity = None
+            if "popularity" in config:   # PubChem popularity of every candidate (POPULARITY_FEATURES)
+                t_pop = time.monotonic()
+                popularity = _popularity_counts(config, popularity_dir, merged, np.concatenate(
+                    [pool.official_key.to_numpy(dtype=object)] + [e.official_key.to_numpy(dtype=object) for e in extra]))
+                timings["popularity_seconds"] = round(time.monotonic() - t_pop, 1)
             orders, _ = m3_orders(booster, config["m3"]["features"], queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, forward,
-                                  forward2)
+                                  forward2, popularity)
             gen_count = len(generated) if generated is not None else None
             smiles = np.concatenate([smiles] + [e.output_smiles.to_numpy() for e in extra])
             keys = np.concatenate([keys] + [e.official_key.to_numpy() for e in extra])
@@ -342,7 +378,9 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                 forward = forward_candidate_scores(_forward_scorer(bundle, config["forward"]), tables[1], molecule_rows, curated,
                                                    *_forward_inputs(test), pool, [], fingerprints)
                 timings["forward_seconds"] = round(time.monotonic() - t_fwd, 1)
-            orders, _ = m3_orders(booster, config["m3"]["features"], *tables, pool, fingerprints["ecfp"], forward)
+            popularity = (_popularity_counts(config, popularity_dir, tables[1], pool.official_key.to_numpy(dtype=object))
+                          if "popularity" in config else None)
+            orders, _ = m3_orders(booster, config["m3"]["features"], *tables, pool, fingerprints["ecfp"], forward, None, popularity)
         m3_lists = dict(zip(rows_by_molecule.keys(), zip(orders, tables[0].to_dict("records"))))
         if pc_diagnostics is not None:
             pc_diagnostics = dict(zip(rows_by_molecule.keys(), pc_diagnostics))

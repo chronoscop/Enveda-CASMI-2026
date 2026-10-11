@@ -47,8 +47,19 @@ def test_roles_bundles_and_masks():
     assert s.loc["NPKEY000000001", "role_class"] == "np_swap"
     assert {s.loc["NPKEY000000001", "role_0"], s.loc["NPKEY000000001", "role_1"]} == {"A", "B"}
     assert s.loc["SYNTH000000002", "role_0"] == "A" and s.loc["COCO0000000003", "role_0"] == "B"
-    for key in ("SYNTH000000004", "GNPS0000000005", "SYNTH000000006"):
-        assert s.loc[key, "role_0"] == "" and s.loc[key, "role_1"] == ""
+    assert s.loc["GNPS0000000005", "role_0"] == "" and s.loc["GNPS0000000005", "role_1"] == ""
+    # E: enveda-180 timsTOF structures without another role are class-2 queries on timsTOF whose answer is not in
+    # COCONUT (pc_only: only their PubChem / generation twins count); without E they have no role.
+    for key in ("SYNTH000000004", "SYNTH000000006"):
+        assert s.loc[key, "role_class"] == "E" and s.loc[key, "role_0"] == "B" and s.loc[key, "pc_only"]
+    assert not s.loc[["NPKEY000000001", "SYNTH000000002", "COCO0000000003"], "pc_only"].any()
+    e_queries = queries[queries.pc_only]
+    assert set(e_queries.official_key) == {"SYNTH000000004", "SYNTH000000006"} and e_queries.query_instrument.eq("timstof").all()
+    plain, plain_queries, _ = build_design(meta, POOL, n_folds=5, seed=1, e_components=0)
+    p_ = plain.set_index("official_key")
+    assert p_.loc["SYNTH000000004", "role_0"] == "" and not plain_queries.pc_only.any()
+    for key in ("NPKEY000000001", "SYNTH000000002", "COCO0000000003"):   # E components do not move the other folds
+        assert p_.loc[key, "fold"] == s.loc[key, "fold"]
     # Role seed 1 re-evaluates only the swapped NP component.
     assert set(queries[queries.role_seed == 1].official_key) == {"NPKEY000000001"}
     for q in queries.itertuples():
