@@ -97,7 +97,10 @@ def test_fragment_store_subset_matches_direct_flatten():
     smis = ["CCOC(C)=O", "c1ccccc1O", "CCN", "CC(=O)Nc1ccc(O)cc1"]
     sets = [fragment_sets(s) for s in smis]
     whole = FragmentStore.flatten(sets)
-    for positions in ([2, 0], [3], [0, 1, 2, 3], [1, 3]):
+    sets.insert(2, fragment_sets("[Fe]"))      # structures without pieces, also at the end
+    sets.append(fragment_sets("[Fe]"))
+    whole = FragmentStore.flatten(sets)
+    for positions in ([2, 0], [3], [0, 1, 2, 3, 4, 5], [1, 3], [1, 2, 4, 5], [2], [5]):
         sub = FragmentStore.subset(whole, positions)
         direct = FragmentStore.flatten([sets[i] for i in positions])
         for x, y in zip(sub, direct):

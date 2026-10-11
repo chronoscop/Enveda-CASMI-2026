@@ -110,6 +110,14 @@ class FragmentStore:
         """The flat arrays (flatten) of the structures at positions (in that order) of a larger flat set."""
         n_frag, sizes, atoms, counts = (np.asarray(x) for x in flat)
         positions = np.asarray(positions, np.int64)
+        if len(positions) and (np.diff(positions) > 0).all():   # sorted and unique: whole structures by masks (low memory)
+            keep = np.zeros(len(n_frag), bool)
+            keep[positions] = True
+            piece_keep = np.repeat(keep, n_frag)
+            owner = np.repeat(np.arange(len(n_frag), dtype=np.int32), n_frag)
+            atoms_per_structure = np.bincount(owner, weights=sizes, minlength=len(n_frag)).astype(np.int64)
+            del owner
+            return n_frag[positions], sizes[piece_keep], atoms[np.repeat(keep, atoms_per_structure)], counts[piece_keep]
         piece_start = np.concatenate(([0], np.cumsum(n_frag)))
         atom_start = np.concatenate(([0], np.cumsum(sizes)))
         k = n_frag[positions].astype(np.int64)
