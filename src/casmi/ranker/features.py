@@ -49,6 +49,25 @@ FORWARD_FEATURES = ["fwd_ll", "fwd_cos", "fwd_gap", "fwd_rank", "fwd_gap_src", "
 POPULARITY_FEATURES = ["pop_sid", "pop_syn", "pop_pmid", "pop_gap", "pop_rank", "pop_rank_src"]
 
 
+# With substructure explainability (train_m3.py --fragments; chem/fragments.py, scripts/fragment_cv.py): the share of the
+# bundle's peak intensity and of its peaks that the candidate's own 1-2 bond cleavage fragments explain, and the rank / gap of
+# the intensity share within the query and within the candidate's source.
+FRAGMENT_FEATURES = ["msf_expl", "msf_npk", "msf_gap", "msf_rank", "msf_rank_src"]
+
+
+def add_fragment_features(f, expl, npk):
+    """Add FRAGMENT_FEATURES to a build_features table (expl / npk aligned with its rows; NaN = not computed -> 0)."""
+    e = np.nan_to_num(np.asarray(expl, np.float32))
+    f["msf_expl"], f["msf_npk"] = e, np.nan_to_num(np.asarray(npk, np.float32))
+    score = pd.Series(e, index=f.index)
+    grouped = score.groupby(f.qidx.to_numpy(), sort=False)
+    f["msf_gap"] = (grouped.transform("max") - score).astype(np.float32).to_numpy()
+    f["msf_rank"] = grouped.rank(ascending=False, method="min").astype(np.float32).to_numpy()
+    by_source = score.groupby([f.qidx.to_numpy(), f.pubchem.to_numpy(), f.generated.to_numpy()], sort=False)
+    f["msf_rank_src"] = by_source.rank(ascending=False, method="min").astype(np.float32).to_numpy()
+    return f
+
+
 def add_popularity_features(f, counts):
     """Add POPULARITY_FEATURES to a build_features table; counts: [len(f), 3] n_sid, n_syn, n_pmid (same row order)."""
     c = np.log1p(np.asarray(counts, np.float64)).astype(np.float32)
