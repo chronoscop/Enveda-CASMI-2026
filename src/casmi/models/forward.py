@@ -165,23 +165,27 @@ class ForwardFragGNN(ForwardGNN):
     piece of the candidate left by one or two bond cleavages (chem/fragments.fragment_sets) gets, per hydrogen shift, a
     score from its atoms' graph states (mean inside, mean outside, size) and the spectrum (graph vector, ion formula,
     condition). A vocabulary entry that some piece's ion formula reaches (the product entry, else the complementary loss
-    entry) adds to its logit the log-mean-exp of those pieces' scores (bounded by bound * tanh); an entry no piece reaches
-    adds a learned, spectrum-dependent penalty instead. With all route weights at zero the model equals the gnn model, and
-    the penalty has a gradient from the first step (the first version mixed exp(route + gamma) into the probabilities and
-    collapsed: it pushed every piece score to about -1,400 within one epoch and never recovered). Isomers that cannot form
-    the observed fragments by such cleavages are penalized. Probe 2026-10-11: 1-2 bond pieces explain 51-56% of the
-    answer's spectrum intensity against 29-32% for the other PubChem candidates."""
+    entry) adds to its logit the log-mean-exp of those pieces' scores (bounded by bound * tanh); other entries add nothing,
+    so the scores are relative to the unreachable entries (a separate penalty for those is a per-row constant under the
+    softmax: in version 2 it drifted to +9.6 and dragged the scores into the tanh saturation at +9.9). With all route
+    weights at zero the model equals the gnn model. Version 1 mixed exp(route + gamma) into the probabilities and
+    collapsed (every piece score near -1,400 after one epoch). Isomers that cannot form the observed fragments by such
+    cleavages lose probability there. Probe 2026-10-11: 1-2 bond pieces explain 51-56% of the answer's spectrum intensity
+    against 29-32% for the other PubChem candidates."""
     encoder_kind = "gnnfrag"
 
-    def __init__(self, n_extra, n_out, dim=384, layers=6, hidden=2048, head_layers=2, dropout=0.1, frag_dim=128, frag_hidden=512):
+    def __init__(self, n_extra, n_out, dim=384, layers=6, hidden=2048, head_layers=2, dropout=0.1, frag_dim=128, frag_hidden=512,
+                 version=3):
         super().__init__(n_extra, n_out, dim, layers, hidden, head_layers, dropout)
+        self.version = version   # 2: plus a spectrum-dependent penalty of unreachable entries (kept to load its runs)
         self.node_proj = nn.Linear(dim, frag_dim)
         self.frag_mlp = nn.Sequential(nn.Linear(2 * frag_dim + 1, frag_hidden), nn.SiLU(), nn.Linear(frag_hidden, frag_dim))
         self.spec_mlp = nn.Sequential(nn.Linear(dim + n_extra, frag_hidden), nn.SiLU(), nn.Linear(frag_hidden, frag_dim))
         self.shift = nn.Embedding(N_SHIFT, frag_dim)
         self.shift_bias = nn.Parameter(torch.zeros(N_SHIFT))
-        self.unreach = nn.Linear(frag_dim, 1)   # penalty of entries no piece reaches, from the spectrum vector
-        for layer in (self.frag_mlp[-1], self.spec_mlp[-1], self.unreach):   # start exactly at the gnn model
+        if version == 2:
+            self.unreach = nn.Linear(frag_dim, 1)
+        for layer in (self.frag_mlp[-1], self.spec_mlp[-1], *([self.unreach] if version == 2 else [])):   # start at the gnn model
             nn.init.zeros_(layer.weight)
             nn.init.zeros_(layer.bias)
         self.bound = 10.0
@@ -236,7 +240,8 @@ class ForwardFragGNN(ForwardGNN):
             z = torch.ones(len(ion), dtype=torch.long, device=ion.device)
         psi = self.spec_mlp(h)
         reach = self.route(emb, psi, ion, z)
-        return base + torch.where(torch.isfinite(reach), reach, self.unreach(psi).float())
+        other = self.unreach(psi).float().expand_as(reach) if self.version == 2 else torch.zeros_like(reach)
+        return base + torch.where(torch.isfinite(reach), reach, other)
 
     @staticmethod
     def _lookup(table, code):
@@ -458,7 +463,8 @@ def load_forward(run_dir, device, weights="best.pt", vocab="vocab.npz"):
     vocabulary = Vocabulary(v["product"], v["loss"])
     if ckpt.get("encoder", "mlp") == "gnnfrag":
         model = ForwardFragGNN(ckpt["n_extra"], ckpt["k"], ckpt["dim"], ckpt["gnn_layers"], ckpt["hidden"], ckpt["layers"],
-                               ckpt["dropout"], ckpt.get("frag_dim", 128), ckpt.get("frag_hidden", 512)).to(device)
+                               ckpt["dropout"], ckpt.get("frag_dim", 128), ckpt.get("frag_hidden", 512),
+                               version=2 if "unreach.weight" in ckpt["model"] else 3).to(device)
         model.load_state_dict(ckpt["model"])
         return model.set_vocab(vocabulary).eval(), vocabulary
     if ckpt.get("encoder", "mlp") == "gnn":
