@@ -78,10 +78,16 @@ def main():
     needed = np.unique(lib_pool[np.r_[train_rows, dev_rows]])
     print(f"fold {args.fold}: train {len(train_rows):,} spectra ({len(np.unique(lib_pool[train_rows])):,} structures), "
           f"dev {len(dev_rows):,}; window size median {int(np.median((w_hi - w_lo)[needed]))}", flush=True)
-    graphs = [None] * len(pool)
-    smiles = pool.output_smiles.to_numpy()
-    for i in np.unique(np.concatenate([order[w_lo[j]:w_hi[j]] for j in needed])):   # structures and their window isomers
-        graphs[i] = featurize(smiles[i])
+    cache = paths.repo_root() / "artifacts" / "pool_graphs" / f"{dirs['pool'].name}.pkl"   # scripts/build_pool_graphs.py
+    if cache.is_file():
+        import pickle
+        with open(cache, "rb") as handle:
+            graphs = pickle.load(handle)
+    else:
+        graphs = [None] * len(pool)
+        smiles = pool.output_smiles.to_numpy()
+        for i in np.unique(np.concatenate([order[w_lo[j]:w_hi[j]] for j in needed])):   # structures and their window isomers
+            graphs[i] = featurize(smiles[i])
     store = GraphStore(graphs, device)
     print(f"graphs ready; {(time.monotonic() - started) / 60:.1f} min", flush=True)
     mz, inten, count = peak_arrays(np.load(dirs["library"] / "mz.npy"), np.load(dirs["library"] / "intensity.npy"),
