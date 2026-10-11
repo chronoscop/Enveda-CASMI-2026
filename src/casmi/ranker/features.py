@@ -43,6 +43,25 @@ GENERATED_FEATURES = ["generated", "gen_sim", "gen_rank", "gen_edit"]
 FORWARD_FEATURES = ["fwd_ll", "fwd_cos", "fwd_gap", "fwd_rank", "fwd_gap_src", "fwd_rank_src"]
 
 
+# With PubChem popularity (train_m3.py --popularity; chem/popularity.py): log counts of depositions, filtered synonyms and
+# PubMed links summed over the CIDs of the candidate's InChIKey14 (0 when not in PubChem), and the rank / gap of their sum
+# (depositions + synonyms) within the query and within the candidate's source. A prior over which structures get measured.
+POPULARITY_FEATURES = ["pop_sid", "pop_syn", "pop_pmid", "pop_gap", "pop_rank", "pop_rank_src"]
+
+
+def add_popularity_features(f, counts):
+    """Add POPULARITY_FEATURES to a build_features table; counts: [len(f), 3] n_sid, n_syn, n_pmid (same row order)."""
+    c = np.log1p(np.asarray(counts, np.float64)).astype(np.float32)
+    f["pop_sid"], f["pop_syn"], f["pop_pmid"] = c[:, 0], c[:, 1], c[:, 2]
+    score = pd.Series(c[:, 0] + c[:, 1], index=f.index)
+    grouped = score.groupby(f.qidx.to_numpy(), sort=False)
+    f["pop_gap"] = (grouped.transform("max") - score).astype(np.float32).to_numpy()
+    f["pop_rank"] = grouped.rank(ascending=False, method="min").astype(np.float32).to_numpy()
+    by_source = score.groupby([f.qidx.to_numpy(), f.pubchem.to_numpy(), f.generated.to_numpy()], sort=False)
+    f["pop_rank_src"] = by_source.rank(ascending=False, method="min").astype(np.float32).to_numpy()
+    return f
+
+
 def forward_feature_names(prefix="fwd"):
     """FORWARD_FEATURES of a forward model whose columns start with prefix (a second model: e.g. "gfwd")."""
     return [prefix + name[3:] for name in FORWARD_FEATURES]

@@ -39,8 +39,8 @@ from casmi.assets import available_cpus, read_json, write_json_atomic
 from casmi.chem.pool import load_pool
 from casmi.evaluation.views import SELECT_F1, SELECT_F2, SELECT_F3, attach_density, markdown, markdown_paired, paired, report
 from casmi.data.library import Library
-from casmi.ranker.features import (FEATURES, FORWARD_FEATURES, GENERATED_FEATURES, PUBCHEM_FEATURES, add_forward_features, build_features,
-                                   forward_feature_names)
+from casmi.ranker.features import (FEATURES, FORWARD_FEATURES, GENERATED_FEATURES, POPULARITY_FEATURES, PUBCHEM_FEATURES,
+                                   add_forward_features, add_popularity_features, build_features, forward_feature_names)
 from casmi.ranker.pubchem import (GEN_TWIN_OFFSET, TWIN_OFFSET, extended_pool, merge_candidates, pubchem_rows, select_pubchem,
                                   view_tables)
 from casmi.retrieval.pubchem_channel import merged_rank
@@ -216,6 +216,7 @@ def main():
     parser.add_argument("--learning-rate", type=float, help="LightGBM learning_rate (default %g)" % PARAMS["learning_rate"])
     parser.add_argument("--a-np-share", type=float, help="share of view A's training weight on natural-product queries "
                                                       "(default: equal per query)")
+    parser.add_argument("--popularity", help="PubChem popularity artifact (scripts/build_popularity.py): adds POPULARITY_FEATURES")
     parser.add_argument("--e-share", type=float, default=0.3, help="share of the B_pc and C_gen training weights on the E twins "
                         "(timsTOF class-2 queries of cv/design.py role class E; runs without them are unaffected)")
     parser.add_argument("--gate", action="store_true", help="also report m3_gate: the joint ranker mixed with a class-1 specialist "
@@ -226,7 +227,7 @@ def main():
                         help="weight class-2 queries (B, B_pc) by their answers' analog-density weights (answer_density.py)")
     args = parser.parse_args()
     dropped = [f for f in args.drop_features.split(",") if f]
-    unknown = sorted(set(dropped) - set(FEATURES) - set(FORWARD_FEATURES) - set(forward_feature_names("gfwd")))
+    unknown = sorted(set(dropped) - set(FEATURES) - set(FORWARD_FEATURES) - set(forward_feature_names("gfwd")) - set(POPULARITY_FEATURES))
     if unknown:
         raise SystemExit(f"Unknown features: {unknown}")
     pi = args.pi if args.pubchem else 0.0
@@ -242,6 +243,8 @@ def main():
         raise SystemExit("--forward takes at most two runs")
     all_forward = [n for prefix in forward_prefixes for n in forward_feature_names(prefix)]
     used += [f for f in all_forward if f not in dropped]
+    if args.popularity:
+        used += [f for f in POPULARITY_FEATURES if f not in dropped]
     f3 = args.f3 if args.generated else 0.0
     started = time.monotonic()
     out = paths.new_run_dir("m3")
@@ -310,7 +313,7 @@ def main():
             f"candidate rows {len(merged):,}")
     queries = queries.sort_values("qidx").reset_index(drop=True)
     features = pd.read_parquet(cache) if cache.is_file() and not args.sample_queries else None
-    cached_features = [f for f in used if f not in all_forward]   # forward scores join after the cache
+    cached_features = [f for f in used if f not in all_forward and f not in POPULARITY_FEATURES]   # these join after the cache
     if features is not None and not set(cached_features) <= set(features.columns):
         log("Feature cache lacks", sorted(set(cached_features) - set(features.columns)), "- recomputing:", cache)
         features = None
@@ -339,6 +342,16 @@ def main():
             ll = np.where(found, scores.fwd_ll.to_numpy()[np.maximum(pos, 0)], np.nan)
             cos = np.where(found, scores.fwd_cos.to_numpy()[np.maximum(pos, 0)], np.nan)
             add_forward_features(features, ll, cos, prefix)
+    if args.popularity:   # PubChem popularity of each candidate's structure, by official key
+        from casmi.chem.popularity import Popularity
+        ext_keys = np.concatenate([pool.official_key.to_numpy(dtype=object)]
+                                  + ([structures.official_key.to_numpy(dtype=object)] if pc_run is not None else [])
+                                  + ([gen_structures.official_key.to_numpy(dtype=object)] if gen_run is not None else []))
+        ids, inverse = np.unique(features.pool_id.to_numpy(np.int64), return_inverse=True)
+        counts = Popularity(args.popularity).lookup(ext_keys[ids])[inverse]
+        add_popularity_features(features, counts)
+        log(f"Popularity ({Path(args.popularity).name}): candidates in PubChem {(counts[:, 0] > 0).mean():.4f}, "
+            f"answers in PubChem {(counts[features.is_answer.to_numpy(bool), 0] > 0).mean():.4f}")
     q = queries.set_index("qidx")
     features["fold"] = q.fold.reindex(features.qidx).to_numpy()
     component = q.component_id.reindex(features.qidx).to_numpy()
@@ -468,7 +481,7 @@ def main():
                                                         if pc_run is not None else None),
                                             "forward": ({"run": forward_runs[0], **({"run2": forward_runs[1]} if len(forward_runs) > 1 else {})}
                                                         if forward_runs else None),
-                                            "baseline_m3": args.baseline_m3, **run_cv.git_state()})
+                                            "popularity": args.popularity, "baseline_m3": args.baseline_m3, **run_cv.git_state()})
     print(text, flush=True)
 
 
