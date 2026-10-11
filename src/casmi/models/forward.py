@@ -215,7 +215,7 @@ class ForwardFragGNN(ForwardGNN):
         feats = torch.cat([inside / size[:, None], (total[f_owner] - inside) / (whole - size).clamp_min(1.0)[:, None],
                            torch.log(size / whole)[:, None]], dim=1)
         n_frag = torch.bincount(f_owner, minlength=n)
-        return FragEmb(pooled[inverse], inverse, torch.cumsum(n_frag, 0) - n_frag, n_frag, self.frag_mlp(feats), fstore.counts[frag])
+        return FragEmb(pooled[inverse], inverse, torch.cumsum(n_frag, 0) - n_frag, n_frag, self.frag_mlp(feats), fstore.counts[frag].long())
 
     def head_logits(self, emb, ion, cond, z=None):
         h = torch.cat([emb.pooled, ion_features(ion), cond], dim=1)

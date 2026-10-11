@@ -90,18 +90,29 @@ class FragmentStore:
     """Fragment sets of many structures (chem/fragments.fragment_sets; atom indices local to the structure's graph) as
     flat arrays on the device, parallel to a GraphStore of the same structures."""
 
-    def __init__(self, sets, device):
-        n_frag = np.array([len(s[1]) - 1 for s in sets], np.int64)
-        sizes = np.concatenate([np.diff(s[1]).astype(np.int64) for s in sets]) if sets else np.zeros(0, np.int64)
+    def __init__(self, sets, device, flat=None):
+        """sets: fragment_sets results, or None with flat = (n_frag per structure, piece sizes, atoms, counts) (flatten)."""
+        if flat is None:
+            flat = self.flatten(sets)
+        n_frag, sizes, atoms, counts = flat
+        n_frag, sizes = np.asarray(n_frag, np.int64), np.asarray(sizes, np.int64)
+        # compact dtypes on the device (tens of millions of pieces); batch() widens what it returns
         self.frag_start = torch.as_tensor(np.concatenate(([0], np.cumsum(n_frag)[:-1])), device=device)
         self.n_frag = torch.as_tensor(n_frag, device=device)
         self.atom_start = torch.as_tensor(np.concatenate(([0], np.cumsum(sizes)[:-1])), device=device)
-        self.n_atoms = torch.as_tensor(sizes, device=device)
-        self.atoms = torch.as_tensor(np.concatenate([s[0] for s in sets]).astype(np.int64) if sets else np.zeros(0, np.int64),
-                                     device=device)
-        self.counts = torch.as_tensor(np.concatenate([s[2] for s in sets]).astype(np.int64) if sets else np.zeros((0, 15), np.int64),
-                                      device=device)
+        self.n_atoms = torch.as_tensor(sizes.astype(np.int16), device=device)
+        self.atoms = torch.as_tensor(np.asarray(atoms, np.int16), device=device)
+        self.counts = torch.as_tensor(np.asarray(counts, np.int16).reshape(-1, 15), device=device)
         self.device = device
+
+    @staticmethod
+    def flatten(sets):
+        """(n_frag per structure, piece sizes, atoms int16, counts int16) of fragment_sets results, for storage."""
+        n_frag = np.array([len(s[1]) - 1 for s in sets], np.int64)
+        sizes = np.concatenate([np.diff(s[1]).astype(np.int64) for s in sets]) if sets else np.zeros(0, np.int64)
+        atoms = np.concatenate([s[0] for s in sets]).astype(np.int16) if sets else np.zeros(0, np.int16)
+        counts = np.concatenate([s[2] for s in sets]).astype(np.int16) if sets else np.zeros((0, 15), np.int16)
+        return n_frag, sizes, atoms, counts
 
     def __len__(self):
         return len(self.n_frag)
@@ -114,10 +125,10 @@ class FragmentStore:
         counts = self.n_frag[ids]
         owner = torch.repeat_interleave(torch.arange(len(ids), device=self.device), counts)
         frag = self.frag_start[ids][owner] + torch.arange(int(counts.sum()), device=self.device) - (torch.cumsum(counts, 0) - counts)[owner]
-        sizes = self.n_atoms[frag]
+        sizes = self.n_atoms[frag].long()
         pair_frag = torch.repeat_interleave(torch.arange(len(frag), device=self.device), sizes)
         pair_atom = self.atoms[self.atom_start[frag][pair_frag] + torch.arange(int(sizes.sum()), device=self.device)
-                               - (torch.cumsum(sizes, 0) - sizes)[pair_frag]]
+                               - (torch.cumsum(sizes, 0) - sizes)[pair_frag]].long()
         return frag, owner, pair_atom, pair_frag
 
 
