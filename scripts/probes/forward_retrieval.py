@@ -78,7 +78,10 @@ def main():
                                index=ids)
     print(f"{len(sample):,} queries ({sample.band.value_counts().to_dict()}), {len(cand):,} candidates", flush=True)
     scorer = ForwardScorer(model, vocab, device)
-    gnn = model.encoder_kind == "gnn"
+    gnn = model.encoder_kind in ("gnn", "gnnfrag")
+    frag = model.encoder_kind == "gnnfrag"
+    if frag:
+        from casmi.chem.fragments import fragment_sets
     rows_out = []
     by_q = dict(tuple(cand.groupby("qidx")))
     todo = [r for r in sample.itertuples(index=False) if r.qidx in by_q and by_q[r.qidx].is_answer.any()]
@@ -86,7 +89,9 @@ def main():
         group, items = todo[g:g + 16], []
         for r in group:
             st = structs.loc[by_q[r.qidx].pc_id.to_numpy()]
-            if gnn:
+            if frag:
+                structs_in = [(featurize(s), fragment_sets(s)) for s in st.output_smiles.tolist()]
+            elif gnn:
                 structs_in = [featurize(s) for s in st.output_smiles.tolist()]
             else:
                 structs_in = torch.as_tensor(unpack_fingerprints(

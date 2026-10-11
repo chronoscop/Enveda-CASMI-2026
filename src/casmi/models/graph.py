@@ -86,6 +86,41 @@ class GraphStore:
         return self.atoms[node_ids], edge_index, self.bonds[edge_ids], owner, len(ids)
 
 
+class FragmentStore:
+    """Fragment sets of many structures (chem/fragments.fragment_sets; atom indices local to the structure's graph) as
+    flat arrays on the device, parallel to a GraphStore of the same structures."""
+
+    def __init__(self, sets, device):
+        n_frag = np.array([len(s[1]) - 1 for s in sets], np.int64)
+        sizes = np.concatenate([np.diff(s[1]).astype(np.int64) for s in sets]) if sets else np.zeros(0, np.int64)
+        self.frag_start = torch.as_tensor(np.concatenate(([0], np.cumsum(n_frag)[:-1])), device=device)
+        self.n_frag = torch.as_tensor(n_frag, device=device)
+        self.atom_start = torch.as_tensor(np.concatenate(([0], np.cumsum(sizes)[:-1])), device=device)
+        self.n_atoms = torch.as_tensor(sizes, device=device)
+        self.atoms = torch.as_tensor(np.concatenate([s[0] for s in sets]).astype(np.int64) if sets else np.zeros(0, np.int64),
+                                     device=device)
+        self.counts = torch.as_tensor(np.concatenate([s[2] for s in sets]).astype(np.int64) if sets else np.zeros((0, 15), np.int64),
+                                      device=device)
+        self.device = device
+
+    def __len__(self):
+        return len(self.n_frag)
+
+    def batch(self, ids):
+        """Fragments of structures ids: (fragment index into the store [f], position in ids of each fragment's structure
+        [f], atom of each (fragment, atom) pair local to its graph [a], fragment of each pair, as a position in the
+        fragment list [a])."""
+        ids = torch.as_tensor(ids, device=self.device)
+        counts = self.n_frag[ids]
+        owner = torch.repeat_interleave(torch.arange(len(ids), device=self.device), counts)
+        frag = self.frag_start[ids][owner] + torch.arange(int(counts.sum()), device=self.device) - (torch.cumsum(counts, 0) - counts)[owner]
+        sizes = self.n_atoms[frag]
+        pair_frag = torch.repeat_interleave(torch.arange(len(frag), device=self.device), sizes)
+        pair_atom = self.atoms[self.atom_start[frag][pair_frag] + torch.arange(int(sizes.sum()), device=self.device)
+                               - (torch.cumsum(sizes, 0) - sizes)[pair_frag]]
+        return frag, owner, pair_atom, pair_frag
+
+
 class _Embed(nn.Module):
     def __init__(self, sizes, dim):
         super().__init__()
@@ -112,6 +147,10 @@ class GraphEncoder(nn.Module):
         self.dim = dim
 
     def forward(self, atoms, edge_index, bonds, owner, n_graphs):
+        return self.encode(atoms, edge_index, bonds, owner, n_graphs)[1]
+
+    def encode(self, atoms, edge_index, bonds, owner, n_graphs):
+        """(node states [n, dim] float, pooled graph vectors [n_graphs, dim])."""
         x, e = self.atom(atoms), self.bond(bonds)
         src, dst = edge_index[0], edge_index[1]
         for node_mlp, edge_mlp, norm in zip(self.node_mlp, self.edge_mlp, self.norm):
@@ -124,4 +163,4 @@ class GraphEncoder(nn.Module):
         top = torch.full((n_graphs,), float("-inf"), device=x.device).scatter_reduce(0, owner, logit, reduce="amax")
         w = torch.exp(logit - top[owner])
         denom = torch.zeros(n_graphs, device=x.device).index_add_(0, owner, w)
-        return torch.zeros((n_graphs, self.dim), device=x.device).index_add_(0, owner, x * (w / denom[owner])[:, None])
+        return x, torch.zeros((n_graphs, self.dim), device=x.device).index_add_(0, owner, x * (w / denom[owner])[:, None])

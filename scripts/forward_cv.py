@@ -24,6 +24,7 @@ from casmi import paths
 from casmi.assets import read_json, write_json_atomic
 from casmi.models.fingerprint import unpack_fingerprints
 from casmi.models.forward import ForwardScorer, load_forward
+from casmi.chem.fragments import fragment_sets
 from casmi.models.graph import featurize
 
 
@@ -68,7 +69,8 @@ def main():
     kinds = {read_json(Path(r) / "config.json").get("encoder", "mlp") for r in models.values()}
     if len(kinds) != 1:
         raise SystemExit(f"Fold models mix encoders: {kinds}")
-    gnn = kinds == {"gnn"}
+    gnn = bool(kinds & {"gnn", "gnnfrag"})
+    frag = kinds == {"gnnfrag"}
     pool = pd.read_parquet(dirs["pool"] / "pool.parquet", columns=["formula", "output_smiles"])
     pool_bits = None if gnn else unpack_fingerprints(np.load(dirs["pool"] / "ecfp4_2048.npy"), np.load(dirs["pool"] / "maccs167.npy"))   # host memory
     pool_formula, pool_smiles = pool.formula.to_numpy(), pool.output_smiles.to_numpy()
@@ -85,16 +87,17 @@ def main():
         sources.append((2, gen, None if gnn else _bits(gen_struct), gen_struct.formula.to_numpy(), gen_struct.output_smiles.to_numpy()))
     by_source = [(s, dict(tuple(frame[frame.qidx.isin(queries.qidx)].groupby("qidx"))), bits, formula, smiles)
                  for s, frame, bits, formula, smiles in sources]
-    graphs = {}   # gnn: featurized graph per SMILES (structures recur across queries)
+    graphs = {}   # gnn: featurized graph (and fragment set) per SMILES (structures recur across queries)
 
     def graph_of(smiles):
-        g = graphs.get(smiles)
-        if g is None and smiles not in graphs:
-            g = graphs[smiles] = featurize(smiles)
-        return g
+        if smiles not in graphs:
+            if len(graphs) > 300_000:
+                graphs.clear()
+            graphs[smiles] = (featurize(smiles), fragment_sets(smiles)) if frag else featurize(smiles)
+        return graphs[smiles]
     print(f"{len(queries):,} base queries in folds {sorted(models)}; candidate rows: "
           + ", ".join(f"source {s} {sum(len(g) for g in d.values()):,}" for s, d, _, _, _ in by_source)
-          + f"; encoder {'gnn' if gnn else 'mlp'}", flush=True)
+          + f"; encoder {next(iter(kinds))}", flush=True)
     results = []
     for fold, run in sorted(models.items()):
         model, vocab = load_forward(run, device)

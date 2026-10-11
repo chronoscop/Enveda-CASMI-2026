@@ -16,7 +16,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from ..chem.decompose import ELECTRON, MASSES, unpack
+from ..chem.decompose import ELECTRON, INDEX, MASSES, SHIFTS, unpack
 
 
 class Vocabulary:
@@ -102,7 +102,7 @@ class ForwardMLP(nn.Module):
         """Structure representation of candidates: their ECFP4 + MACCS bits ([n, 2215] float tensor)."""
         return structs
 
-    def head_logits(self, emb, ion, cond):
+    def head_logits(self, emb, ion, cond, z=None):
         return self.forward(torch.cat([emb, ion_features(ion), cond], dim=1))
 
 
@@ -127,8 +127,132 @@ class ForwardGNN(nn.Module):
         store = GraphStore(structs, next(self.parameters()).device)
         return self.encoder(*store.batch(np.arange(len(structs))))
 
-    def head_logits(self, emb, ion, cond):
+    def head_logits(self, emb, ion, cond, z=None):
         return self.mlp(torch.cat([emb, ion_features(ion), cond], dim=1))
+
+
+N_SHIFT = 5   # fragment ion = piece + carrier H (+1 positive, -1 negative mode) + (s - 2) H, s = 0..4 (as chem/fragments.explained)
+
+
+class FragEmb:
+    """ForwardFragGNN's structure representation of rows: pooled graph vectors [n, dim] and, through row_struct, the
+    fragments of each row's structure (frag_start / n_frag per structure into phi [F, frag_dim] and counts [F, E])."""
+
+    def __init__(self, pooled, row_struct, frag_start, n_frag, phi, counts):
+        self.pooled, self.row_struct = pooled, row_struct
+        self.frag_start, self.n_frag, self.phi, self.counts = frag_start, n_frag, phi, counts
+
+    def __getitem__(self, idx):
+        return FragEmb(self.pooled[idx], self.row_struct[idx], self.frag_start, self.n_frag, self.phi, self.counts)
+
+    def __len__(self):
+        return len(self.pooled)
+
+    def float(self):
+        return self
+
+    @staticmethod
+    def cat(parts):
+        s_off = np.cumsum([0] + [len(p.n_frag) for p in parts[:-1]])
+        f_off = np.cumsum([0] + [len(p.phi) for p in parts[:-1]])
+        return FragEmb(torch.cat([p.pooled for p in parts]), torch.cat([p.row_struct + int(o) for p, o in zip(parts, s_off)]),
+                       torch.cat([p.frag_start + int(o) for p, o in zip(parts, f_off)]), torch.cat([p.n_frag for p in parts]),
+                       torch.cat([p.phi for p in parts]), torch.cat([p.counts for p in parts]))
+
+
+class ForwardFragGNN(ForwardGNN):
+    """ForwardGNN plus a fragment route (the fragment-level idea of ICEBERG / GLACIER on the GrAFF-MS vocabulary): every
+    piece of the candidate left by one or two bond cleavages (chem/fragments.fragment_sets) gets, per hydrogen shift, a
+    logit from its atoms' graph states (mean inside, mean outside, size) and the spectrum (graph vector, ion formula,
+    condition); a piece whose ion formula is a vocabulary entry (the product entry, else the complementary loss entry)
+    adds exp(logit + gamma) to it. Formulas the candidate cannot form by such cleavages keep the formula route only, so
+    isomers with different pieces get different predicted spectra. Probe 2026-10-11: 1-2 bond pieces explain 51-56% of
+    the answer's spectrum intensity against 29-32% for the other PubChem candidates."""
+    encoder_kind = "gnnfrag"
+
+    def __init__(self, n_extra, n_out, dim=384, layers=6, hidden=2048, head_layers=2, dropout=0.1, frag_dim=128, frag_hidden=512):
+        super().__init__(n_extra, n_out, dim, layers, hidden, head_layers, dropout)
+        self.frag_mlp = nn.Sequential(nn.Linear(2 * dim + 1, frag_hidden), nn.SiLU(), nn.Linear(frag_hidden, frag_dim))
+        self.spec_mlp = nn.Sequential(nn.Linear(dim + n_extra, frag_hidden), nn.SiLU(), nn.Linear(frag_hidden, frag_dim))
+        self.shift = nn.Embedding(N_SHIFT, frag_dim)
+        self.shift_bias = nn.Parameter(torch.zeros(N_SHIFT))
+        self.gamma = nn.Parameter(torch.tensor(-4.0))
+        self.register_buffer("product_codes", torch.zeros(0, dtype=torch.long), persistent=False)
+        self.register_buffer("loss_codes", torch.zeros(0, dtype=torch.long), persistent=False)
+        self.register_buffer("code_shifts", torch.as_tensor(SHIFTS, dtype=torch.long), persistent=False)
+        self.n_product = 0
+
+    def set_vocab(self, vocab):
+        product, loss = np.asarray(vocab.product, np.int64), np.asarray(vocab.loss, np.int64)
+        assert (np.diff(product) > 0).all() and (np.diff(loss) > 0).all(), "vocabulary codes must be sorted"
+        self.product_codes = torch.as_tensor(product, device=self.gamma.device)
+        self.loss_codes = torch.as_tensor(loss, device=self.gamma.device)
+        self.n_product = len(product)
+        return self
+
+    def route_parameters(self):
+        return [p for name, p in self.named_parameters() if not name.startswith(("encoder.", "mlp."))]
+
+    def embed(self, structs):
+        """structs: a list of (featurized graph, fragment set) pairs, or a (GraphStore, FragmentStore, ids) triple."""
+        from .graph import FragmentStore, GraphStore
+        if isinstance(structs, tuple):
+            gstore, fstore, ids = structs
+            unique, inverse = torch.unique(torch.as_tensor(ids, device=gstore.device), return_inverse=True)
+        else:
+            device = self.gamma.device
+            gstore, fstore = GraphStore([s[0] for s in structs], device), FragmentStore([s[1] for s in structs], device)
+            unique = inverse = torch.arange(len(structs), device=device)
+        atoms, edge_index, bonds, owner, n = gstore.batch(unique)
+        x, pooled = self.encoder.encode(atoms, edge_index, bonds, owner, n)
+        n_nodes = torch.bincount(owner, minlength=n)
+        frag, f_owner, pair_atom, pair_frag = fstore.batch(unique)
+        node = (torch.cumsum(n_nodes, 0) - n_nodes)[f_owner[pair_frag]] + pair_atom
+        size = torch.bincount(pair_frag, minlength=len(frag)).clamp_min(1).float()
+        inside = torch.zeros((len(frag), x.shape[1]), device=x.device).index_add_(0, pair_frag, x[node])
+        total = torch.zeros((n, x.shape[1]), device=x.device).index_add_(0, owner, x)
+        whole = n_nodes[f_owner].float().clamp_min(1.0)
+        feats = torch.cat([inside / size[:, None], (total[f_owner] - inside) / (whole - size).clamp_min(1.0)[:, None],
+                           torch.log(size / whole)[:, None]], dim=1)
+        n_frag = torch.bincount(f_owner, minlength=n)
+        return FragEmb(pooled[inverse], inverse, torch.cumsum(n_frag, 0) - n_frag, n_frag, self.frag_mlp(feats), fstore.counts[frag])
+
+    def head_logits(self, emb, ion, cond, z=None):
+        h = torch.cat([emb.pooled, ion_features(ion), cond], dim=1)
+        base = self.mlp(h).float()
+        if z is None:
+            z = torch.ones(len(ion), dtype=torch.long, device=ion.device)
+        return torch.logaddexp(base, self.route(emb, self.spec_mlp(h), ion, z) + self.gamma)
+
+    @staticmethod
+    def _lookup(table, code):
+        if not len(table):
+            return torch.full_like(code, -1)
+        pos = torch.searchsorted(table, code).clamp_max(len(table) - 1)
+        return torch.where(table[pos] == code, pos, torch.full_like(pos, -1))
+
+    def route(self, emb, psi, ion, z):
+        """[R, K] log of the summed exp(logit) of the (piece, shift) pairs mapped to each vocabulary entry, -inf elsewhere."""
+        rows, k = len(psi), self.mlp.head.out_features
+        dev = psi.device
+        nf = emb.n_frag[emb.row_struct]
+        row = torch.repeat_interleave(torch.arange(rows, device=dev), nf)
+        frag = emb.frag_start[emb.row_struct][row] + torch.arange(len(row), device=dev) - (torch.cumsum(nf, 0) - nf)[row]
+        row, frag = row.repeat_interleave(N_SHIFT), frag.repeat_interleave(N_SHIFT)
+        s = torch.arange(N_SHIFT, device=dev).repeat(len(row) // N_SHIFT)
+        logit = ((emb.phi[frag] + self.shift.weight[s]) * psi[row]).sum(dim=1).float() + self.shift_bias[s]
+        c = emb.counts[frag].clone()
+        c[:, INDEX["H"]] += torch.where(z[row] < 0, -1, 1) + s - 2
+        p = ion[row].long()
+        ok = (c >= 0).all(dim=1) & (c <= p).all(dim=1) & (c != p).any(dim=1)
+        v = self._lookup(self.product_codes, (c.clamp_min(0) << self.code_shifts).sum(dim=1))
+        lv = self._lookup(self.loss_codes, ((p - c).clamp_min(0) << self.code_shifts).sum(dim=1))
+        v = torch.where(v >= 0, v, torch.where(lv >= 0, lv + self.n_product, torch.full_like(lv, -1)))
+        keep = ok & (v >= 0)
+        flat, logit = row[keep] * k + v[keep], logit[keep]
+        top = torch.full((rows * k,), float("-inf"), device=dev).scatter_reduce(0, flat, logit, reduce="amax")
+        total = torch.zeros(rows * k, device=dev).index_add_(0, flat, torch.exp(logit - top[flat]))
+        return (top + torch.log(total)).view(rows, k)
 
 
 def ion_features(ion):
@@ -234,7 +358,7 @@ class ForwardScorer:
         """Per row (candidate x spectrum): (ll, cosine). emb: the candidates' structure representation (model.embed);
         obs_*: [B, P] padded with mz 0 / y 0."""
         with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=self.bf16):
-            logits = self.model.head_logits(emb, ion, cond)
+            logits = self.model.head_logits(emb, ion, cond, z=z)
         logp = masked_log_softmax(logits, valid_entries(self.counts, self.is_loss, ion))
         p, idx = logp.exp().topk(self.top, dim=1)
         ion_mass = ion.to(torch.float64) @ self._electron_masses
@@ -257,7 +381,8 @@ class ForwardScorer:
         peaks, results = [], []
         offsets = np.concatenate(([0], np.cumsum([len(it[1]) for it in items])))
         with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=self.bf16):
-            all_emb = torch.cat([self.model.embed(it[0]).float() for it in items]) if items else None
+            parts = [self.model.embed(it[0]).float() for it in items]
+        all_emb = (FragEmb.cat(parts) if isinstance(parts[0], FragEmb) else torch.cat(parts)) if parts else None
         for k, (bits, formulas, spectra) in enumerate(items):
             n = len(formulas)
             results.append([np.zeros(n), np.zeros(n), np.zeros(n, bool), 0])
@@ -313,10 +438,16 @@ def load_forward(run_dir, device, weights="best.pt", vocab="vocab.npz"):
     run_dir = Path(run_dir)
     ckpt = torch.load(run_dir / weights, map_location=device, weights_only=False)
     v = np.load(run_dir / vocab)
+    vocabulary = Vocabulary(v["product"], v["loss"])
+    if ckpt.get("encoder", "mlp") == "gnnfrag":
+        model = ForwardFragGNN(ckpt["n_extra"], ckpt["k"], ckpt["dim"], ckpt["gnn_layers"], ckpt["hidden"], ckpt["layers"],
+                               ckpt["dropout"], ckpt.get("frag_dim", 128), ckpt.get("frag_hidden", 512)).to(device)
+        model.load_state_dict(ckpt["model"])
+        return model.set_vocab(vocabulary).eval(), vocabulary
     if ckpt.get("encoder", "mlp") == "gnn":
         model = ForwardGNN(ckpt["n_extra"], ckpt["k"], ckpt["dim"], ckpt["gnn_layers"], ckpt["hidden"], ckpt["layers"],
                            ckpt["dropout"]).to(device)
     else:
         model = ForwardMLP(ckpt["n_in"], ckpt["k"], ckpt["hidden"], ckpt["layers"], ckpt["dropout"]).to(device)
     model.load_state_dict(ckpt["model"])
-    return model.eval(), Vocabulary(v["product"], v["loss"])
+    return model.eval(), vocabulary

@@ -65,6 +65,75 @@ def fragment_masses(smiles, max_atoms=80):
     return np.unique(np.round(out[(out > 10.0) & (out < total - 1.0)], 5))
 
 
+def _component_atoms(start, removed, adjacency):
+    seen, stack = {start}, [start]
+    while stack:
+        a = stack.pop()
+        for b, bond in adjacency[a]:
+            if bond not in removed and b not in seen:
+                seen.add(b)
+                stack.append(b)
+    return frozenset(seen)
+
+
+def fragment_sets(smiles, max_atoms=80, max_frags=2000):
+    """The same pieces as fragment_masses (one acyclic bond, two acyclic bonds or two bonds of one ring cut; both sides),
+    as atom sets for the forward model's fragment route (models/forward.ForwardFragGNN): (atoms int16 [total], offsets
+    int32 [n + 1], counts int16 [n, len(decompose.ELEMENTS)] element counts with the atoms' implicit hydrogens). Atom
+    indices follow RDKit's parse of the SMILES (as graph.featurize). At most max_frags pieces, single cuts first; empty
+    if the SMILES does not parse, is too large or has an element outside decompose.ELEMENTS."""
+    from rdkit import Chem, RDLogger
+    from .decompose import ELEMENTS, INDEX
+    RDLogger.DisableLog("rdApp.*")
+    empty = (np.zeros(0, np.int16), np.zeros(1, np.int32), np.zeros((0, len(ELEMENTS)), np.int16))
+    mol = Chem.MolFromSmiles(smiles) if isinstance(smiles, str) else None
+    if mol is None or not 0 < mol.GetNumAtoms() <= max_atoms:
+        return empty
+    n = mol.GetNumAtoms()
+    element = np.zeros((n, len(ELEMENTS)), np.int16)
+    for a in mol.GetAtoms():
+        e = INDEX.get(a.GetSymbol())
+        if e is None:
+            return empty
+        element[a.GetIdx(), e] += 1
+        element[a.GetIdx(), INDEX["H"]] += a.GetTotalNumHs()
+    adjacency = [[] for _ in range(n)]
+    acyclic = []
+    for bond in mol.GetBonds():
+        i, j, k = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx(), bond.GetIdx()
+        adjacency[i].append((j, k))
+        adjacency[j].append((i, k))
+        if not bond.IsInRing():
+            acyclic.append((k, i, j))
+    full, found = frozenset(range(n)), {}
+
+    def add(piece):
+        for s in (piece, full - piece):
+            if 0 < len(s) < n and s not in found:
+                found[s] = None
+
+    for k, i, _ in acyclic:
+        add(_component_atoms(i, {k}, adjacency))
+    pairs = [((a[0], a[1], a[2]), b[0]) for x, a in enumerate(acyclic) for b in acyclic[x + 1:]]
+    for ring in mol.GetRingInfo().BondRings():
+        ring = list(ring)
+        for x in range(len(ring)):
+            bond = mol.GetBondWithIdx(ring[x])
+            pairs += [((ring[x], bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()), ring[y]) for y in range(x + 1, len(ring))]
+    for (k1, i1, j1), k2 in pairs:
+        if len(found) >= max_frags:
+            break
+        for start in (i1, j1):
+            add(_component_atoms(start, {k1, k2}, adjacency))
+    pieces = [sorted(s) for s in list(found)[:max_frags]]
+    if not pieces:
+        return empty
+    atoms = np.fromiter((a for p in pieces for a in p), np.int16)
+    offsets = np.concatenate(([0], np.cumsum([len(p) for p in pieces]))).astype(np.int32)
+    counts = np.stack([element[p].sum(axis=0) for p in pieces]).astype(np.int16)
+    return atoms, offsets, counts
+
+
 def explained(frags, mz, intensity, precursor_mz, negative=False, sodium=False, ppm=10.0, tol_abs=0.002, floor=0.01):
     """(explained intensity share, explained peak share) of a spectrum's peaks (>= floor of the base peak, below the
     precursor - 0.5) by fragment ions frag ± k H (k = -2..2) + H+ (- H+ in negative mode; also + Na+ for sodium adducts)."""

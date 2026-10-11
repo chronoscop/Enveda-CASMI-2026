@@ -39,7 +39,7 @@ from casmi.assets import read_json, write_json_atomic
 from casmi.chem.decompose import pack
 from casmi.cv.design import library_mask
 from casmi.models.fingerprint import unpack_fingerprints
-from casmi.models.forward import (ForwardGNN, ForwardMLP, Vocabulary, masked_log_softmax, match_peaks, matched_cosine,
+from casmi.models.forward import (ForwardFragGNN, ForwardGNN, ForwardMLP, Vocabulary, masked_log_softmax, match_peaks, matched_cosine,
                                   peak_marginal_ll, peak_marginal_nll, valid_entries)
 from train_m2 import dev_components
 
@@ -126,7 +126,7 @@ def main():
     parser.add_argument("--m1-run", default=M1_RUN, help="M1 run whose CV design (stage1.json dirs) defines the fold masks")
     parser.add_argument("--fold", type=int, default=0, help="CV fold whose structures are held out; -1 = final")
     parser.add_argument("--k", type=int, default=30000)
-    parser.add_argument("--encoder", choices=("mlp", "gnn"), default="mlp", help="structure encoder: ECFP4 + MACCS bits or a graph network")
+    parser.add_argument("--encoder", choices=("mlp", "gnn", "gnnfrag"), default="mlp", help="structure encoder: ECFP4 + MACCS bits or a graph network")
     parser.add_argument("--dim", type=int, default=384, help="gnn: node / embedding width")
     parser.add_argument("--gnn-layers", type=int, default=6)
     parser.add_argument("--hidden", type=int, default=2048)
@@ -145,6 +145,9 @@ def main():
     parser.add_argument("--tau", type=float, default=1.0, help="temperature of the ranking softmax over log-likelihoods")
     parser.add_argument("--dev-decoys", type=int, default=49)
     parser.add_argument("--resume", help="continue runs/fwd_<UTC> from its last.pt (its saved settings)")
+    parser.add_argument("--frag", action="store_true",
+                        help="gnn encoder plus the fragment route (models/forward.ForwardFragGNN); with --init from a gnn run")
+    parser.add_argument("--route-lr-mult", type=float, default=10.0, help="--frag with --init: learning-rate factor of the new route")
     args = parser.parse_args()
     started = time.monotonic()
     device = torch.device("cuda")
@@ -161,6 +164,10 @@ def main():
                         "min_vocab_share", "dev_max"):
                 setattr(args, key, base[key])
             args.m1_run = base.get("m1_run", M1_RUN)
+        if args.frag:
+            if args.encoder not in ("gnn", "gnnfrag"):
+                parser.error("--frag needs a gnn encoder")
+            args.encoder = "gnnfrag"
         if not args.annot:
             parser.error("--annot is required (or --init / --resume)")
         out = paths.new_run_dir("fwd")
@@ -248,6 +255,17 @@ def main():
         print(f"Graphs of {len(used_pool):,} structures in {time.monotonic() - t_graph:.0f} s "
               f"({sum(g is None for g in graphs)} unparseable)", flush=True)
         del graphs
+        if args.encoder == "gnnfrag":   # fragment sets of the same structures, in the same compact order
+            from casmi.chem.fragments import fragment_sets
+            from casmi.models.graph import FragmentStore
+            t_frag = time.monotonic()
+            limit_child_threads()
+            with concurrent.futures.ProcessPoolExecutor(max_workers=6, mp_context=multiprocessing.get_context("spawn")) as ex:
+                sets = list(ex.map(fragment_sets, pool.output_smiles.to_numpy()[used_pool].tolist(), chunksize=2000))
+            fstore = FragmentStore(sets, device)
+            print(f"Fragments of {len(used_pool):,} structures in {time.monotonic() - t_frag:.0f} s: {len(fstore.n_atoms):,} pieces "
+                  f"(median {float(np.median([len(x[1]) - 1 for x in sets])):.0f} per structure)", flush=True)
+            del sets
     cond_all = torch.as_tensor(np.load(Path(m2_config["binned_dir"]) / "cond.npy"), device=device).float()
     spec_pool = torch.as_tensor(lib_pool[rows], device=device)
     spec_row = torch.as_tensor(rows, device=device)
@@ -261,12 +279,27 @@ def main():
         n_in = pool_bits.shape[1] + n_extra
         model = ForwardMLP(n_in, len(vocab), args.hidden, args.layers, args.dropout).to(device)
         meta_ckpt = {"encoder": "mlp", "n_in": n_in}
+    elif args.encoder == "gnnfrag":
+        model = ForwardFragGNN(n_extra, len(vocab), args.dim, args.gnn_layers, args.hidden, args.layers, args.dropout).to(device)
+        model.set_vocab(vocab)
+        meta_ckpt = {"encoder": "gnnfrag", "n_extra": n_extra, "dim": args.dim, "gnn_layers": args.gnn_layers, "frag_dim": 128,
+                     "frag_hidden": 512}
     else:
         model = ForwardGNN(n_extra, len(vocab), args.dim, args.gnn_layers, args.hidden, args.layers, args.dropout).to(device)
         meta_ckpt = {"encoder": "gnn", "n_extra": n_extra, "dim": args.dim, "gnn_layers": args.gnn_layers}
     if args.init:
-        model.load_state_dict(torch.load(Path(args.init) / "best.pt", map_location=device, weights_only=False)["model"])
-    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
+        state = torch.load(Path(args.init) / "best.pt", map_location=device, weights_only=False)["model"]
+        if args.encoder == "gnnfrag" and not any(k.startswith("frag_mlp.") for k in state):   # a gnn run: the route starts fresh
+            missing, unexpected = model.load_state_dict(state, strict=False)
+            assert not unexpected and all(not k.startswith(("encoder.", "mlp.")) for k in missing), (missing, unexpected)
+        else:
+            model.load_state_dict(state)
+    if args.encoder == "gnnfrag" and args.init:
+        route = {id(p) for p in model.route_parameters()}
+        opt = torch.optim.AdamW([{"params": [p for p in model.parameters() if id(p) not in route]},
+                                 {"params": model.route_parameters(), "lr": args.lr * args.route_lr_mult}], lr=args.lr, weight_decay=1e-4)
+    else:
+        opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
     steps_per_epoch = math.ceil(len(train_idx) / args.batch_size)
     total = steps_per_epoch * args.epochs if not args.max_steps else args.max_steps
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 1000) * 0.5 * (1 + math.cos(math.pi * min(s, total) / total)))
@@ -278,8 +311,14 @@ def main():
         the spectra b in order)."""
         ids = spec_pool[b] if ids is None else ids
         m = len(ids) // len(b)
-        structs = pool_bits[ids].float() if args.encoder == "mlp" else (store, struct_index[ids])
-        return model.head_logits(model.embed(structs), spec_ion[b].repeat(m, 1), cond_all[spec_row[b]].repeat(m, 1))
+        if args.encoder == "mlp":
+            structs = pool_bits[ids].float()
+        elif args.encoder == "gnnfrag":
+            structs = (store, fstore, struct_index[ids])
+        else:
+            structs = (store, struct_index[ids])
+        return model.head_logits(model.embed(structs), spec_ion[b].repeat(m, 1), cond_all[spec_row[b]].repeat(m, 1),
+                                 z=spec_z[b].repeat(m))
 
     sample = isomer_sampler(pool.formula.to_numpy(), device) if rank else None
     if rank:

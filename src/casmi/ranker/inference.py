@@ -138,15 +138,17 @@ def forward_candidate_scores(scorer, candidates, molecule_rows, curated, adducts
     mz, intensity, offsets, precursor = curated
     starts = np.cumsum([0, len(pool)] + [len(e) for e in extra])
     formulas = [pool.formula.to_numpy()] + [e.formula.to_numpy() for e in extra]
-    gnn = getattr(scorer.model, "encoder_kind", "mlp") == "gnn"
-    if gnn:   # graph encoder: structures from their SMILES
+    kind = getattr(scorer.model, "encoder_kind", "mlp")
+    gnn = kind in ("gnn", "gnnfrag")
+    if gnn:   # graph encoder: structures from their SMILES (with their fragment sets for the fragment route)
+        from ..chem.fragments import fragment_sets
         from ..models.graph import featurize
         smiles = [pool.output_smiles.to_numpy()] + [e.output_smiles.to_numpy() for e in extra]
         graphs = {}
 
         def graph_of(s):
             if s not in graphs:
-                graphs[s] = featurize(s)
+                graphs[s] = (featurize(s), fragment_sets(s)) if kind == "gnnfrag" else featurize(s)
             return graphs[s]
 
     def bits_of(ids):
