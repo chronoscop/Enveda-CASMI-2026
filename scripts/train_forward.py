@@ -34,7 +34,7 @@ from casmi.models.forward import (ForwardGNN, ForwardMLP, Vocabulary, masked_log
 from train_m2 import dev_components
 
 M1_RUN = "runs/m1_20261008T190411Z"
-M2_RUN = "runs/m2_20261009T151827Z"   # for the binned asset's condition vectors (cond.npy), shared by all M2 runs
+M2_RUN = "runs/m2_20261009T031250Z"   # for the binned asset's condition vectors (cond.npy), shared by all M2 runs
 
 
 def ragged(starts, counts, device):
