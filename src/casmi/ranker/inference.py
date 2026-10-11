@@ -14,7 +14,7 @@ import pandas as pd
 
 from ..retrieval.analog import bundle_analogs
 from ..retrieval.m1 import m2_candidate_scores
-from .features import add_forward_features, add_popularity_features, build_features
+from .features import add_forward_features, add_fragment_features, add_popularity_features, build_features
 from .pubchem import extended_pool, merge_candidates, pubchem_rows, structures_from_records
 
 
@@ -50,7 +50,30 @@ def m3_tables(m1, bundles, analog_rows, analog_sims, bundle_logits, instruments,
     return queries, candidates, analogs, (np.concatenate(m2_parts) if m2_parts else np.zeros(0, np.float32))
 
 
-def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward=None, forward2=None, popularity=None):
+def fragment_candidate_scores(candidates, molecule_rows, curated, adducts, smiles):
+    """(msf_expl, msf_npk) of every candidate row (chem/fragments.py, as scripts/fragment_cv.py): the share of its query
+    spectra's peak intensity / peaks explained by the candidate's own 1-2 bond cleavage fragments, mean over the spectra.
+    candidates: rows sorted by qidx (query position); smiles: SMILES per extended pool id."""
+    from ..chem.fragments import explained, fragment_masses
+    mz, intensity, offsets, precursor = curated
+    qidx, ids = candidates.qidx.to_numpy(), candidates.pool_id.to_numpy(np.int64)
+    bounds = np.searchsorted(qidx, np.arange(len(molecule_rows) + 1))
+    cache, expl, npk = {}, np.zeros(len(candidates), np.float32), np.zeros(len(candidates), np.float32)
+    for i, rows in enumerate(molecule_rows):
+        spectra = [(mz[offsets[r]:offsets[r + 1]], intensity[offsets[r]:offsets[r + 1]], float(precursor[r]),
+                    str(adducts[r]).endswith("-"), "Na" in str(adducts[r])) for r in rows]
+        for j in range(bounds[i], bounds[i + 1]):
+            s = smiles[ids[j]]
+            if s not in cache:
+                cache[s] = fragment_masses(s)
+            vals = [explained(cache[s], *sp) for sp in spectra]
+            if vals:
+                expl[j], npk[j] = np.mean([v[0] for v in vals]), np.mean([v[1] for v in vals])
+    return expl, npk
+
+
+def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward=None, forward2=None, popularity=None,
+              fragments=None):
     """Ranked pool ids per query (list aligned with queries.qidx) and the feature table. forward / forward2: (ll, cosine)
     arrays aligned with candidates (models/forward.py ForwardScorer) when the ranker uses FORWARD_FEATURES (fwd_*) /
     the second forward model's gfwd_* features; popularity: [len(candidates), 3] PubChem counts (POPULARITY_FEATURES)."""
@@ -61,6 +84,8 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward
         add_forward_features(features, *forward2, prefix="gfwd")
     if popularity is not None:
         add_popularity_features(features, popularity)
+    if fragments is not None:
+        add_fragment_features(features, *fragments)
     scores = model.predict(features[used]) if len(features) else np.zeros(0)
     order = np.lexsort((features.pool_id.to_numpy(), features.mass_ppm.to_numpy(), -scores, features.qidx.to_numpy()))
     ordered = features.iloc[order]

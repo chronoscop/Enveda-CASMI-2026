@@ -374,8 +374,16 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                 popularity = _popularity_counts(config, popularity_dir, merged, np.concatenate(
                     [pool.official_key.to_numpy(dtype=object)] + [e.official_key.to_numpy(dtype=object) for e in extra]))
                 timings["popularity_seconds"] = round(time.monotonic() - t_pop, 1)
+            fragments = None
+            if any(f.startswith("msf_") for f in config["m3"]["features"]):   # substructure explainability (FRAGMENT_FEATURES)
+                from ..ranker.inference import fragment_candidate_scores
+                t_frag = time.monotonic()
+                fragments = fragment_candidate_scores(merged, molecule_rows, curated, test.adduct.reset_index(drop=True).to_numpy(),
+                                                      np.concatenate([pool.output_smiles.to_numpy(dtype=object)]
+                                                                     + [e.output_smiles.to_numpy(dtype=object) for e in extra]))
+                timings["fragments_seconds"] = round(time.monotonic() - t_frag, 1)
             orders, _ = m3_orders(booster, config["m3"]["features"], queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, forward,
-                                  forward2, popularity)
+                                  forward2, popularity, fragments)
             gen_count = len(generated) if generated is not None else None
             smiles = np.concatenate([smiles] + [e.output_smiles.to_numpy() for e in extra])
             keys = np.concatenate([keys] + [e.official_key.to_numpy() for e in extra])

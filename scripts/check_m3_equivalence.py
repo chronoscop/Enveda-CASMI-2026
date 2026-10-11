@@ -30,7 +30,8 @@ from casmi.chem.pool import load_pool
 from casmi.cv.design import library_mask
 from casmi.data.library import Library
 from casmi.models.fingerprint import TrainParams, library_inputs, load_model, predict_batch, predict_logits
-from casmi.ranker.inference import add_pubchem, bundle_spectra, forward_candidate_scores, m3_orders, m3_tables, pubchem_inputs
+from casmi.ranker.inference import (add_pubchem, bundle_spectra, forward_candidate_scores, fragment_candidate_scores, m3_orders,
+                                    m3_tables, pubchem_inputs)
 from casmi.retrieval.pubchem_channel import forward_ranker
 from casmi.ranker.pubchem import GEN_TWIN_OFFSET, TWIN_OFFSET
 from casmi.retrieval.analog import AnalogParams
@@ -178,8 +179,13 @@ def main():
             ext_keys = np.concatenate([pool.official_key.to_numpy(), pc_structures.official_key.to_numpy()]
                                       + ([gen_structures.official_key.to_numpy()] if gen_structures is not None else []))
             popularity = pop_counts(merged, ext_keys) if pop_table is not None else None
+            fragments = None
+            if m3_config.get("fragments"):   # substructure explainability, computed live as the submission does
+                ext_smiles = np.concatenate([pool.output_smiles.to_numpy(dtype=object), pc_structures.output_smiles.to_numpy(dtype=object)]
+                                            + ([gen_structures.output_smiles.to_numpy(dtype=object)] if gen_structures is not None else []))
+                fragments = fragment_candidate_scores(merged, rows, fwd_inputs[0], fwd_inputs[1], ext_smiles)
             orders, features = m3_orders(booster, used, queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, forward, forward2,
-                                         popularity)
+                                         popularity, fragments)
             n_pc = len(pc_structures)
         else:
             forward = (forward_candidate_scores(scorer, tables[1], rows, fwd_inputs[0], fwd_inputs[1], fwd_inputs[2], pool, [], fps)
