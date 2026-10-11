@@ -147,7 +147,7 @@ def main():
     parser.add_argument("--resume", help="continue runs/fwd_<UTC> from its last.pt (its saved settings)")
     parser.add_argument("--frag", action="store_true",
                         help="gnn encoder plus the fragment route (models/forward.ForwardFragGNN); with --init from a gnn run")
-    parser.add_argument("--route-lr-mult", type=float, default=10.0, help="--frag with --init: learning-rate factor of the new route")
+    parser.add_argument("--route-lr-mult", type=float, default=3.0, help="--frag with --init: learning-rate factor of the new route")
     args = parser.parse_args()
     started = time.monotonic()
     device = torch.device("cuda")

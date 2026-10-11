@@ -175,9 +175,11 @@ class ForwardFragGNN(ForwardGNN):
     encoder_kind = "gnnfrag"
 
     def __init__(self, n_extra, n_out, dim=384, layers=6, hidden=2048, head_layers=2, dropout=0.1, frag_dim=128, frag_hidden=512,
-                 version=3):
+                 version=4):
         super().__init__(n_extra, n_out, dim, layers, hidden, head_layers, dropout)
-        self.version = version   # 2: plus a spectrum-dependent penalty of unreachable entries (kept to load its runs)
+        # 4: reachable entries get a free per-row offset plus bounded row-centred piece scores (current);
+        # 2 / 3: earlier variants, kept to load their runs (2: penalty of unreachable entries; 3: bounded scores only)
+        self.version = version
         self.node_proj = nn.Linear(dim, frag_dim)
         self.frag_mlp = nn.Sequential(nn.Linear(2 * frag_dim + 1, frag_hidden), nn.SiLU(), nn.Linear(frag_hidden, frag_dim))
         self.spec_mlp = nn.Sequential(nn.Linear(dim + n_extra, frag_hidden), nn.SiLU(), nn.Linear(frag_hidden, frag_dim))
@@ -185,7 +187,10 @@ class ForwardFragGNN(ForwardGNN):
         self.shift_bias = nn.Parameter(torch.zeros(N_SHIFT))
         if version == 2:
             self.unreach = nn.Linear(frag_dim, 1)
-        for layer in (self.frag_mlp[-1], self.spec_mlp[-1], *([self.unreach] if version == 2 else [])):   # start at the gnn model
+        if version == 4:
+            self.offset = nn.Linear(frag_dim, 1)
+        extra = [self.unreach] if version == 2 else [self.offset] if version == 4 else []
+        for layer in (self.frag_mlp[-1], self.spec_mlp[-1], *extra):   # start exactly at the gnn model
             nn.init.zeros_(layer.weight)
             nn.init.zeros_(layer.bias)
         self.bound = 10.0
@@ -240,6 +245,8 @@ class ForwardFragGNN(ForwardGNN):
             z = torch.ones(len(ion), dtype=torch.long, device=ion.device)
         psi = self.spec_mlp(h)
         reach = self.route(emb, psi, ion, z)
+        if self.version == 4:
+            reach = reach + self.offset(psi).float()
         other = self.unreach(psi).float().expand_as(reach) if self.version == 2 else torch.zeros_like(reach)
         return base + torch.where(torch.isfinite(reach), reach, other)
 
@@ -261,6 +268,9 @@ class ForwardFragGNN(ForwardGNN):
         row, frag = row.repeat_interleave(N_SHIFT), frag.repeat_interleave(N_SHIFT)
         s = torch.arange(N_SHIFT, device=dev).repeat(len(row) // N_SHIFT)
         logit = ((emb.phi[frag] + self.shift.weight[s]) * psi[row]).sum(dim=1).float() + self.shift_bias[s]
+        if self.version == 4:   # centred per row: the level is the offset's job, the bound only limits the differences
+            mean = torch.zeros(rows, device=dev).index_add_(0, row, logit) / torch.bincount(row, minlength=rows).clamp_min(1)
+            logit = logit - mean[row]
         logit = self.bound * torch.tanh(logit / self.bound)
         c = emb.counts[frag].clone()
         c[:, INDEX["H"]] += torch.where(z[row] < 0, -1, 1) + s - 2
@@ -464,7 +474,8 @@ def load_forward(run_dir, device, weights="best.pt", vocab="vocab.npz"):
     if ckpt.get("encoder", "mlp") == "gnnfrag":
         model = ForwardFragGNN(ckpt["n_extra"], ckpt["k"], ckpt["dim"], ckpt["gnn_layers"], ckpt["hidden"], ckpt["layers"],
                                ckpt["dropout"], ckpt.get("frag_dim", 128), ckpt.get("frag_hidden", 512),
-                               version=2 if "unreach.weight" in ckpt["model"] else 3).to(device)
+                               version=2 if "unreach.weight" in ckpt["model"] else 4 if "offset.weight" in ckpt["model"] else 3
+                               ).to(device)
         model.load_state_dict(ckpt["model"])
         return model.set_vocab(vocabulary).eval(), vocabulary
     if ckpt.get("encoder", "mlp") == "gnn":
