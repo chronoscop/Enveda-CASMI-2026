@@ -221,6 +221,8 @@ def main():
                                                       "(default: equal per query)")
     parser.add_argument("--popularity", help="PubChem popularity artifact (scripts/build_popularity.py): adds POPULARITY_FEATURES")
     parser.add_argument("--fragments", help="substructure explainability run (scripts/fragment_cv.py): adds FRAGMENT_FEATURES")
+    parser.add_argument("--popularity-weights", action="store_true", help="multiply the class-2/3 training weights by the "
+                        "popularity-matched w_pop of scripts/answer_popularity.py (view totals unchanged)")
     parser.add_argument("--e-share", type=float, default=0.3, help="share of the B_pc and C_gen training weights on the E twins "
                         "(timsTOF class-2 queries of cv/design.py role class E; runs without them are unaffected)")
     parser.add_argument("--gate", action="store_true", help="also report m3_gate: the joint ranker mixed with a class-1 specialist "
@@ -383,6 +385,16 @@ def main():
         log(f"Density weights: class-2 queries with weight > 0: {(density > 0).sum():,}; effective n in view B "
             f"{density[queries.view.eq('B').to_numpy()].sum() ** 2 / max((density[queries.view.eq('B').to_numpy()] ** 2).sum(), 1e-12):,.0f}")
     weights_by_q = pd.Series(query_weights(queries, pi, density, f3, args.a_np_share, args.e_share), index=queries.qidx.to_numpy())
+    if args.popularity_weights:   # popularity-matched class-2/3 weights, renormalised within each view
+        w_pop = pd.read_parquet(m1_run / "answer_popularity.parquet").set_index("qidx").w_pop
+        factor = w_pop.reindex(queries.qidx_base).fillna(1.0).to_numpy()
+        view = queries.view.to_numpy()
+        w = weights_by_q.to_numpy().copy()
+        for name in ("B", "B_pc", "C_gen"):
+            m = view == name
+            if m.any() and (w[m] * factor[m]).sum() > 0:
+                w[m] = w[m] * factor[m] * w[m].sum() / (w[m] * factor[m]).sum()
+        weights_by_q = pd.Series(w, index=weights_by_q.index)
     has_answer &= weights_by_q.reindex(features.qidx).to_numpy() > 0      # weightless queries (E base instances) do not train
     ranks = pd.Series(0, index=queries.qidx.to_numpy(), dtype=np.int64)
     top1 = pd.Series(-1, index=queries.qidx.to_numpy(), dtype=np.int64)
@@ -458,6 +470,10 @@ def main():
     if ranks_gate is not None:
         methods.append("m3_gate")
     results = attach_density(results, m1_run / "answer_density.parquet", on="qidx_base")   # scripts/answer_density.py
+    pop_weights = m1_run / "answer_popularity.parquet"   # scripts/answer_popularity.py: popularity-matched views (*_dpm)
+    if pop_weights.is_file():
+        w_pop = pd.read_parquet(pop_weights).set_index("qidx").w_pop
+        results["w_B_all_pop"] = results.w_B_all.to_numpy() * w_pop.reindex(results.qidx_base).fillna(0.0).to_numpy()
     rep = report(results, methods)
     pair_list = [("m3", "m1"), ("m3", "library"), ("m3", "mass")]
     if args.baseline_m3:
@@ -491,7 +507,8 @@ def main():
     write_json_atomic(out / "config.json", {"m1_run": str(m1_run), "m1_tag": args.m1_tag, "m2_run": args.m2_run,
                                             "features": used, "dropped": dropped, "params": dict(PARAMS, **overrides), "dev_percent": DEV_PERCENT,
                                             "weights": {"f1": SELECT_F1, "f2": SELECT_F2, "pi": pi, "density": bool(args.density_weights),
-                                                        "a_np_share": args.a_np_share, "e_share": args.e_share},
+                                                        "a_np_share": args.a_np_share, "e_share": args.e_share,
+                                                        "popularity_weights": bool(args.popularity_weights)},
                                             "generated": ({"run": str(gen_run), "f3": f3, "n_pc": int(len(structures))}
                                                           if gen_run is not None else None),
                                             "pubchem": ({"run": str(pc_run), "k_m2": args.pc_k_m2, "k_g": args.pc_k_g, "k_f": pc_k_f, "k_p": pc_k_p,

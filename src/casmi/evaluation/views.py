@@ -42,7 +42,10 @@ F3_GRID = (0.05, 0.10, 0.20)
 # to about ±0.13, and fitting it invites a private shake-up); decisions must hold over this whole range.
 F2PC_GRID = (0.064, 0.191, 0.382)
 # Density-matched subsets: name -> (view, weight column of scripts/answer_density.py).
-DM_SUBSETS = {"B_all_dm": ("B", "w_B_all"), "B_other_dm": ("B", "w_B_other"), "B_tims_np_dm": ("B", "w_B_tims_np"),
+# *_dpm: density AND popularity matched (w_B_all_pop = w_B_all * w_pop of scripts/answer_popularity.py; present when the M1 run
+# has answer_popularity.parquet): the CV's class-2 answers are much better known in PubChem than the test proxy.
+DM_SUBSETS = {"B_all_dpm": ("B", "w_B_all_pop"), "B_pc_all_dpm": ("B_pc", "w_B_all_pop"), "C_gen_all_dpm": ("C_gen", "w_B_all_pop"),
+              "B_all_dm": ("B", "w_B_all"), "B_other_dm": ("B", "w_B_other"), "B_tims_np_dm": ("B", "w_B_tims_np"),
               "B_pc_all_dm": ("B_pc", "w_B_all"), "B_pc_tims_np_dm": ("B_pc", "w_B_tims_np"),
               "C_gen_all_dm": ("C_gen", "w_B_all"), "C_gen_tims_np_dm": ("C_gen", "w_B_tims_np")}
 DM_COLUMNS = ["w_B_all", "w_B_other", "w_B_tims_np"]
@@ -192,7 +195,8 @@ def report(results, methods, reps=2000):
         column = f"rank_{method}"
         block = {name: summarize(results[select(results)], column, reps) for name, select in SUBSETS.items()}
         if weighted:
-            block.update({name: summarize_weighted(results, column, view, col, reps) for name, (view, col) in DM_SUBSETS.items()})
+            block.update({name: summarize_weighted(results, column, view, col, reps) for name, (view, col) in DM_SUBSETS.items()
+                          if col in results})
         block["composite"] = composite(block)
         by_size = results.assign(size=np.minimum(results.n_spectra, 4)).groupby(["view", "size"])
         block["by_view_and_bundle_size"] = {f"{v}|{s}{'+' if s == 4 else ''}": round(float(reciprocal_rank(g[column]).mean()), 4)
@@ -306,6 +310,8 @@ def paired(results, new, old, reps=2000):
         out[name] = {"n": int(len(f)), "diff": round(float(d.mean()), 4),
                      "ci95": [round(x, 4) for x in bootstrap_ci(d, f.component_id.to_numpy(), reps)]}
     for name, (view, col) in DM_SUBSETS.items():
+        if col not in results:
+            continue
         if col not in results:
             continue
         f = results[results.view.eq(view) & (results[col] > 0)]
