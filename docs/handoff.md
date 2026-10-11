@@ -121,6 +121,12 @@ Kaggle 资源：notebook `chronoscop/casmi26-v3-submission`（v4 = M3 + PubChem�
 - screen `gnnbig`：GNN 大模型第 0 折（dim 512、8 层，`runs/logs/fwd_gnnbig_fold0.log`）。前 3 轮 dev NLL 都比基线同期低（第 2 轮 3.870 vs 3.906）。
 - 第①类软分流已试，不采纳（experiments.md 19:30）：跨仪器训练的门控学到的是仪器；只用 timsTOF 训练后没有收益。
 
+**2026-10-11 06:00 UTC 状态（compact 前检查点）**：
+- **知名度先验**：CV 合成分数中心 0.325 → 0.416（`runs/m3_20261011T034322Z`，含 final）。会伤害 ≤ 2 条存放记录的答案（CV 中占 2%）。用户批准提交一次做方向检查：notebook v7（T4）05:42 UTC 开始运行；参考输出 `outputs/dryrun_pop_gpu`；一致性 210/210。核对后 `competitions submit -v 7`，v6 的 LB 是 0.366。
+- **LB 决策规则**：LB ≥ 约 0.40 → 重建保留知名度特征，并打开第 1 遍知名度挑选 K_P=50（召回 0.70 → 0.81）。LB < 约 0.38 → K_P=0，复盘后早上报告。
+- **重建**（screen `rebuild`，`scripts/chains/rebuild_from_m2.sh`）：M1 `runs/m1_20261011T042236Z` 已完成；正在训 M2 折模型。计划改成 `rebuild_v2.sh`：PubChem / M3 步骤开始前读取 `runs/rebuild_settings.env`（K_P、POP）；M2 用 `--resume` 续训。大 GNN final = `runs/fwd_20261011T034525Z`。
+- **数据**：结构级知名度表 `artifacts/pubchem_popularity/c1d1429c293bbf9a`；每行知名度计数 `artifacts/pubchem_index_popularity/8b181373709bfcbe`（k_p 用）。
+
 ## 8. 下一步（用户 2026-10-10 定的排序：先提升大且算力低，再提升大且算力高，再提升小且算力低，最后提升小且算力高）
 
 **2026-10-11 03:20 UTC 与用户确认的路线**（目标：private LB 冲前五，估计前五 0.54–0.57；按现有证据中心约 0.49，范围 0.43–0.55）。判断流程：第 0 折便宜探针 → 完整 CV 配对比较（整个 π / f3 范围 CI > 0，timsTOF 视图不掉，重建后加 E 视图；先验另看答案知名度分档）→ LB 只做大改动的粗检查。顺序：
