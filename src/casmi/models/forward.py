@@ -172,7 +172,8 @@ class ForwardFragGNN(ForwardGNN):
 
     def __init__(self, n_extra, n_out, dim=384, layers=6, hidden=2048, head_layers=2, dropout=0.1, frag_dim=128, frag_hidden=512):
         super().__init__(n_extra, n_out, dim, layers, hidden, head_layers, dropout)
-        self.frag_mlp = nn.Sequential(nn.Linear(2 * dim + 1, frag_hidden), nn.SiLU(), nn.Linear(frag_hidden, frag_dim))
+        self.node_proj = nn.Linear(dim, frag_dim)
+        self.frag_mlp = nn.Sequential(nn.Linear(2 * frag_dim + 1, frag_hidden), nn.SiLU(), nn.Linear(frag_hidden, frag_dim))
         self.spec_mlp = nn.Sequential(nn.Linear(dim + n_extra, frag_hidden), nn.SiLU(), nn.Linear(frag_hidden, frag_dim))
         self.shift = nn.Embedding(N_SHIFT, frag_dim)
         self.shift_bias = nn.Parameter(torch.zeros(N_SHIFT))
@@ -205,11 +206,14 @@ class ForwardFragGNN(ForwardGNN):
             unique = inverse = torch.arange(len(structs), device=device)
         atoms, edge_index, bonds, owner, n = gstore.batch(unique)
         x, pooled = self.encoder.encode(atoms, edge_index, bonds, owner, n)
+        x = self.node_proj(x).float()
         n_nodes = torch.bincount(owner, minlength=n)
         frag, f_owner, pair_atom, pair_frag = fstore.batch(unique)
         node = (torch.cumsum(n_nodes, 0) - n_nodes)[f_owner[pair_frag]] + pair_atom
         size = torch.bincount(pair_frag, minlength=len(frag)).clamp_min(1).float()
-        inside = torch.zeros((len(frag), x.shape[1]), device=x.device).index_add_(0, pair_frag, x[node])
+        member = torch.sparse_coo_tensor(torch.stack([pair_frag, node]), torch.ones(len(node), device=x.device),
+                                         (len(frag), len(x)), check_invariants=False)   # pieces x nodes: no [pairs, dim] copy
+        inside = torch.sparse.mm(member, x)
         total = torch.zeros((n, x.shape[1]), device=x.device).index_add_(0, owner, x)
         whole = n_nodes[f_owner].float().clamp_min(1.0)
         feats = torch.cat([inside / size[:, None], (total[f_owner] - inside) / (whole - size).clamp_min(1.0)[:, None],
