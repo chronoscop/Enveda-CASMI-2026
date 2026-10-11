@@ -213,7 +213,8 @@ class ForwardFragGNN(ForwardGNN):
         size = torch.bincount(pair_frag, minlength=len(frag)).clamp_min(1).float()
         member = torch.sparse_coo_tensor(torch.stack([pair_frag, node]), torch.ones(len(node), device=x.device),
                                          (len(frag), len(x)), check_invariants=False)   # pieces x nodes: no [pairs, dim] copy
-        inside = torch.sparse.mm(member, x)
+        with torch.autocast(x.device.type, enabled=False):   # no bf16 sparse matmul on CUDA
+            inside = torch.sparse.mm(member, x.float())
         total = torch.zeros((n, x.shape[1]), device=x.device).index_add_(0, owner, x)
         whole = n_nodes[f_owner].float().clamp_min(1.0)
         feats = torch.cat([inside / size[:, None], (total[f_owner] - inside) / (whole - size).clamp_min(1.0)[:, None],
