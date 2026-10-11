@@ -150,6 +150,8 @@ Kaggle 资源：notebook `chronoscop/casmi26-v3-submission`（v4 = M3 + PubChem�
 | M3 | 已提交 `runs/m3_20261009T045833Z`（MLP + PubChem）；最新完整 CV `runs/m3_20261009T191654Z`（M5 基线 + PubChem + 生成）；实验 `runs/m3_20261009T201049Z`（密度加权）、`runs/m3_20261009T202429Z`（叶子 127） |
 | bundle | `outputs/bundles/casmi-v3-m3pc`（当前提交）；PubChem 数据集目录 `outputs/datasets/casmi-pubchem-index`（硬链接） |
 
+2026-10-11 01:00 UTC 清理（腾出 9 GB，剩 44 GB）：删除 M5 大模型整条链（`runs/m2_20261009T151827Z`、`runs/pcx_20261010T060437Z`、`runs/gen_20261010T094407Z`）、MLP 版 M2（`runs/m2_20261008T210853Z`）、10-09 的 M5 调参实验、辅助头（`runs/m2_20261010T161843Z`、`runs/peaktargets_*`）、bf16 正向分数（`runs/fwdcv_20261010T060300Z / 100526Z / 105038Z`）、旧 M1 与标注探针、`outputs/dryrun_fwd2_gpu/_work`、旧 bundle（casmi-v3-fwd、casmi-v3-m3pc，都已在 Kaggle 数据集历史版本里）。保留：当前 M1 / M2（M5 基线）/ 全部正向折模型与 final / annot_full / 两个 pcx / fp32 正向分数 / 已提交的 M3。`data/external/pubchem_meta`（10 GB）在知名度表建好后可删（2 分钟可重新下载）。
+
 ## 10. 必须知道的坑
 
 - **容器只有 7.65 个 CPU、50 GB 内存、5,120 个线程**（cgroup）。`memory.stat` 的 anon 才是实际占用（文件缓存可回收）。M3 全量（1,770 万行）anon 约 20–25 GB。
