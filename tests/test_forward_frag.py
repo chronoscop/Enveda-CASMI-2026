@@ -58,14 +58,13 @@ def test_route_maps_pieces_to_their_ion_formulas():
     assert not torch.isfinite(route[0, product[int(unrelated)]])
 
 
-def test_route_off_equals_base_gnn():
+def test_fresh_route_equals_base_gnn():
     smi = "CCOC(C)=O"
     vocab = Vocabulary(np.sort([pack(_counts({"C": 2, "H": 3, "O": 1})), pack(_counts({"C": 2, "H": 5}))]), np.zeros(0, np.int64))
     model = _toy_model(vocab)
     base = ForwardGNN(15 + 3, len(vocab), 16, 2, 32, 1, 0.0).eval()
     base.load_state_dict({k: v for k, v in model.state_dict().items() if k.startswith(("encoder.", "mlp."))})
     with torch.no_grad():
-        model.gamma.fill_(-1e4)
         ion = torch.as_tensor(_counts({"C": 4, "H": 9, "O": 2})[None])
         cond = torch.zeros((1, 3))
         a = model.head_logits(model.embed([(featurize(smi), fragment_sets(smi))]), ion, cond)
@@ -92,3 +91,14 @@ def test_load_forward_round_trip(tmp_path):
     np.savez(tmp_path / "vocab.npz", product=vocab.product, loss=vocab.loss)
     loaded, v = load_forward(tmp_path, torch.device("cpu"))
     assert loaded.encoder_kind == "gnnfrag" and loaded.n_product == 1 and len(v) == 1
+
+
+def test_fragment_store_subset_matches_direct_flatten():
+    smis = ["CCOC(C)=O", "c1ccccc1O", "CCN", "CC(=O)Nc1ccc(O)cc1"]
+    sets = [fragment_sets(s) for s in smis]
+    whole = FragmentStore.flatten(sets)
+    for positions in ([2, 0], [3], [0, 1, 2, 3], [1, 3]):
+        sub = FragmentStore.subset(whole, positions)
+        direct = FragmentStore.flatten([sets[i] for i in positions])
+        for x, y in zip(sub, direct):
+            assert np.array_equal(np.asarray(x), np.asarray(y))

@@ -260,19 +260,22 @@ def main():
             from casmi.models.graph import FragmentStore
             import hashlib
             t_frag = time.monotonic()
+            # one cache for every library structure of the pool (all folds and the final model take subsets of it)
+            library = np.unique(np.r_[lib_pool[lib_pool >= 0], used_pool])
             cache = (paths.repo_root() / "artifacts" / "fragment_sets"
-                     / f"{dirs['pool'].name}_{hashlib.sha256(used_pool.astype(np.int64).tobytes()).hexdigest()[:16]}.npz")
+                     / f"{dirs['pool'].name}_{hashlib.sha256(library.astype(np.int64).tobytes()).hexdigest()[:16]}.npz")
             if cache.is_file():
                 z = np.load(cache)
                 flat = (z["n_frag"], z["sizes"], z["atoms"], z["counts"])
             else:
                 limit_child_threads()
                 with concurrent.futures.ProcessPoolExecutor(max_workers=6, mp_context=multiprocessing.get_context("spawn")) as ex:
-                    flat = FragmentStore.flatten(list(ex.map(fragment_sets, pool.output_smiles.to_numpy()[used_pool].tolist(),
+                    flat = FragmentStore.flatten(list(ex.map(fragment_sets, pool.output_smiles.to_numpy()[library].tolist(),
                                                              chunksize=2000)))
                 cache.parent.mkdir(parents=True, exist_ok=True)
                 np.savez(cache.with_suffix(".tmp.npz"), n_frag=flat[0], sizes=flat[1], atoms=flat[2], counts=flat[3])
                 cache.with_suffix(".tmp.npz").rename(cache)
+            flat = FragmentStore.subset(flat, np.searchsorted(library, used_pool))
             fstore = FragmentStore(None, device, flat=flat)
             print(f"Fragments of {len(used_pool):,} structures in {time.monotonic() - t_frag:.0f} s: {len(flat[1]):,} pieces "
                   f"(median {float(np.median(flat[0])):.0f} per structure; cache {cache.name})", flush=True)

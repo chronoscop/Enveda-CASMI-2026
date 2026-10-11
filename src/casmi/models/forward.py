@@ -163,11 +163,14 @@ class FragEmb:
 class ForwardFragGNN(ForwardGNN):
     """ForwardGNN plus a fragment route (the fragment-level idea of ICEBERG / GLACIER on the GrAFF-MS vocabulary): every
     piece of the candidate left by one or two bond cleavages (chem/fragments.fragment_sets) gets, per hydrogen shift, a
-    logit from its atoms' graph states (mean inside, mean outside, size) and the spectrum (graph vector, ion formula,
-    condition); a piece whose ion formula is a vocabulary entry (the product entry, else the complementary loss entry)
-    adds exp(logit + gamma) to it. Formulas the candidate cannot form by such cleavages keep the formula route only, so
-    isomers with different pieces get different predicted spectra. Probe 2026-10-11: 1-2 bond pieces explain 51-56% of
-    the answer's spectrum intensity against 29-32% for the other PubChem candidates."""
+    score from its atoms' graph states (mean inside, mean outside, size) and the spectrum (graph vector, ion formula,
+    condition). A vocabulary entry that some piece's ion formula reaches (the product entry, else the complementary loss
+    entry) adds to its logit the log-mean-exp of those pieces' scores (bounded by bound * tanh); an entry no piece reaches
+    adds a learned, spectrum-dependent penalty instead. With all route weights at zero the model equals the gnn model, and
+    the penalty has a gradient from the first step (the first version mixed exp(route + gamma) into the probabilities and
+    collapsed: it pushed every piece score to about -1,400 within one epoch and never recovered). Isomers that cannot form
+    the observed fragments by such cleavages are penalized. Probe 2026-10-11: 1-2 bond pieces explain 51-56% of the
+    answer's spectrum intensity against 29-32% for the other PubChem candidates."""
     encoder_kind = "gnnfrag"
 
     def __init__(self, n_extra, n_out, dim=384, layers=6, hidden=2048, head_layers=2, dropout=0.1, frag_dim=128, frag_hidden=512):
@@ -177,7 +180,11 @@ class ForwardFragGNN(ForwardGNN):
         self.spec_mlp = nn.Sequential(nn.Linear(dim + n_extra, frag_hidden), nn.SiLU(), nn.Linear(frag_hidden, frag_dim))
         self.shift = nn.Embedding(N_SHIFT, frag_dim)
         self.shift_bias = nn.Parameter(torch.zeros(N_SHIFT))
-        self.gamma = nn.Parameter(torch.tensor(-4.0))
+        self.unreach = nn.Linear(frag_dim, 1)   # penalty of entries no piece reaches, from the spectrum vector
+        for layer in (self.frag_mlp[-1], self.spec_mlp[-1], self.unreach):   # start exactly at the gnn model
+            nn.init.zeros_(layer.weight)
+            nn.init.zeros_(layer.bias)
+        self.bound = 10.0
         self.register_buffer("product_codes", torch.zeros(0, dtype=torch.long), persistent=False)
         self.register_buffer("loss_codes", torch.zeros(0, dtype=torch.long), persistent=False)
         self.register_buffer("code_shifts", torch.as_tensor(SHIFTS, dtype=torch.long), persistent=False)
@@ -186,8 +193,8 @@ class ForwardFragGNN(ForwardGNN):
     def set_vocab(self, vocab):
         product, loss = np.asarray(vocab.product, np.int64), np.asarray(vocab.loss, np.int64)
         assert (np.diff(product) > 0).all() and (np.diff(loss) > 0).all(), "vocabulary codes must be sorted"
-        self.product_codes = torch.as_tensor(product, device=self.gamma.device)
-        self.loss_codes = torch.as_tensor(loss, device=self.gamma.device)
+        self.product_codes = torch.as_tensor(product, device=self.shift_bias.device)
+        self.loss_codes = torch.as_tensor(loss, device=self.shift_bias.device)
         self.n_product = len(product)
         return self
 
@@ -201,7 +208,7 @@ class ForwardFragGNN(ForwardGNN):
             gstore, fstore, ids = structs
             unique, inverse = torch.unique(torch.as_tensor(ids, device=gstore.device), return_inverse=True)
         else:
-            device = self.gamma.device
+            device = self.shift_bias.device
             gstore, fstore = GraphStore([s[0] for s in structs], device), FragmentStore([s[1] for s in structs], device)
             unique = inverse = torch.arange(len(structs), device=device)
         atoms, edge_index, bonds, owner, n = gstore.batch(unique)
@@ -227,7 +234,9 @@ class ForwardFragGNN(ForwardGNN):
         base = self.mlp(h).float()
         if z is None:
             z = torch.ones(len(ion), dtype=torch.long, device=ion.device)
-        return torch.logaddexp(base, self.route(emb, self.spec_mlp(h), ion, z) + self.gamma)
+        psi = self.spec_mlp(h)
+        reach = self.route(emb, psi, ion, z)
+        return base + torch.where(torch.isfinite(reach), reach, self.unreach(psi).float())
 
     @staticmethod
     def _lookup(table, code):
@@ -237,7 +246,8 @@ class ForwardFragGNN(ForwardGNN):
         return torch.where(table[pos] == code, pos, torch.full_like(pos, -1))
 
     def route(self, emb, psi, ion, z):
-        """[R, K] log of the summed exp(logit) of the (piece, shift) pairs mapped to each vocabulary entry, -inf elsewhere."""
+        """[R, K] log-mean-exp of the bounded scores of the (piece, shift) pairs reaching each vocabulary entry, -inf where
+        none does."""
         rows, k = len(psi), self.mlp.head.out_features
         dev = psi.device
         nf = emb.n_frag[emb.row_struct]
@@ -246,6 +256,7 @@ class ForwardFragGNN(ForwardGNN):
         row, frag = row.repeat_interleave(N_SHIFT), frag.repeat_interleave(N_SHIFT)
         s = torch.arange(N_SHIFT, device=dev).repeat(len(row) // N_SHIFT)
         logit = ((emb.phi[frag] + self.shift.weight[s]) * psi[row]).sum(dim=1).float() + self.shift_bias[s]
+        logit = self.bound * torch.tanh(logit / self.bound)
         c = emb.counts[frag].clone()
         c[:, INDEX["H"]] += torch.where(z[row] < 0, -1, 1) + s - 2
         p = ion[row].long()
@@ -257,7 +268,8 @@ class ForwardFragGNN(ForwardGNN):
         flat, logit = row[keep] * k + v[keep], logit[keep]
         top = torch.full((rows * k,), float("-inf"), device=dev).scatter_reduce(0, flat, logit, reduce="amax")
         total = torch.zeros(rows * k, device=dev).index_add_(0, flat, torch.exp(logit - top[flat]))
-        return (top + torch.log(total)).view(rows, k)
+        count = torch.zeros(rows * k, device=dev).index_add_(0, flat, torch.ones_like(logit))
+        return (top + torch.log(total) - torch.log(count)).view(rows, k)
 
 
 def ion_features(ion):

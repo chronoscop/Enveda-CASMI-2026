@@ -106,6 +106,19 @@ class FragmentStore:
         self.device = device
 
     @staticmethod
+    def subset(flat, positions):
+        """The flat arrays (flatten) of the structures at positions (in that order) of a larger flat set."""
+        n_frag, sizes, atoms, counts = (np.asarray(x) for x in flat)
+        positions = np.asarray(positions, np.int64)
+        piece_start = np.concatenate(([0], np.cumsum(n_frag)))
+        atom_start = np.concatenate(([0], np.cumsum(sizes)))
+        k = n_frag[positions].astype(np.int64)
+        pieces = np.repeat(piece_start[positions] - np.concatenate(([0], np.cumsum(k)[:-1])), k) + np.arange(int(k.sum()))
+        m = sizes[pieces].astype(np.int64)
+        atom_idx = np.repeat(atom_start[pieces] - np.concatenate(([0], np.cumsum(m)[:-1])), m) + np.arange(int(m.sum()))
+        return k, sizes[pieces], atoms[atom_idx], counts[pieces]
+
+    @staticmethod
     def flatten(sets):
         """(n_frag per structure, piece sizes, atoms int16, counts int16) of fragment_sets results, for storage."""
         n_frag = np.array([len(s[1]) - 1 for s in sets], np.int64)
