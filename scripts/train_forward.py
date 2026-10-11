@@ -3,6 +3,7 @@
 
     python scripts/train_forward.py --annot runs/annot_full_<UTC> --fold 0            # probe model of fold 0
     python scripts/train_forward.py --annot runs/annot_full_<UTC> --fold 0 --max-steps 200   # smoke test
+    python scripts/train_forward.py --init runs/fwd_<UTC> --rank-weight 1 --lr 1e-4 --epochs 3 --batch-size 256   # ranking fine-tune
 
 Training rows: annotated library spectra (scripts/annotate_library.py: monomer adducts, high-resolution
 instruments) whose structure is in the pool, with at least --min-explained of the kept intensity carrying a
@@ -11,7 +12,16 @@ dev components (train_m2.dev_components); the dev rows of those components (same
 --fold -1 trains on all usable rows (submission). The vocabulary (top --k product-ion and neutral-loss
 formulas by summed peak intensity) is built from the training rows only.
 
-Outputs runs/fwd_<UTC>/: best.pt, vocab.npz, history.json, config.json.
+Ranking fine-tune (--init with --rank-weight > 0; the contrastive fine-tuning of ICEBERG, bioRxiv 2025.05.28.656653,
+which with its other changes raised NIST'20 top-1 retrieval from 25% to 40%): start from a trained run (its weights,
+vocabulary, data settings and fold) and add to each training spectrum's NLL a softmax cross entropy over its structure
+and --decoys same-formula pool isomers, each scored by the peak-marginal log-likelihood of the spectrum under that
+candidate's prediction (same formula, so the same annotated vocabulary entries) divided by --tau. Decoys come from the
+whole pool, as the final model would draw them (a decoy contributes its structure, never its spectra). The epoch is
+then chosen by the dev MRR of each dev spectrum's structure among up to --dev-decoys fixed same-formula pool isomers
+(ties count half).
+
+Outputs runs/fwd_<UTC>/: best.pt, last.pt (every epoch; --resume continues it), vocab.npz, history.json, config.json.
 """
 import argparse
 import json
@@ -30,7 +40,7 @@ from casmi.chem.decompose import pack
 from casmi.cv.design import library_mask
 from casmi.models.fingerprint import unpack_fingerprints
 from casmi.models.forward import (ForwardGNN, ForwardMLP, Vocabulary, masked_log_softmax, match_peaks, matched_cosine,
-                                  peak_marginal_nll, valid_entries)
+                                  peak_marginal_ll, peak_marginal_nll, valid_entries)
 from train_m2 import dev_components
 
 M1_RUN = "runs/m1_20261008T190411Z"
@@ -77,9 +87,42 @@ class Batches:
         return sample_of_peak[peak], vocab.long(), new[peak], weight
 
 
+def isomer_sampler(formula, device):
+    """sample(ids, k, generator=None) -> ([n, k] pool ids, [n, k] valid): k draws with replacement among each pool
+    structure's same-formula pool structures (itself excluded); repeats and structures without isomers are invalid."""
+    formula = np.array([f if isinstance(f, str) and f else f"?{i}" for i, f in enumerate(formula)], dtype=object)
+    _, inv = np.unique(formula.astype(str), return_inverse=True)
+    order = np.argsort(inv, kind="stable")
+    size = np.bincount(inv)
+    start = np.concatenate(([0], np.cumsum(size)[:-1]))
+    position = np.empty(len(inv), np.int64)
+    position[order] = np.arange(len(inv)) - start[inv[order]]
+    order_t, start_t, size_t, position_t = (torch.as_tensor(a, device=device) for a in (order, start[inv], size[inv], position))
+
+    def sample(ids, k, generator=None):
+        n_iso = size_t[ids] - 1
+        r = (torch.rand((len(ids), k), device=device, generator=generator) * n_iso[:, None].clamp_min(1)).long()
+        r = r + (r >= position_t[ids][:, None]).long()
+        picked = order_t[start_t[ids][:, None] + torch.minimum(r, n_iso[:, None])]
+        valid = (n_iso > 0)[:, None].expand(-1, k).clone()
+        for j in range(1, k):
+            valid[:, j] &= ~(picked[:, j:j + 1] == picked[:, :j]).any(dim=1)
+        return picked, valid
+    return sample
+
+
+def candidate_ll(logp, targets, n, m):
+    """[n, m] peak-marginal log-likelihood of n spectra (targets: Batches.targets) under m candidate predictions each,
+    logp [m * n, K] in candidate-major blocks of n rows."""
+    es, ev, ep, w = targets
+    rep = torch.arange(m, device=logp.device)[:, None]
+    return peak_marginal_ll(logp, (es[None] + rep * n).reshape(-1), ev.repeat(m), (ep[None] + rep * len(w)).reshape(-1),
+                            w.repeat(m)).view(m, n).T
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--annot", required=True)
+    parser.add_argument("--annot")
     parser.add_argument("--m1-run", default=M1_RUN, help="M1 run whose CV design (stage1.json dirs) defines the fold masks")
     parser.add_argument("--fold", type=int, default=0, help="CV fold whose structures are held out; -1 = final")
     parser.add_argument("--k", type=int, default=30000)
@@ -96,14 +139,37 @@ def main():
     parser.add_argument("--min-vocab-share", type=float, default=0.3, help="training spectra need this share of intensity in vocabulary peaks")
     parser.add_argument("--dev-max", type=int, default=5000)
     parser.add_argument("--max-steps", type=int, default=0)
+    parser.add_argument("--init", help="fine-tune this forward run (its weights, vocabulary, data settings and fold)")
+    parser.add_argument("--rank-weight", type=float, default=0.0, help="weight of the isomer ranking loss (0 = off)")
+    parser.add_argument("--decoys", type=int, default=7, help="same-formula pool isomers per training spectrum")
+    parser.add_argument("--tau", type=float, default=1.0, help="temperature of the ranking softmax over log-likelihoods")
+    parser.add_argument("--dev-decoys", type=int, default=49)
+    parser.add_argument("--resume", help="continue runs/fwd_<UTC> from its last.pt (its saved settings)")
     args = parser.parse_args()
     started = time.monotonic()
     device = torch.device("cuda")
-    out = paths.new_run_dir("fwd")
+    if args.resume:
+        out = Path(args.resume)
+        saved = read_json(out / "config.json")
+        for key in vars(args):
+            if key != "resume" and key in saved:
+                setattr(args, key, saved[key])
+    else:
+        if args.init:
+            base = read_json(Path(args.init) / "config.json")
+            for key in ("annot", "fold", "k", "encoder", "dim", "gnn_layers", "hidden", "layers", "dropout", "min_explained",
+                        "min_vocab_share", "dev_max"):
+                setattr(args, key, base[key])
+            args.m1_run = base.get("m1_run", M1_RUN)
+        if not args.annot:
+            parser.error("--annot is required (or --init / --resume)")
+        out = paths.new_run_dir("fwd")
     print("Run directory:", out, flush=True)
+    rank = args.rank_weight > 0
     dirs = {k: Path(v) for k, v in read_json(Path(args.m1_run) / "stage1.json")["dirs"].items()}
     m2_config = read_json(Path(M2_RUN) / "config.json")
-    write_json_atomic(out / "config.json", {**vars(args), "binned_dir": m2_config["binned_dir"], **run_cv.git_state()})
+    if not args.resume:
+        write_json_atomic(out / "config.json", {**vars(args), "binned_dir": m2_config["binned_dir"], **run_cv.git_state()})
     annot = Path(args.annot)
     spec = pd.read_parquet(annot / "spectra.parquet")
     peaks = dict(np.load(annot / "peaks.npz"))
@@ -111,7 +177,7 @@ def main():
     meta = pd.read_parquet(dirs["library"] / "spectra.parquet",
                            columns=["official_key", "ingest_lib", "instrument_family", "n_peaks", "peak_hash"])
     structures = pd.read_parquet(dirs["cv"] / "structures.parquet")
-    pool = pd.read_parquet(dirs["pool"] / "pool.parquet", columns=["official_key", "output_smiles"])
+    pool = pd.read_parquet(dirs["pool"] / "pool.parquet", columns=["official_key", "output_smiles", "formula"])
     code = pd.Series(np.arange(len(pool)), index=pool.official_key.to_numpy())
     lib_pool = meta.official_key.map(code).fillna(-1).astype(np.int64).to_numpy()
     allowed = np.ones(len(meta), bool)
@@ -129,7 +195,11 @@ def main():
     in_train = train_spec[spec_of_ann]
     weight = peaks["intensity"][np.repeat(np.arange(len(peaks["intensity"])), np.diff(peaks["ann_start"]))]
     loss_codes = ion_code[spec_of_ann] - product
-    vocab = Vocabulary.build(product[in_train], loss_codes[in_train], weight[in_train], args.k)
+    if args.init:
+        v = np.load(Path(args.init) / "vocab.npz")
+        vocab = Vocabulary(v["product"], v["loss"])
+    else:
+        vocab = Vocabulary.build(product[in_train], loss_codes[in_train], weight[in_train], args.k)
     ann_p = vocab.index(product, 0).astype(np.int32)
     ann_l = vocab.index(loss_codes, 1).astype(np.int32)
     whole = (product == ion_code[spec_of_ann]) | (ion_code[spec_of_ann] < 0)   # the precursor itself (precursor m/z off) or an unpackable ion
@@ -156,19 +226,25 @@ def main():
         maccs = np.load(dirs["pool"] / "maccs167.npy")
         pool_bits = torch.as_tensor(unpack_fingerprints(ecfp, maccs), device=device)
         del ecfp, maccs
-    else:   # graphs of the structures the training and dev rows use, indexed by a compact structure id
+    else:   # graphs of the structures the training and dev rows use (all pool structures for decoys), by a compact id
         from casmi.chem.structures import limit_child_threads
         from casmi.models.graph import GraphStore, featurize
         import concurrent.futures, multiprocessing
-        used_pool = np.unique(lib_pool[rows[np.concatenate([train_idx, dev_idx])]])
         t_graph = time.monotonic()
-        limit_child_threads()
-        with concurrent.futures.ProcessPoolExecutor(max_workers=6, mp_context=multiprocessing.get_context("spawn")) as ex:
-            graphs = list(ex.map(featurize, pool.output_smiles.to_numpy()[used_pool].tolist(), chunksize=2000))
+        if rank:   # scripts/build_pool_graphs.py
+            import pickle
+            with open(paths.repo_root() / "artifacts" / "pool_graphs" / f"{dirs['pool'].name}.pkl", "rb") as handle:
+                graphs = pickle.load(handle)
+            used_pool = np.arange(len(pool))
+        else:
+            used_pool = np.unique(lib_pool[rows[np.concatenate([train_idx, dev_idx])]])
+            limit_child_threads()
+            with concurrent.futures.ProcessPoolExecutor(max_workers=6, mp_context=multiprocessing.get_context("spawn")) as ex:
+                graphs = list(ex.map(featurize, pool.output_smiles.to_numpy()[used_pool].tolist(), chunksize=2000))
         store = GraphStore(graphs, device)
         compact = np.full(len(pool), -1, np.int64)
         compact[used_pool] = np.arange(len(used_pool))
-        spec_struct = torch.as_tensor(compact[np.maximum(lib_pool[rows], 0)], device=device)
+        struct_index = torch.as_tensor(compact, device=device)
         print(f"Graphs of {len(used_pool):,} structures in {time.monotonic() - t_graph:.0f} s "
               f"({sum(g is None for g in graphs)} unparseable)", flush=True)
         del graphs
@@ -188,6 +264,8 @@ def main():
     else:
         model = ForwardGNN(n_extra, len(vocab), args.dim, args.gnn_layers, args.hidden, args.layers, args.dropout).to(device)
         meta_ckpt = {"encoder": "gnn", "n_extra": n_extra, "dim": args.dim, "gnn_layers": args.gnn_layers}
+    if args.init:
+        model.load_state_dict(torch.load(Path(args.init) / "best.pt", map_location=device, weights_only=False)["model"])
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
     steps_per_epoch = math.ceil(len(train_idx) / args.batch_size)
     total = steps_per_epoch * args.epochs if not args.max_steps else args.max_steps
@@ -195,9 +273,49 @@ def main():
     print(f"Model {sum(p.numel() for p in model.parameters()) / 1e6:.1f} M parameters; GPU memory "
           f"{torch.cuda.memory_allocated() / 1e9:.1f} GB; loaded in {time.monotonic() - started:.0f} s", flush=True)
 
-    def logits_of(b):
-        structs = pool_bits[spec_pool[b]].float() if args.encoder == "mlp" else (store, spec_struct[b])
-        return model.head_logits(model.embed(structs), spec_ion[b], cond_all[spec_row[b]])
+    def logits_of(b, ids=None):
+        """Logits of spectra b for their own structures, or for pool structures ids (m blocks of len(b), block j for
+        the spectra b in order)."""
+        ids = spec_pool[b] if ids is None else ids
+        m = len(ids) // len(b)
+        structs = pool_bits[ids].float() if args.encoder == "mlp" else (store, struct_index[ids])
+        return model.head_logits(model.embed(structs), spec_ion[b].repeat(m, 1), cond_all[spec_row[b]].repeat(m, 1))
+
+    sample = isomer_sampler(pool.formula.to_numpy(), device) if rank else None
+    if rank:
+        dev_t = torch.as_tensor(dev_idx, device=device)
+        dev_dec, dev_ok = sample(spec_pool[dev_t], args.dev_decoys, torch.Generator(device=device).manual_seed(12345))
+        print(f"dev spectra with same-formula pool isomers: {int(dev_ok.any(dim=1).sum()):,}/{len(dev_idx):,}, "
+              f"median isomers used {float(dev_ok.sum(dim=1).float().median()):.0f}", flush=True)
+
+    def candidates(b, dec, ok):
+        """Pool ids [own structures, decoy slot 1, ...] and [n, 1 + k] slot validity (invalid slots repeat the own)."""
+        pos = spec_pool[b]
+        dec = torch.where(ok, dec, pos[:, None])
+        valid = torch.cat([torch.ones((len(b), 1), dtype=torch.bool, device=device), ok], dim=1)
+        return torch.cat([pos, dec.T.reshape(-1)]), valid
+
+    @torch.no_grad()
+    def evaluate_rank():
+        """Dev MRR@25 of the own structure among the fixed same-formula isomers (spectra that have any)."""
+        model.eval()
+        keep = torch.nonzero(dev_ok.any(dim=1)).squeeze(1)
+        rr = []
+        for s in range(0, len(keep), 32):
+            j = keep[s:s + 32]
+            b = dev_t[j]
+            ids, valid_slot = candidates(b, dev_dec[j], dev_ok[j])
+            m = valid_slot.shape[1]
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                logits = logits_of(b, ids)
+            logp = masked_log_softmax(logits, valid_entries(v_counts, v_loss, spec_ion[b]).repeat(m, 1))
+            ll = candidate_ll(logp, data.targets(b), len(b), m)
+            own, other = ll[:, :1], ll[:, 1:]
+            ok = valid_slot[:, 1:]
+            r = 1 + ((other > own) & ok).sum(dim=1) + 0.5 * ((other == own) & ok).sum(dim=1)
+            rr.append(torch.where(r <= 25, 1.0 / r, torch.zeros_like(r)))
+        model.train()
+        return float(torch.cat(rr).mean()) if rr else 0.0
 
     @torch.no_grad()
     def evaluate(idx):
@@ -227,23 +345,51 @@ def main():
         model.train()
         return nll / n, cos / n
 
-    history, best, step = [], float("inf"), 0
-    for epoch in range(args.epochs):
+    history, best, step, start_epoch = [], (-1.0 if rank else float("inf")), 0, 0
+    if args.resume and (out / "last.pt").is_file():
+        state = torch.load(out / "last.pt", map_location=device, weights_only=False)
+        model.load_state_dict(state["model"]); opt.load_state_dict(state["opt"]); sched.load_state_dict(state["sched"])
+        history, best, step, start_epoch = state["history"], state["best"], state["step"], state["epoch"] + 1
+        print(f"Resumed after epoch {state['epoch']} (best {best:.4f})", flush=True)
+    elif args.init:
+        dev_nll, dev_cos = evaluate(dev_idx)
+        record = {"epoch": -1, "dev_nll": dev_nll, "dev_cosine": dev_cos}
+        if rank:
+            record["dev_mrr"] = evaluate_rank()
+        history.append(record)
+        print(f"initial model: dev NLL {dev_nll:.4f}, dev matched cosine {dev_cos:.4f}"
+              + (f", dev isomer MRR {record['dev_mrr']:.4f}" if rank else ""), flush=True)
+    for epoch in range(start_epoch, args.epochs):
         t = time.monotonic()
         order = torch.as_tensor(train_idx, device=device)[torch.randperm(len(train_idx), device=device)]
-        run_loss, n_batches = 0.0, 0
+        run_loss, run_rank, n_batches = 0.0, 0.0, 0
         for s in range(0, len(order), args.batch_size):
             b = order[s:s + args.batch_size]
-            with torch.autocast("cuda", dtype=torch.bfloat16):
-                logits = logits_of(b)
-            valid = valid_entries(v_counts, v_loss, spec_ion[b])
-            loss = peak_marginal_nll(masked_log_softmax(logits, valid), *data.targets(b))
+            if rank:
+                ids, valid_slot = candidates(b, *sample(spec_pool[b], args.decoys))
+                m = valid_slot.shape[1]
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    logits = logits_of(b, ids)
+                logp = masked_log_softmax(logits, valid_entries(v_counts, v_loss, spec_ion[b]).repeat(m, 1))
+                ll = candidate_ll(logp, data.targets(b), len(b), m)
+                nll = -ll[:, 0].mean()
+                has = valid_slot[:, 1:].any(dim=1)
+                scores = (ll[has] / args.tau).masked_fill(~valid_slot[has], float("-inf"))
+                rank_loss = (torch.nn.functional.cross_entropy(scores, torch.zeros(len(scores), dtype=torch.long, device=device))
+                             if len(scores) else nll * 0.0)
+                loss = nll + args.rank_weight * rank_loss
+                run_rank += float(rank_loss.detach())
+            else:
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    logits = logits_of(b)
+                valid = valid_entries(v_counts, v_loss, spec_ion[b])
+                loss = nll = peak_marginal_nll(masked_log_softmax(logits, valid), *data.targets(b))
             opt.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
             sched.step()
-            run_loss += float(loss.detach())
+            run_loss += float(nll.detach())
             n_batches += 1
             step += 1
             if args.max_steps and step >= args.max_steps:
@@ -251,15 +397,21 @@ def main():
         dev_nll, dev_cos = evaluate(dev_idx)
         record = {"epoch": epoch, "train_nll": run_loss / max(n_batches, 1), "dev_nll": dev_nll, "dev_cosine": dev_cos,
                   "seconds": round(time.monotonic() - t, 1)}
+        if rank:
+            record["train_rank_loss"] = run_rank / max(n_batches, 1)
+            record["dev_mrr"] = evaluate_rank()
         history.append(record)
-        improved = dev_nll < best
+        improved = record["dev_mrr"] > best if rank else dev_nll < best
         if improved:
-            best = dev_nll
+            best = record["dev_mrr"] if rank else dev_nll
             torch.save({"model": model.state_dict(), "epoch": epoch, "k": len(vocab), "hidden": args.hidden,
                         "layers": args.layers, "dropout": args.dropout, **meta_ckpt}, out / "best.pt")
+        torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(), "history": history,
+                    "best": best, "step": step, "epoch": epoch}, out / "last.pt")
         (out / "history.json").write_text(json.dumps(history, indent=1), encoding="utf-8")
-        print(f"epoch {epoch}: train NLL {record['train_nll']:.4f}, dev NLL {dev_nll:.4f}, dev matched cosine {dev_cos:.4f}, "
-              f"{record['seconds']} s{' *' if improved else ''}", flush=True)
+        print(f"epoch {epoch}: train NLL {record['train_nll']:.4f}, dev NLL {dev_nll:.4f}, dev matched cosine {dev_cos:.4f}"
+              + (f", train rank loss {record['train_rank_loss']:.4f}, dev isomer MRR {record['dev_mrr']:.4f}" if rank else "")
+              + f", {record['seconds']} s{' *' if improved else ''}", flush=True)
         if args.max_steps and step >= args.max_steps:
             break
     print(f"Total {(time.monotonic() - started) / 60:.1f} min", flush=True)

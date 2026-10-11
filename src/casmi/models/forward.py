@@ -152,6 +152,19 @@ def peak_marginal_nll(logp, ent_sample, ent_vocab, ent_peak, peak_weight):
     return -(peak_weight * peak_lp).sum() / logp.shape[0]
 
 
+def peak_marginal_ll(logp, ent_sample, ent_vocab, ent_peak, peak_weight):
+    """Per sample (row of logp [R, K]): sum_i y_i log sum_{v in F_i} p_v, the log-likelihood peak_marginal_nll averages
+    (with the opposite sign); entries and peaks as there, peak indices unique over all samples."""
+    lp = logp[ent_sample, ent_vocab]
+    n_peaks = peak_weight.shape[0]
+    top = torch.full((n_peaks,), float("-inf"), device=lp.device).scatter_reduce(0, ent_peak, lp, reduce="amax")
+    total = torch.zeros(n_peaks, device=lp.device).index_add_(0, ent_peak, torch.exp(lp - top[ent_peak]))
+    peak_lp = top + torch.log(total)
+    peak_lp = torch.where(torch.isfinite(peak_lp), peak_lp, torch.zeros_like(peak_lp))
+    peak_sample = torch.zeros(n_peaks, dtype=torch.long, device=lp.device).scatter_(0, ent_peak, ent_sample)
+    return torch.zeros(logp.shape[0], device=lp.device).index_add_(0, peak_sample, peak_weight * peak_lp)
+
+
 def match_peaks(prob, frag_mz, obs_mz, obs_tol):
     """Predicted probability mass within tolerance of each observed peak: [B, n_obs]. prob, frag_mz [B, K];
     obs_mz, obs_tol [B, n_obs] (padded peaks: tolerance < 0 matches nothing)."""
