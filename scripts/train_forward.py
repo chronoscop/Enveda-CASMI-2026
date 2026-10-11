@@ -314,6 +314,17 @@ def main():
         route = {id(p) for p in model.route_parameters()}
         for p in model.parameters():
             p.requires_grad_(id(p) in route)
+        # the fixed part runs without dropout, as at test time: its dropout noise left the route's gradients so noisy that
+        # Adam random-walked away from the gnn model (training NLL 2.507 -> 2.529 -> 2.559 per 1,000 steps at lr 1e-4)
+        base_train = model.train
+
+        def train_route_only(mode=True):
+            base_train(mode)
+            model.encoder.eval()
+            model.mlp.eval()
+            return model
+        model.train = train_route_only
+        model.train()
         opt = torch.optim.AdamW(model.route_parameters(), lr=args.lr * args.route_lr_mult, weight_decay=1e-4)
     elif args.encoder == "gnnfrag" and args.init:
         route = {id(p) for p in model.route_parameters()}
@@ -422,7 +433,7 @@ def main():
     for epoch in range(start_epoch, args.epochs):
         t = time.monotonic()
         order = torch.as_tensor(train_idx, device=device)[torch.randperm(len(train_idx), device=device)]
-        run_loss, run_rank, n_batches = 0.0, 0.0, 0
+        run_loss, run_rank, n_batches, block = 0.0, 0.0, 0, []
         for s in range(0, len(order), args.batch_size):
             b = order[s:s + args.batch_size]
             if rank:
@@ -450,10 +461,13 @@ def main():
             opt.step()
             sched.step()
             run_loss += float(nll.detach())
+            block.append(float(nll.detach()))
             n_batches += 1
             step += 1
             if step % 1000 == 0:
-                print(f"  step {step}: train NLL {run_loss / n_batches:.4f}; {(time.monotonic() - t) / 60:.1f} min into the epoch", flush=True)
+                print(f"  step {step}: train NLL {run_loss / n_batches:.4f} (last 1,000 steps {np.mean(block):.4f}); "
+                      f"{(time.monotonic() - t) / 60:.1f} min into the epoch", flush=True)
+                block = []
             if args.max_steps and step >= args.max_steps:
                 break
         dev_nll, dev_cos = evaluate(dev_idx)
