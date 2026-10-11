@@ -42,6 +42,7 @@ def main():
     parser.add_argument("--rdkit-dataset", default="metric/rdkit-2026-3-3-wheel")
     parser.add_argument("--competition", default="enveda-CASMI26-molecule-id-mass-spectra")
     parser.add_argument("--pubchem-dataset", help="Kaggle dataset with the PubChem block index (bundles with a pubchem block)")
+    parser.add_argument("--popularity-dataset", help="Kaggle dataset with the PubChem popularity table (bundles with a popularity block)")
     parser.add_argument("--accelerator", default="none", choices=["none", "NvidiaTeslaT4"],
                         help="Kaggle machine shape; T4 runs M2 and the forward models on the GPU")
     args = parser.parse_args()
@@ -105,6 +106,10 @@ def main():
             if not args.pubchem_dataset:
                 raise SystemExit("The bundle uses the PubChem channel: pass --pubchem-dataset <owner>/<slug>")
             datasets.append(args.pubchem_dataset)
+        if "popularity" in json.loads((Path(args.bundle) / "casmi_bundle.json").read_text(encoding="utf-8")):
+            if not args.popularity_dataset:
+                raise SystemExit("The bundle uses PubChem popularity: pass --popularity-dataset <owner>/<slug>")
+            datasets.append(args.popularity_dataset)
         owner = bundle_id.split("/")[0]
         slug = "-".join(args.kernel_title.lower().split())
         metadata = {"id": f"{owner}/{slug}", "title": args.kernel_title, "code_file": out.name, "language": "python",

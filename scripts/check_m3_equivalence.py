@@ -116,6 +116,14 @@ def main():
         fwd_inputs = ((np.load(dirs["library"] / "mz.npy", mmap_mode="r"), np.load(dirs["library"] / "intensity.npy", mmap_mode="r"),
                        np.load(dirs["library"] / "offsets.npy", mmap_mode="r"), meta.precursor_mz.to_numpy()),
                       meta.adduct.astype(str).to_numpy(), np.load(Path(binned) / "cond.npy", mmap_mode="r"))
+    pop_table = None
+    if m3_config.get("popularity"):   # PubChem popularity features (as the submission computes them)
+        from casmi.chem.popularity import Popularity
+        pop_table = Popularity(m3_config["popularity"])
+
+    def pop_counts(candidates, keys):
+        ids, inverse = np.unique(candidates.pool_id.to_numpy(np.int64), return_inverse=True)
+        return pop_table.lookup(np.asarray(keys, dtype=object)[ids])[inverse]
     compared, agree, tie_flips, mismatches = 0, 0, 0, []
     for (seed, fold), block in sample.groupby(["role_seed", "fold"]):
         keep, _ = library_mask(meta, structures, fold, seed)
@@ -164,14 +172,17 @@ def main():
             extra = [pc_structures] + ([gen_structures] if gen_structures is not None else [])
             forward, forward2 = ((forward_candidate_scores(s, merged, rows, fwd_inputs[0], fwd_inputs[1], fwd_inputs[2], pool, extra, fps)
                                   if s is not None else None) for s in (scorer, scorer2))
-            orders, features = m3_orders(booster, used, queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, forward, forward2)
             ext_keys = np.concatenate([pool.official_key.to_numpy(), pc_structures.official_key.to_numpy()]
                                       + ([gen_structures.official_key.to_numpy()] if gen_structures is not None else []))
+            popularity = pop_counts(merged, ext_keys) if pop_table is not None else None
+            orders, features = m3_orders(booster, used, queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, forward, forward2,
+                                         popularity)
             n_pc = len(pc_structures)
         else:
             forward = (forward_candidate_scores(scorer, tables[1], rows, fwd_inputs[0], fwd_inputs[1], fwd_inputs[2], pool, [], fps)
                        if scorer is not None else None)
-            orders, features = m3_orders(booster, used, *tables, pool, fps["ecfp"], forward)
+            popularity = pop_counts(tables[1], pool.official_key.to_numpy()) if pop_table is not None else None
+            orders, features = m3_orders(booster, used, *tables, pool, fps["ecfp"], forward, None, popularity)
             n_pc = 0
         scores = booster.predict(features[used]) if len(features) else np.zeros(0)   # as in m3_orders (features carry the forward columns)
         f_q, f_id = features.qidx.to_numpy(), features.pool_id.to_numpy()
