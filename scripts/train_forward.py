@@ -147,7 +147,7 @@ def main():
     parser.add_argument("--resume", help="continue runs/fwd_<UTC> from its last.pt (its saved settings)")
     parser.add_argument("--frag", action="store_true",
                         help="gnn encoder plus the fragment route (models/forward.ForwardFragGNN); with --init from a gnn run")
-    parser.add_argument("--route-lr-mult", type=float, default=3.0, help="--frag with --init: learning-rate factor of the new route")
+    parser.add_argument("--route-lr-mult", type=float, default=0.3, help="--frag: learning-rate factor of the fragment route")
     parser.add_argument("--freeze-base", action="store_true",
                         help="--frag with --init: train the fragment route only (graph encoder and formula head fixed)")
     args = parser.parse_args()
@@ -326,7 +326,7 @@ def main():
         model.train = train_route_only
         model.train()
         opt = torch.optim.AdamW(model.route_parameters(), lr=args.lr * args.route_lr_mult, weight_decay=1e-4)
-    elif args.encoder == "gnnfrag" and args.init:
+    elif args.encoder == "gnnfrag":   # trained with the encoder (from a gnn run or from scratch); the route at its own rate
         route = {id(p) for p in model.route_parameters()}
         opt = torch.optim.AdamW([{"params": [p for p in model.parameters() if id(p) not in route]},
                                  {"params": model.route_parameters(), "lr": args.lr * args.route_lr_mult}], lr=args.lr, weight_decay=1e-4)
