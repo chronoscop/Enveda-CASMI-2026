@@ -127,6 +127,12 @@ Kaggle 资源：notebook `chronoscop/casmi26-v3-submission`（v4 = M3 + PubChem�
 - **重建**（screen `rebuild`，`scripts/chains/rebuild_from_m2.sh`）：M1 `runs/m1_20261011T042236Z` 已完成；正在训 M2 折模型。计划改成 `rebuild_v2.sh`：PubChem / M3 步骤开始前读取 `runs/rebuild_settings.env`（K_P、POP）；M2 用 `--resume` 续训。大 GNN final = `runs/fwd_20261011T034525Z`。
 - **数据**：结构级知名度表 `artifacts/pubchem_popularity/c1d1429c293bbf9a`；每行知名度计数 `artifacts/pubchem_index_popularity/8b181373709bfcbe`（k_p 用）。
 
+**2026-10-11 10:15 UTC 状态（夜间，用户睡觉，全权）**：
+- **v7 LB 0.387**（+0.021；CV 预测 0.40–0.52）。复盘：CV 答案的知名度中位 51，测试代理只有 8，CV 高估了先验。修正：知名度匹配视图 *_dpm 和 `train_m3 --popularity-weights`（`scripts/answer_popularity.py`）。
+- **当前最佳单模型** `runs/m3_20261011T082440Z`（知名度加权训练 + 子结构特征，含 final）：一致性 210/210，GPU 干跑通过（`outputs/dryrun_popw_gpu`，bundle `outputs/bundles/casmi-v3-popw`）。**还没上传、没提交**，早上和用户商量。
+- **重建**（screen `rebuild`，`rebuild_v2.sh`）：M2 5 折完成（`runs/m2_20261011T051116Z`），MLP 正向 5 折在训，之后是大 GNN 5 折。设置文件 `runs/rebuild_settings.env`：K_P=0；POP 带 `--popularity-weights`。重建完成后还要在新的 PubChem / 生成结果上补算 fragment_cv，再训最终 M3（加 `--fragments`）。
+- **下一个代码任务**：第 3 项对齐模型，设计写在记忆里。
+
 ## 8. 下一步（用户 2026-10-10 定的排序：先提升大且算力低，再提升大且算力高，再提升小且算力低，最后提升小且算力高）
 
 **2026-10-11 03:20 UTC 与用户确认的路线**（目标：private LB 冲前五，估计前五 0.54–0.57；按现有证据中心约 0.49，范围 0.43–0.55）。判断流程：第 0 折便宜探针 → 完整 CV 配对比较（整个 π / f3 范围 CI > 0，timsTOF 视图不掉，重建后加 E 视图；先验另看答案知名度分档）→ LB 只做大改动的粗检查。顺序：
