@@ -204,6 +204,8 @@ def main():
     parser.add_argument("--pc-k-g", type=int, default=100, help="PubChem rows picked by the top k of s_g (at most the run's)")
     parser.add_argument("--pc-k-f", type=int, help="PubChem rows picked by the top k of the pass-1 forward score s_f "
                         "(at most the run's; default: the run's k_f, 0 for runs without it)")
+    parser.add_argument("--pc-k-p", type=int, help="PubChem rows picked by the top k of PubChem popularity in pass 1 "
+                        "(at most the run's; default: the run's k_p, 0 for runs without it)")
     parser.add_argument("--pi", type=float, default=0.5, help="with --pubchem: share of class 2's training weight on B_pc")
     parser.add_argument("--generated", help="generation CV run (scripts/generation_cv.py; needs --pubchem): class-3 candidates "
                                             "join as a third source; view C_gen")
@@ -279,18 +281,20 @@ def main():
     pool, ecfp, _ = load_pool(stage1["dirs"]["pool"])
     n_pool = len(pool)
     tag = Path(args.m2_run).name if args.m2_run else "no_m2"
-    pc_k_f = 0
+    pc_k_f = pc_k_p = 0
     if pc_run is None:
         queries["qidx_base"] = queries.qidx.to_numpy()
         merged, ext_pool, ext_ecfp, pc = candidates, pool, np.asarray(ecfp), None
         cache = m1_run / f"m3_features_v{FEATURE_VERSION}_{tag}.parquet"
     else:
         structures = pd.read_parquet(pc_run / "structures.parquet").sort_values("pc_id").reset_index(drop=True)
-        run_k_f = int(read_json(pc_run / "config.json")["channel"].get("k_f", 0))
+        run_channel = read_json(pc_run / "config.json")["channel"]
+        run_k_f, run_k_p = int(run_channel.get("k_f", 0)), int(run_channel.get("k_p", 0))
         pc_k_f = run_k_f if args.pc_k_f is None else args.pc_k_f
-        if pc_k_f > run_k_f:
-            raise SystemExit(f"--pc-k-f {pc_k_f} exceeds the PubChem run's k_f {run_k_f}")
-        pc = select_pubchem(pd.read_parquet(pc_run / "candidates.parquet"), args.pc_k_m2, args.pc_k_g, pc_k_f)
+        pc_k_p = run_k_p if args.pc_k_p is None else args.pc_k_p
+        if pc_k_f > run_k_f or pc_k_p > run_k_p:
+            raise SystemExit(f"--pc-k-f {pc_k_f} / --pc-k-p {pc_k_p} exceed the PubChem run's k_f {run_k_f} / k_p {run_k_p}")
+        pc = select_pubchem(pd.read_parquet(pc_run / "candidates.parquet"), args.pc_k_m2, args.pc_k_g, pc_k_f, pc_k_p)
         pc = pc[pc.qidx.isin(queries.qidx)].reset_index(drop=True)
         components = pd.read_parquet(Path(stage1["dirs"]["cv"]) / "structures.parquet", columns=["official_key", "component_id"])
         pool_component = pool.official_key.map(components.set_index("official_key").component_id).to_numpy(dtype=object)
@@ -306,8 +310,9 @@ def main():
                                   pubchem_rows(gen_rows, n_pool + len(structures), "gen_id") if gen is not None else None)
         ext_pool, ext_ecfp = extended_pool(pool, ecfp, structures, gen_structures)
         cache = pc_run / (f"m3_features_v{FEATURE_VERSION}_{tag}_k{args.pc_k_m2}g{args.pc_k_g}" + (f"f{pc_k_f}" if pc_k_f else "")
+                          + (f"p{pc_k_p}" if pc_k_p else "")
                           + (f"_{gen_run.name}" if gen_run is not None else "") + ".parquet")
-        log(f"PubChem rows {len(pc_rows):,} (k_m2 {args.pc_k_m2}, k_g {args.pc_k_g}, k_f {pc_k_f})"
+        log(f"PubChem rows {len(pc_rows):,} (k_m2 {args.pc_k_m2}, k_g {args.pc_k_g}, k_f {pc_k_f}, k_p {pc_k_p})"
             + (f", generated rows {len(gen_rows):,}" if gen is not None else "") + f"; queries {len(queries):,} incl. "
             f"{int(queries.view.eq('B_pc').sum()):,} B_pc and {int(queries.view.eq('C_gen').sum()):,} C_gen twins; "
             f"candidate rows {len(merged):,}")
@@ -476,7 +481,7 @@ def main():
                                                         "a_np_share": args.a_np_share, "e_share": args.e_share},
                                             "generated": ({"run": str(gen_run), "f3": f3, "n_pc": int(len(structures))}
                                                           if gen_run is not None else None),
-                                            "pubchem": ({"run": str(pc_run), "k_m2": args.pc_k_m2, "k_g": args.pc_k_g, "k_f": pc_k_f,
+                                            "pubchem": ({"run": str(pc_run), "k_m2": args.pc_k_m2, "k_g": args.pc_k_g, "k_f": pc_k_f, "k_p": pc_k_p,
                                                          "n_pool": n_pool}
                                                         if pc_run is not None else None),
                                             "forward": ({"run": forward_runs[0], **({"run2": forward_runs[1]} if len(forward_runs) > 1 else {})}

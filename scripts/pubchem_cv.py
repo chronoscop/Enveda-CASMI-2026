@@ -45,7 +45,7 @@ from casmi.models.fingerprint import TrainParams, library_inputs, load_model, pr
 from casmi.retrieval.rank import neutral_mass
 
 _W = {}
-CANDIDATE_COLUMNS = ["qidx", "official_key", "m2", "mass_ppm", "cid", "rank_m2", "rank_g", "s_g", "rank_f", "s_f",
+CANDIDATE_COLUMNS = ["qidx", "official_key", "m2", "mass_ppm", "cid", "rank_m2", "rank_g", "s_g", "rank_f", "s_f", "rank_p",
                      "in_answer_component", "is_answer", "list_rank"]
 STRUCTURE_COLUMNS = ["official_key", "output_smiles", "formula", "exact_mass", "heavy_atoms", "ecfp", "maccs"]
 
@@ -60,13 +60,15 @@ class _Exclude:
         return key in self.pool and key not in self.allowed
 
 
-def _init(index_dir, pool_dir, channel_config, forward_models=None):
+def _init(index_dir, pool_dir, channel_config, forward_models=None, index_popularity=""):
     from casmi.chem.pubchem_reader import PubChemBlocks
     from casmi.retrieval.pubchem_channel import PubChemChannel, init_worker
     init_worker()
     _W["channel"] = PubChemChannel(PubChemBlocks(index_dir), **channel_config)
     _W["pool"] = frozenset(pd.read_parquet(Path(pool_dir) / "pool.parquet", columns=["official_key"]).official_key)
     _W["ecfp"] = np.load(Path(pool_dir) / "ecfp4_2048.npy", mmap_mode="r")
+    if index_popularity and _W["channel"].k_p > 0:
+        _W["channel"].set_popularity(np.load(index_popularity, mmap_mode="r"))
     _W["scorers"] = {}
     if forward_models and _W["channel"].k_f > 0:   # the forward model of each CV fold, on the GPU
         from casmi.models.forward import ForwardScorer, load_forward
@@ -95,11 +97,12 @@ def _chunk(task):
             listed = position if is_answer else listed
             cand.append({"qidx": qidx, **{k: rec[k] for k in STRUCTURE_COLUMNS}, "m2": rec["m2"], "mass_ppm": rec["mass_ppm"],
                          "cid": rec["cid"], "rank_m2": rec["rank_m2"], "rank_g": rec["rank_g"], "s_g": rec["s_g"],
-                         "rank_f": rec["rank_f"], "s_f": rec["s_f"],
+                         "rank_f": rec["rank_f"], "s_f": rec["s_f"], "rank_p": rec["rank_p"],
                          "in_answer_component": rec["official_key"] in allowed, "is_answer": is_answer, "list_rank": position})
         qrows.append({"qidx": qidx, "pc_window": diag["window"], "pc_truncated": diag["truncated"], "pc_distinct": diag["distinct"],
                       "pc_selected": diag["selected"], "pc_listed": diag["listed"], "answer_rank_m2": diag.get("target_rank_m2", 0),
                       "answer_rank_g": diag.get("target_rank_g", 0), "answer_rank_f": diag.get("target_rank_f", 0),
+                      "answer_rank_p": diag.get("target_rank_p", 0),
                       "answer_list_rank": listed,
                       "seconds": round(time.monotonic() - started, 3)})
     return chunk_id, cand, qrows
@@ -235,6 +238,8 @@ def main():
     parser.add_argument("--k-f", type=int, default=0, help="pass 1 also keeps the top k by the forward model (needs --forward-models)")
     parser.add_argument("--forward-max", type=int, default=5000, help="the forward model scores the top N structures by s_m2")
     parser.add_argument("--forward-models", default="", help="MLP forward model per CV fold: 0=runs/fwd_<UTC>,1=...")
+    parser.add_argument("--k-p", type=int, default=0, help="pass 1 also keeps the top k by PubChem popularity (needs --index-popularity)")
+    parser.add_argument("--index-popularity", default="", help="per-row popularity counts (scripts/build_index_popularity.py)")
     parser.add_argument("--chunk-size", type=int, default=150)
     parser.add_argument("--max-queries", type=int, default=0, help="random subset of queries (smoke tests)")
     parser.add_argument("--workers", type=int, default=0)
@@ -256,10 +261,14 @@ def main():
         forward_models = dict(item.split("=", 1) for item in args.forward_models.split(",") if item)
         if args.k_f and not forward_models:
             raise SystemExit("--k-f needs --forward-models")
+        if args.k_p and not args.index_popularity:
+            raise SystemExit("--k-p needs --index-popularity")
         out = paths.new_run_dir("pcx")
         config = {"m1_run": args.m1_run, "m2_run": args.m2_run, "index_dir": str(index_dir),
                   "channel": {"k_m2": args.k_m2, "k_g": args.k_g, "ppm": 10.0, "max_window": 50000,
-                              **({"k_f": args.k_f, "forward_max": args.forward_max} if args.k_f else {})},
+                              **({"k_f": args.k_f, "forward_max": args.forward_max} if args.k_f else {}),
+                              **({"k_p": args.k_p} if args.k_p else {})},
+                  "index_popularity": args.index_popularity,
                   "forward_models": forward_models,
                   "chunk_size": args.chunk_size, "max_queries": args.max_queries, **run_cv.git_state()}
         write_json_atomic(out / "config.json", config)
@@ -317,7 +326,7 @@ def main():
     done = len(chunks) - len(todo)
     with concurrent.futures.ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"),
                                                 initializer=_init, initargs=(config["index_dir"], str(dirs["pool"]), config["channel"],
-                                                                             forward_models)) as ex:
+                                                                             forward_models, config.get("index_popularity", ""))) as ex:
         futures = [ex.submit(_chunk, (int(k), [items[i] for i in chunks[k]])) for k in todo]
         for future in concurrent.futures.as_completed(futures):
             k, cand, qrows = future.result()

@@ -78,13 +78,15 @@ def drop_listed(gen, pc, pc_key, gen_key):
     return gen[~mine.isin(listed)]
 
 
-def select_pubchem(pc, k_m2, k_g, k_f=0):
-    """Rows picked in pass 1 by the top k_m2 of s_m2, the top k_g of s_g or the top k_f of s_f (a subset of a wider run)."""
+def select_pubchem(pc, k_m2, k_g, k_f=0, k_p=0):
+    """Rows picked in pass 1 by the top k_m2 of s_m2, the top k_g of s_g, the top k_f of s_f or the top k_p by popularity
+    (a subset of a wider run)."""
     rank_m2, rank_g = pc.rank_m2.to_numpy(), pc.rank_g.to_numpy()
     keep = ((rank_m2 > 0) & (rank_m2 <= k_m2)) | ((rank_g > 0) & (rank_g <= k_g))
-    if k_f > 0:
-        rank_f = pc.rank_f.to_numpy()
-        keep |= (rank_f > 0) & (rank_f <= k_f)
+    for k, column in ((k_f, "rank_f"), (k_p, "rank_p")):
+        if k > 0:
+            rank = pc[column].to_numpy()
+            keep |= (rank > 0) & (rank <= k)
     return pc[keep]
 
 

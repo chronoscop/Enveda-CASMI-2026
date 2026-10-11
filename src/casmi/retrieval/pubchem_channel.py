@@ -12,6 +12,9 @@ by s_m2 also get the forward model's log-likelihood of the bundle's spectra, s_f
 the RDKit formula of the raw SMILES (no tautomer canonicalization in pass 1), and the top k_f by s_f join the union
 (probe 2026-10-10, scripts/probes/pubchem_forward_recall.py: test-proxy weighted recall 0.57 -> 0.70 with k_f 100,
 0.60 when the same 100 slots go to s_m2; the answers of the obscure bands gain most).
+With k_p > 0 and per-row popularity counts (set_popularity; scripts/build_index_popularity.py: n_sid, n_syn of each index
+row's CID), the top k_p structures by s_p = log1p(n_sid) + log1p(n_syn) (maximum over the rows merged into the structure)
+join too (probe 2026-10-11, scripts/probes/pubchem_popularity_recall.py: weighted recall 0.70 -> 0.81 with k_p 50).
 Pass 2, those structures only: the pool's own structure record (official key, canonical tautomer, ECFP4 +
 MACCS of the canonical tautomer, formula, exact mass, heavy atoms) and the full M2 score over all 2,215
 bits. Structures in exclude_keys (the pool: the main candidate list ranks them) and failures are dropped;
@@ -135,16 +138,21 @@ def _ranks(scores, first):
 class PubChemChannel:
     """PubChem candidates for query bundles from an index with window/smiles/mass/cid (chem/pubchem_reader.py)."""
 
-    def __init__(self, index, k_m2=100, k_g=100, ppm=10.0, max_window=50000, record_cache=50000, k_f=0, forward_max=5000):
+    def __init__(self, index, k_m2=100, k_g=100, ppm=10.0, max_window=50000, record_cache=50000, k_f=0, forward_max=5000, k_p=0):
         self.index = index
         self.k_m2, self.k_g, self.ppm, self.max_window = int(k_m2), int(k_g), float(ppm), int(max_window)
-        self.k_f, self.forward_max = int(k_f), int(forward_max)
+        self.k_f, self.forward_max, self.k_p = int(k_f), int(forward_max), int(k_p)
+        self._popularity = None
         self.record = RecordCache(record_cache)
         self._parsed, self._extra = {}, {}
 
     def config(self):
         return {"k_m2": self.k_m2, "k_g": self.k_g, "ppm": self.ppm, "max_window": self.max_window, "k_f": self.k_f,
-                "forward_max": self.forward_max}
+                "forward_max": self.forward_max, "k_p": self.k_p}
+
+    def set_popularity(self, counts):
+        """Per-row (n_sid, n_syn) counts aligned with the index rows (array or memmap), used when k_p > 0."""
+        self._popularity = counts
 
     def window(self, masses):
         """Index rows within ±ppm of any bundle mass (CID order); beyond max_window the closest in mass."""
@@ -162,16 +170,27 @@ class PubChemChannel:
         ranks and scores (rank_f 0 = not scored by the forward model), and diagnostics."""
         weights = np.asarray(ecfp_logits, np.float32)[:N_ECFP]
         use_f = self.k_f > 0 and forward is not None
+        use_p = self.k_p > 0 and self._popularity is not None
+        row_pop = None
+        if use_p and len(rows):
+            c = np.asarray(self._popularity[np.asarray(rows, np.int64)], np.float64)
+            row_pop = np.log1p(c[:, 0]) + np.log1p(c[:, 1])
         fresh, seen = {}, {}
-        keys, packed, first, mols, row_of = [], [], [], [], []
+        keys, packed, first, mols, row_of, pop = [], [], [], [], [], []
         rows = np.asarray(rows).tolist()
         for i, (row, s) in enumerate(zip(rows, smiles)):
             parsed = self._parsed.get(row, _MISSING)
             if parsed is _MISSING:
                 parsed = parse(s, use_f)
             fresh[row] = parsed
-            if parsed is None or parsed[0] in seen:
+            if parsed is None:
                 continue
+            if parsed[0] in seen:
+                if row_pop is not None:   # a structure's popularity: the best of its rows (stereoisomers, separate CIDs)
+                    j = seen[parsed[0]]
+                    pop[j] = max(pop[j], row_pop[i])
+                continue
+            pop.append(row_pop[i] if row_pop is not None else 0.0)
             seen[parsed[0]] = len(keys)
             keys.append(parsed[0])
             packed.append(parsed[1])
@@ -206,19 +225,24 @@ class PubChemChannel:
             s_f[scored] = forward(packed[scored], np.stack([e[0] for e in extra]), [e[1] for e in extra])
             order_sub, rank_sub = _ranks(s_f[scored], first[scored])
             order_f, rank_f[scored] = scored[order_sub], rank_sub
+        s_p = np.asarray(pop, np.float64)
+        order_p, rank_p = _ranks(s_p, first) if use_p and n else (np.empty(0, np.int64), np.zeros(n, np.int64))
         picked = list(order_m2[:self.k_m2])
         chosen = set(picked)
         picked += [j for j in order_g[:self.k_g] if j not in chosen]
         chosen = set(picked)
         picked += [j for j in order_f[:self.k_f] if j not in chosen]
+        chosen = set(picked)
+        picked += [j for j in order_p[:self.k_p] if j not in chosen]
         picked = np.asarray(picked, np.int64)
         out = {"index": first[picked], "rank_m2": rank_m2[picked], "rank_g": rank_g[picked], "rank_f": rank_f[picked],
-               "s_m2": s_m2[picked], "s_g": s_g[picked], "s_f": s_f[picked], "n_distinct": n}
+               "rank_p": rank_p[picked], "s_m2": s_m2[picked], "s_g": s_g[picked], "s_f": s_f[picked], "n_distinct": n}
         if target_key is not None:
             j = seen.get(target_key)
             out["target_rank_m2"] = int(rank_m2[j]) if j is not None else 0
             out["target_rank_g"] = int(rank_g[j]) if j is not None else 0
             out["target_rank_f"] = int(rank_f[j]) if j is not None else 0
+            out["target_rank_p"] = int(rank_p[j]) if j is not None else 0
         return out
 
     def query(self, masses, logits, analog_ecfp=None, analog_sim=None, exclude_keys=frozenset(), target_smiles=None, forward=None):
@@ -251,12 +275,12 @@ class PubChemChannel:
             ppm = float((np.abs(rec["exact_mass"] - bundle) / bundle * 1e6).min()) if len(bundle) else float("inf")
             out.append({**{k: rec[k] for k in RECORD_FIELDS[1:]}, "m2": score, "mass_ppm": ppm, "cid": int(cids[i]),
                         "rank_m2": int(p1["rank_m2"][pos]), "rank_g": int(p1["rank_g"][pos]), "s_g": float(p1["s_g"][pos]),
-                        "rank_f": int(p1["rank_f"][pos]), "s_f": float(p1["s_f"][pos])})
+                        "rank_f": int(p1["rank_f"][pos]), "s_f": float(p1["s_f"][pos]), "rank_p": int(p1["rank_p"][pos])})
         diagnostics = {"window": int(len(rows)), "truncated": bool(truncated), "distinct": int(p1["n_distinct"]),
                        "selected": int(len(p1["index"])), "listed": len(out)}
         if target_key is not None:
             diagnostics.update(target_rank_m2=p1["target_rank_m2"], target_rank_g=p1["target_rank_g"],
-                               target_rank_f=p1["target_rank_f"])
+                               target_rank_f=p1["target_rank_f"], target_rank_p=p1["target_rank_p"])
         return out, diagnostics
 
 
@@ -289,7 +313,7 @@ def load_forward_scorer(forward_files):
     return ForwardScorer(model, vocab, device)
 
 
-def _run_init(index_dir, pool_path, ecfp_path, channel_config, allowed, forward_files=None):
+def _run_init(index_dir, pool_path, ecfp_path, channel_config, allowed, forward_files=None, popularity_counts=None):
     from ..chem.pubchem_reader import PubChemBlocks
     import pandas as pd
     init_worker()
@@ -297,6 +321,8 @@ def _run_init(index_dir, pool_path, ecfp_path, channel_config, allowed, forward_
     _RUN["exclude"] = frozenset(pd.read_parquet(pool_path, columns=["official_key"]).official_key) - frozenset(allowed)
     _RUN["ecfp"] = np.load(ecfp_path, mmap_mode="r")
     _RUN["scorer"] = load_forward_scorer(forward_files) if forward_files and _RUN["channel"].k_f > 0 else None
+    if popularity_counts and _RUN["channel"].k_p > 0:
+        _RUN["channel"].set_popularity(np.load(popularity_counts, mmap_mode="r"))
 
 
 def _run_chunk(items):
@@ -308,12 +334,14 @@ def _run_chunk(items):
     return out
 
 
-def run_bundles(index_dir, pool_path, ecfp_path, channel_config, bundles, workers, chunk=8, allowed=(), forward_files=None):
+def run_bundles(index_dir, pool_path, ecfp_path, channel_config, bundles, workers, chunk=8, allowed=(), forward_files=None,
+                popularity_counts=None):
     """PubChem lists of many bundles in worker processes (the submission path): bundles is a list of
     (masses, mean M2 logits, analog pool ids, analog similarities[, spectra]); the pool in pool_path minus the keys in
     `allowed` (dry runs that hide pool structures) is the exclusion set, and ecfp_path its packed ECFP4
     (analog fingerprints). With channel k_f > 0, forward_files (load_forward_scorer) gives every worker the forward
-    model of pass 1 and each bundle's spectra (mz, intensity, precursor m/z, adduct, condition vector) are scored.
+    model of pass 1 and each bundle's spectra (mz, intensity, precursor m/z, adduct, condition vector) are scored; with
+    k_p > 0, popularity_counts (the per-row counts file) gives pass 1 the popularity picks.
     Bundles run in mass order, in chunks, so neighbours share caches; returns [(records, diagnostics)] in the input
     order."""
     import concurrent.futures
@@ -330,7 +358,7 @@ def run_bundles(index_dir, pool_path, ecfp_path, channel_config, bundles, worker
     with concurrent.futures.ProcessPoolExecutor(max_workers=max(1, int(workers)), mp_context=multiprocessing.get_context("spawn"),
                                                 initializer=_run_init,
                                                 initargs=(str(index_dir), str(pool_path), str(ecfp_path), dict(channel_config),
-                                                          tuple(allowed), forward_files)) as ex:
+                                                          tuple(allowed), forward_files, popularity_counts)) as ex:
         for done in ex.map(_run_chunk, tasks):
             for position, records, diagnostics in done:
                 results[position] = (records, diagnostics)

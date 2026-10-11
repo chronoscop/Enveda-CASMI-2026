@@ -21,6 +21,7 @@ def main():
     parser.add_argument("artifact")
     parser.add_argument("out_dir")
     parser.add_argument("--slug", default="casmi-pubchem-popularity")
+    parser.add_argument("--index-popularity", help="also hard-link this per-row counts artifact's counts.npy as index_counts.npy")
     args = parser.parse_args()
     src, out = Path(args.artifact), Path(args.out_dir)
     if json.loads((src / "manifest.json").read_text(encoding="utf-8")).get("status") != "complete":
@@ -31,6 +32,11 @@ def main():
         if target.exists():
             target.unlink()
         os.link(src / name, target)
+    if args.index_popularity:
+        target = out / "index_counts.npy"
+        if target.exists():
+            target.unlink()
+        os.link(Path(args.index_popularity) / "counts.npy", target)
     meta = {"title": args.slug, "id": f"{kaggle_username()}/{args.slug}", "licenses": [{"name": "CC0-1.0"}]}
     (out / "dataset-metadata.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     print(f"Dataset folder ready: {out} ({meta['id']})")

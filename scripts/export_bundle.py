@@ -128,7 +128,12 @@ def main():
                     raise SystemExit("The M3 run's PubChem ids assume a different pool size")
                 m1["pubchem"] = {"index_key": manifest["key"], "sha256": manifest["stats"]["sha256"],
                                  "compounds": manifest["stats"]["compounds"], "cv_run": pc["run"],
-                                 "channel": {**pc_config["channel"], "k_m2": pc["k_m2"], "k_g": pc["k_g"], "k_f": pc.get("k_f", 0)}}
+                                 "channel": {**pc_config["channel"], "k_m2": pc["k_m2"], "k_g": pc["k_g"], "k_f": pc.get("k_f", 0),
+                                             "k_p": pc.get("k_p", 0)}}
+                if pc.get("k_p", 0):   # pass-1 popularity picks: the per-row counts ship in the popularity dataset
+                    from casmi.chem.pubchem_blocks import file_sha256 as _sha
+                    counts_path = Path(pc_config["index_popularity"]) / "counts.npy"
+                    m1["pubchem"]["index_popularity"] = {"file": "index_counts.npy", "sha256": _sha(counts_path)}
                 if pc.get("k_f", 0) and not m3_config.get("forward"):
                     raise SystemExit("PubChem pass 1 with the forward model needs the M3 run's forward model (--forward-final)")
             if m3_config.get("popularity"):  # ... and with PubChem popularity features (a separate Kaggle dataset)

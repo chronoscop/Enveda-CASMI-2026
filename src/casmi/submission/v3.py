@@ -333,8 +333,16 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                 else:   # whole windows on the CPU would take hours: lists without the forward picks (unlike the CV)
                     print("No usable GPU: PubChem pass 1 without the forward model", flush=True)
                     channel["k_f"] = 0
+            popularity_counts = None
+            if channel.get("k_p", 0) > 0:   # pass-1 popularity picks: per-row counts from the popularity dataset
+                from ..chem.pubchem_blocks import file_sha256
+                record = pc_config["index_popularity"]
+                popularity_counts = find_popularity(config["popularity"], popularity_dir) / record["file"]
+                if file_sha256(popularity_counts) != record["sha256"]:
+                    raise AssertionError(f"{popularity_counts} differs from the bundle's record")
             lists = run_bundles(index_dir, bundle / "pool.parquet", bundle / "ecfp4_2048.npy", channel, pc_inputs,
-                                threads or available_cpus(), allowed=hidden if mask_test_pool else (), forward_files=forward_files)
+                                threads or available_cpus(), allowed=hidden if mask_test_pool else (), forward_files=forward_files,
+                                popularity_counts=str(popularity_counts) if popularity_counts else None)
             pc_diagnostics = [d for _, d in lists]
             timings["pubchem_seconds"] = round(time.monotonic() - t_pc, 1)
             gen_lists = None

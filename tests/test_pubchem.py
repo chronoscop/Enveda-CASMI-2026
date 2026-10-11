@@ -142,6 +142,30 @@ def test_pubchem_channel_forward_pass1():
     assert calls[-1][0] == 1                                                                 # only the top s_m2 structure
 
 
+def test_pubchem_channel_popularity_pass1():
+    import pytest
+    pytest.importorskip("rdkit")
+    from casmi.chem.structures import structure_record
+    from casmi.models.fingerprint import unpack_fingerprints
+    from casmi.retrieval.pubchem_channel import PubChemChannel, init_worker
+    init_worker()
+    smiles = ["C[C@H](N)C(=O)O", "NCCC(=O)O", "C[C@@H](N)C(=O)O", "CNCC(=O)O", "CC(N)C(=O)O", "CCOC(N)=O", "OCC(O)CO"]
+    index = _FakeIndex(smiles, [89.047678] * 6 + [92.047344], cids=[10, 20, 30, 40, 50, 60, 70])
+    alanine, sarcosine = structure_record("CC(N)C(=O)O", False), structure_record("CNCC(=O)O", False)
+    bits = unpack_fingerprints(np.frombuffer(alanine["ecfp"], np.uint8)[None, :], np.frombuffer(alanine["maccs"], np.uint8)[None, :])[0]
+    logits = np.where(bits > 0, 2.0, -0.5).astype(np.float32)
+    counts = np.zeros((7, 2), np.uint16)
+    counts[3] = (500, 40)                                  # sarcosine (row 3) is the best-known structure of the window
+    counts[2] = (9, 0)                                     # one alanine row: the structure takes the best of its rows
+    channel = PubChemChannel(index, k_m2=1, k_g=0, k_p=1)
+    channel.set_popularity(counts)
+    out, diag = channel.query([89.0477], logits, target_smiles="CNCC(=O)O")
+    assert [r["official_key"] for r in out] == [alanine["official_key"], sarcosine["official_key"]]
+    assert diag["target_rank_p"] == 1 and out[1]["rank_p"] == 1 and out[0]["rank_p"] == 2
+    plain, _ = PubChemChannel(index, k_m2=1, k_g=0, k_p=1).query([89.0477], logits)   # no counts: no popularity picks
+    assert [r["official_key"] for r in plain] == [alanine["official_key"]] and plain[0]["rank_p"] == 0
+
+
 def test_merged_rank_rules():
     from casmi.retrieval.pubchem_channel import merged_rank
     pc, pool = [1, 2, 0, 0], [0, 0, 1, 4]
