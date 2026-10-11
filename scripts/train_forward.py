@@ -148,6 +148,8 @@ def main():
     parser.add_argument("--frag", action="store_true",
                         help="gnn encoder plus the fragment route (models/forward.ForwardFragGNN); with --init from a gnn run")
     parser.add_argument("--route-lr-mult", type=float, default=3.0, help="--frag with --init: learning-rate factor of the new route")
+    parser.add_argument("--freeze-base", action="store_true",
+                        help="--frag with --init: train the fragment route only (graph encoder and formula head fixed)")
     args = parser.parse_args()
     started = time.monotonic()
     device = torch.device("cuda")
@@ -308,7 +310,12 @@ def main():
             assert not unexpected and all(not k.startswith(("encoder.", "mlp.")) for k in missing), (missing, unexpected)
         else:
             model.load_state_dict(state)
-    if args.encoder == "gnnfrag" and args.init:
+    if args.encoder == "gnnfrag" and args.init and args.freeze_base:   # the route learns on top of the fixed gnn model
+        route = {id(p) for p in model.route_parameters()}
+        for p in model.parameters():
+            p.requires_grad_(id(p) in route)
+        opt = torch.optim.AdamW(model.route_parameters(), lr=args.lr * args.route_lr_mult, weight_decay=1e-4)
+    elif args.encoder == "gnnfrag" and args.init:
         route = {id(p) for p in model.route_parameters()}
         opt = torch.optim.AdamW([{"params": [p for p in model.parameters() if id(p) not in route]},
                                  {"params": model.route_parameters(), "lr": args.lr * args.route_lr_mult}], lr=args.lr, weight_decay=1e-4)
