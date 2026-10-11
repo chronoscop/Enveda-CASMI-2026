@@ -48,9 +48,7 @@ for f in 0 1 2 3 4; do
   pause
 done
 GNN=${GNN#,}
-log "bigger-GNN forward final"
-python scripts/train_forward.py --annot "$ANNOT" --m1-run "$M1" --fold -1 --encoder gnn --dim 512 --gnn-layers 8 2>&1 | tee runs/logs/rb_fwd_gnn_final.log
-pause
+# The bigger-GNN final model is fold-independent: trained separately (screen gnnbigfinal, runs/logs/fwd_gnnbig_final.log).
 
 log "PubChem CV (k_f 50) with $MLP"
 python scripts/pubchem_cv.py --m1-run "$M1" --m2-run "$M2" --k-f 50 --forward-max 5000 --forward-models "$MLP" 2>&1 \
