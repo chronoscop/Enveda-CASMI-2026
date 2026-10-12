@@ -2,22 +2,26 @@
 
 新会话先读：`CLAUDE.md` → 本文 → `docs/experiments.md`（全部实验数字）→ `docs/plan.md`（重点 §5、§9），以及 Claude 的记忆目录。用户在亚利桑那（UTC−7，无夏令时），日志和 pod 用 UTC。
 
-## 0. 最新状态（2026-10-12 07:05 UTC = 亚利桑那 10-12 00:05；先读这一节，下面各节是此前的记录）
+## 0. 最新状态（2026-10-12 11:30 UTC = 亚利桑那 04:30；先读这一节，下面各节是此前的记录）
 
-**目标与工作方式**：不设分数目标，把每个环节做扎实；每一步先写设计（目的、做法、完成标准、预期曲线、止损）并给用户看；汇报时间一律用亚利桑那时间（本文件和 experiments.md 的时间戳是 UTC）；少而整的提交；git push 由用户做；Kaggle 提交及其需要的上传已获长期授权（值得时直接做，事后告知；绝不按公榜调参）。总路线见 `docs/plan.md` 第 0 节；外部评审见 `docs/fable_review_2026-10-12.md`（Fable 5.1，五轮，由用户转达）。
+**目标与工作方式**：不设分数目标，把每个环节做扎实；每一步先写设计（目的、做法、完成标准、预期曲线、止损）并给用户看；汇报时间一律用亚利桑那时间（本文件和 experiments.md 的时间戳是 UTC）；少而整的提交；git push 由用户做；Kaggle 提交及其需要的上传已获长期授权（值得时直接做，事后告知；绝不按公榜调参）。拿不准的问题记在 `docs/fable_questions.md`（Q1–Q3），由用户转给 Fable 5.1。总路线见 `docs/plan.md` 第 0 节。
 
-**LB**：v7 0.387（知名度先验），v9 0.387（知名度匹配训练 + 碎片特征，提交 57083334）。v10 = E 孪生 + 碎片、带仪器标记的 M3（`runs/m3_20261012T032540Z`，bundle `outputs/bundles/casmi-v3-etwin`，干跑 `outputs/dryrun_etwin_gpu`）：notebook `chronoscop/casmi26-v3-submission` v10 已推送，状态日志 `runs/logs/kaggle_v10_status.log`；输出下载到 `runs/kaggle_v10`，与干跑逐字节一致后 `competitions submit -v 10`。预期约 +0.01（只作方向核对）。
+**LB**：v7 0.387，v9 0.387，**v10 0.381**（E 孪生 + 碎片、带仪器标记；提交 57099092），**v11 已提交、评分中**（X1：不带标记 + 参考谱仪器证据特征，`runs/m3_20261012T070128Z`，bundle `outputs/bundles/casmi-v3-ref`，提交 57105262，状态 `runs/logs/kaggle_v11_submit.log`）。连续三版公榜持平：排序器层面 +0.01 量级的改进公榜分辨不出来。
 
-**仪器捷径（主要发现）**：M3 的 `q_tims` 让旧排序器学到"timsTOF 查询 ⇒ 答案是有参考谱的池内候选"，测试全是 timsTOF。"全部查询当作 timsTOF"条件下（A_np / B_all_dpm / B_pc_all_dpm / E_pc）：旧 0.936 / 0.554 / 0.393 / 0.574；E 孪生 + 碎片带标记（v10）0.925 / 0.576 / 0.426 / 0.790；不带标记 + E 孪生 + 碎片（`runs/m3_20261012T041431Z`）0.847 / 0.620 / 0.450 / 0.790。不带标记的版本第②类更好但第①类掉 0.078，损失在答案相似度 0.6–0.95 的档、被池内候选抢走。
+**2026-10-12 夜间的结论**（数字都在 `docs/experiments.md` 当天各行）
+- 阶段 2a 参考谱仪器证据特征：2×2 完成。标记 `q_tims` 必须去掉；X1（不带标记 + 新特征）达到预设标准，按测试先验的合成分对 v10 +0.010（CI +0.007..+0.013），成为 v11。X1 与单纯不带标记谁更好没有定论（Q1）。占位测试集上 X1 的 MRR 0.107：CV 里没有任何答案带同仪器参考谱，X1 学成了"同仪器匹配 ⇒ 诱饵"；对真实测试集的最坏损失约 0.011（Q3）。
+- 候选共识特征（X4，`--consensus`）：只对 PubChem 路线 +0.0045，暂不采纳，代码保留。
+- 级联探针：否定。放宽第 1 遍能把更多答案带进列表，但 GNN 排不动它们（测试代理加权 GNN MRR@25 0.280 → 0.284 / 0.278 / 0.274）；M2 前 5,000 的闸门也不是瓶颈。级联、MACCS 进索引从计划删除。
+- 阶段 1 正向训练配方：否定。同配方重跑的噪声约 ±0.01；重加权采样和按检索选 epoch 都没有可测收益；折模型不重训。
+- **正向模型种子集成：肯定**。第 0 折三个大 GNN 的 ll 取平均，列表内 MRR@25 冷门 / 中 / 稠密 / E：+0.026 / +0.043 / +0.038 / +0.047（CI 全不含 0），两个模型约 +0.015..+0.035。
+- **第③类生成器：找到主要缺口**。40% 的答案在池里有一步编辑的母体，但只有 7% 的母体在前 20 个谱类似物里（现生成器的编辑对象）；两步编辑只把上限提到 48%。按质量差在全池找母体、用 M2 + 类似物分排序取前 100：答案进产物列表 0.082 → 0.317，产物中位 180 个，GNN 单独的 MRR@25 0.130（现完整 M3 在 C_gen 上 0.077）。已实现为 `GenerationChannel(top_parents=...)` / `retrieval/generation.mass_parents`（CV、提交、一致性检查共用）。
 
-**正在跑（2026-10-12 07:05 UTC）**
-- GPU，screen `p1`（`scripts/chains/phase1_fold0.sh`）：阶段 1 的第 0 折大 GNN，R0 现配方（`runs/fwd_20261012T062233Z`，日志 `runs/logs/p1_r0.log`）→ R1 库 × 结构重加权采样（`--lib-shares enveda-180=0.40,pluskal_ms2=0.11,rest=0.49`，日志 `runs/logs/p1_r1.log`），都带 `--save-epochs`。
-- GPU 排队，screen `epochprobe`（`scripts/chains/phase1_probe.sh`）：训练链结束后 `scripts/probes/forward_epochs.py` 对两个运行的每个 epoch 做 PubChem 列表内检索（第 0 折 B 三个 maxT 档各 300 + E 孪生 574，候选图特征缓存在 `runs/probes/fwd_epochs/items.pkl`），对当前 GNN 第 0 折模型 `runs/fwd_20261011T101809Z` 配对；结果 `runs/probes/fwd_epochs/summary.md`，日志 `runs/logs/p1_probe.log`。采纳规则：冷门档 ≥ +0.02 且稠密档与 E 不降。
-- CPU，screen `refm3`（`scripts/chains/reference_m3.sh`）：阶段 2a 参考谱仪器证据特征（`Ranker.reference_evidence`、`REFERENCE_FEATURES`、`scripts/reference_cv.py`；CV 表 `runs/refcv_20261012T064806Z`，反事实表 `--as-family timstof`）的 2×2：X1 不带标记 + 新特征（日志 `runs/logs/ref_x1.log`，基线不带标记版）、X2 带标记 + 新特征（`ref_x2.log`，基线 v10 版），各加"全部读作 timsTOF 查询"的预测（`*_tims.log`）。完成标准：X1 的 A_np ≥ 0.90，B_all_dpm / B_pc_all_dpm 保持 0.620 / 0.450 附近，E_pc ≥ 0.78；否则不采纳、v10 保持。提交路径的接线已写好（`m3_tables(reference=True)`、`reference_candidate_evidence`、`m3_orders(reference=...)`，bundle 的特征表里有 `ref_` 特征时自动启用），采纳后跑 `export_bundle.py` → `check_m3_equivalence.py` → `predict.py` 干跑 → 提交。
+**正在跑 / 排队（04:30 亚利桑那）**
+- GPU，screen `seed2`（`scripts/chains/seed2_folds.sh`）：第二个种子的大 GNN 第 1–4 折（第 0 折 = `runs/fwd_20261012T062233Z`，第 1 折 = `runs/fwd_20261012T092647Z`；日志 `runs/logs/seed2_f<k>.log`），约 07:20 完成。之后：两种子集成的正向 CV 分数 → M3 配对；确认后训练第二、三个种子的全量模型进提交。
+- CPU，screen `genv2`：生成器 v2 的分阶段 CV（全部 A + 30% B，10,598 个查询，`runs/gen_20261012T110836Z`，日志 `runs/logs/gen_v2_cv.log`，约 3.5 小时）。
+- screen `genv2eval`（`scripts/chains/gen_v2_eval.sh`，日志 `runs/logs/gen_v2_eval.log`）：等上面两项结束后自动执行——新生成候选的碎片分数 → MLP / GNN 正向分数（`forward_cv.py --base`、`fragment_cv.py --base` 只算生成候选，其余沿用旧表）→ 在同一查询子集上训练两个 M3（旧生成 `scripts/gen_subset.py` 裁出的子集对新生成；日志 `gen_v2_m3_old.log` / `gen_v2_m3_new.log`）。采纳标准：C_gen 明显上升（预期 +0.03 以上），A 与 B 视图不降。采纳后跑全量生成 CV（约 10 小时 CPU）再重建。
 
-**其余结论**（数字在 `docs/experiments.md` 2026-10-11 / 10-12 各行）：仪器效应对正向打分很小（+0.03，不显著），E 与 B 的差距主要是化学空间；MassSpecGym 版 GLACIER 只在冷门档有增量（B +0.072、E +0.061），在 timsTOF 上单独弱于我们的 GNN；新公开数据只多 0.9% 的 LC-MS/MS 结构，不接入；正向模型排序微调无效；碎片通路搁置；对比学习暂停（`runs/cl_20261011T155008Z`，可 `--resume`）；规则允许测试集内的转导式使用（`docs/rule.md`）。
-
-**下一步**：阶段 1 判定配方（采纳则按新配方重训 5 个折模型，否则第二个种子量噪声）→ 阶段 2 其余工程项（类权重按测试先验、第 1 遍级联 MLP 全窗口 → GNN 折集成、MACCS 进索引、多谱聚合修正、候选共识中心性 + 跨谱投票、CE 趋势、同位素 M+1、相对 NP 相似度），各做配对检验 → 阶段 3 一次重建并提交 → 阶段 4 碎片级模型（一页设计稿先请 Fable 评审）→ 阶段 5。阶段 0 的情景表和分环节诊断表尚未在重建基线上做。
+**下一步的排序 [建议，待与用户讨论]**：(1) 生成器 v2 的 M3 结果 → 全量重建；(2) 种子集成的 CV 验证与全量模型；(3) Q1 的 timsTOF × NP × 稀疏化格子（Fable 的检验 3）与类权重按测试先验；(4) 碎片级正向模型的一页设计稿请 Fable 评审；(5) GLACIER 作为集成成员的接入方式与成本。
 
 ## 0.1 一句话（2026-10-10 的旧摘要）
 

@@ -59,6 +59,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--pubchem-run", required=True)
     parser.add_argument("--generated-run", default="")
+    parser.add_argument("--base", default="", help="an earlier run on the same PubChem run: only the generated candidates are scored "
+                        "and its pool / PubChem rows are copied (a new generation run on top of existing scores)")
     parser.add_argument("--workers", type=int, default=0)
     parser.add_argument("--chunk", type=int, default=40, help="queries per worker task")
     parser.add_argument("--max-queries", type=int, default=0, help="first N queries in mass order (smoke test)")
@@ -69,7 +71,9 @@ def main():
     pc_run = Path(args.pubchem_run)
     m1_run = Path(read_json(pc_run / "config.json")["m1_run"])
     write_json_atomic(out / "config.json", {"pubchem_run": str(pc_run), "generated_run": args.generated_run, "m1_run": str(m1_run),
-                                            "max_queries": args.max_queries, **run_cv.git_state()})
+                                            "max_queries": args.max_queries, "base": args.base, **run_cv.git_state()})
+    if args.base and (Path(read_json(Path(args.base) / "config.json")["pubchem_run"]).resolve() != pc_run.resolve() or not args.generated_run):
+        raise SystemExit("--base needs --generated-run and a run on the same PubChem run")
     dirs = {k: Path(v) for k, v in read_json(m1_run / "stage1.json")["dirs"].items()}
     queries = pd.read_parquet(m1_run / "queries.parquet", columns=["qidx", "query_id", "mass"]).sort_values("mass")
     if args.max_queries:
@@ -79,10 +83,12 @@ def main():
     lib = {k: np.load(dirs["library"] / f"{k}.npy", mmap_mode="r") for k in ("mz", "intensity", "offsets")}
     cv_rows = pd.read_parquet(dirs["cv"] / "queries.parquet", columns=["query_id", "row_ids"]).set_index("query_id").row_ids
     smiles_of = {0: pd.read_parquet(dirs["pool"] / "pool.parquet", columns=["output_smiles"]).output_smiles.to_numpy()}
-    sources = [(0, pd.read_parquet(m1_run / "candidates.parquet", columns=["qidx", "pool_id"]).rename(columns={"pool_id": "id"}))]
-    pc_struct = pd.read_parquet(pc_run / "structures.parquet", columns=["pc_id", "output_smiles"]).sort_values("pc_id")
-    smiles_of[1] = pc_struct.output_smiles.to_numpy()
-    sources.append((1, pd.read_parquet(pc_run / "candidates.parquet", columns=["qidx", "pc_id"]).rename(columns={"pc_id": "id"})))
+    sources = []
+    if not args.base:
+        sources.append((0, pd.read_parquet(m1_run / "candidates.parquet", columns=["qidx", "pool_id"]).rename(columns={"pool_id": "id"})))
+        pc_struct = pd.read_parquet(pc_run / "structures.parquet", columns=["pc_id", "output_smiles"]).sort_values("pc_id")
+        smiles_of[1] = pc_struct.output_smiles.to_numpy()
+        sources.append((1, pd.read_parquet(pc_run / "candidates.parquet", columns=["qidx", "pc_id"]).rename(columns={"pc_id": "id"})))
     if args.generated_run:
         gen_run = Path(args.generated_run)
         gen_struct = pd.read_parquet(gen_run / "structures.parquet", columns=["gen_id", "output_smiles"]).sort_values("gen_id")
@@ -116,6 +122,9 @@ def main():
             if k % 50 == 0 or k == len(tasks):
                 print(f"{k}/{len(tasks)} tasks; {(time.monotonic() - started) / 60:.1f} min", flush=True)
     scores = pd.concat(results, ignore_index=True)
+    if args.base:
+        base = pd.read_parquet(Path(args.base) / "scores.parquet")
+        scores = pd.concat([base[base.source != 2], scores], ignore_index=True)
     scores.to_parquet(out / "scores.parquet", index=False)
     print(f"{len(scores):,} scores; mean explained intensity {scores.msf_expl.mean():.3f}; total {(time.monotonic() - started) / 60:.1f} min",
           flush=True)

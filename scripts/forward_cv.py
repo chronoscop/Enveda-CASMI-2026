@@ -42,6 +42,8 @@ def main():
     parser.add_argument("--models", required=True, help="fold=run pairs, comma separated")
     parser.add_argument("--pubchem-run", required=True)
     parser.add_argument("--generated-run", default="")
+    parser.add_argument("--base", default="", help="an earlier run of the same models and PubChem run: only the generated candidates "
+                        "are scored and its pool / PubChem rows are copied (a new generation run on top of existing scores)")
     parser.add_argument("--max-queries", type=int, default=0, help="per fold (smoke test)")
     parser.add_argument("--group", type=int, default=16, help="queries scored together")
     args = parser.parse_args()
@@ -54,7 +56,14 @@ def main():
     pc_config = read_json(pc_run / "config.json")
     m1_run = Path(pc_config["m1_run"])
     write_json_atomic(out / "config.json", {"models": models, "pubchem_run": str(pc_run), "generated_run": args.generated_run,
-                                            "m1_run": str(m1_run), "max_queries": args.max_queries, **run_cv.git_state()})
+                                            "m1_run": str(m1_run), "max_queries": args.max_queries, "base": args.base,
+                                            **run_cv.git_state()})
+    if args.base:
+        base_config = read_json(Path(args.base) / "config.json")
+        same = lambda x, y: Path(x).resolve() == Path(y).resolve()  # noqa: E731
+        if ({int(k) for k in base_config["models"]} != set(models) or not all(same(base_config["models"][str(k)], v) for k, v in models.items())
+                or not same(base_config["pubchem_run"], pc_run) or not args.generated_run):
+            raise SystemExit("--base needs --generated-run and a run of the same fold models and PubChem run")
     dirs = {k: Path(v) for k, v in read_json(m1_run / "stage1.json")["dirs"].items()}
     queries = pd.read_parquet(m1_run / "queries.parquet", columns=["qidx", "query_id", "fold", "view"])
     queries = queries[queries.fold.isin(list(models))]
@@ -72,14 +81,15 @@ def main():
     gnn = bool(kinds & {"gnn", "gnnfrag"})
     frag = kinds == {"gnnfrag"}
     pool = pd.read_parquet(dirs["pool"] / "pool.parquet", columns=["formula", "output_smiles"])
-    pool_bits = None if gnn else unpack_fingerprints(np.load(dirs["pool"] / "ecfp4_2048.npy"), np.load(dirs["pool"] / "maccs167.npy"))   # host memory
+    pool_bits = None if gnn or args.base else unpack_fingerprints(np.load(dirs["pool"] / "ecfp4_2048.npy"), np.load(dirs["pool"] / "maccs167.npy"))   # host memory
     pool_formula, pool_smiles = pool.formula.to_numpy(), pool.output_smiles.to_numpy()
     sources = []
-    cand = pd.read_parquet(m1_run / "candidates.parquet", columns=["qidx", "pool_id"])
-    sources.append((0, cand.rename(columns={"pool_id": "id"}), None, None, None))
-    pc = pd.read_parquet(pc_run / "candidates.parquet", columns=["qidx", "pc_id"]).rename(columns={"pc_id": "id"})
-    pc_struct = pd.read_parquet(pc_run / "structures.parquet", columns=["pc_id", "formula", "ecfp", "maccs", "output_smiles"]).sort_values("pc_id")
-    sources.append((1, pc, None if gnn else _bits(pc_struct), pc_struct.formula.to_numpy(), pc_struct.output_smiles.to_numpy()))
+    if not args.base:
+        cand = pd.read_parquet(m1_run / "candidates.parquet", columns=["qidx", "pool_id"])
+        sources.append((0, cand.rename(columns={"pool_id": "id"}), None, None, None))
+        pc = pd.read_parquet(pc_run / "candidates.parquet", columns=["qidx", "pc_id"]).rename(columns={"pc_id": "id"})
+        pc_struct = pd.read_parquet(pc_run / "structures.parquet", columns=["pc_id", "formula", "ecfp", "maccs", "output_smiles"]).sort_values("pc_id")
+        sources.append((1, pc, None if gnn else _bits(pc_struct), pc_struct.formula.to_numpy(), pc_struct.output_smiles.to_numpy()))
     if args.generated_run:
         gen_run = Path(args.generated_run)
         gen = pd.read_parquet(gen_run / "candidates.parquet", columns=["qidx", "gen_id"]).rename(columns={"gen_id": "id"})
@@ -133,6 +143,9 @@ def main():
             if done % 1000 < args.group or done == len(fold_q):
                 print(f"fold {fold}: {done:,}/{len(fold_q):,} queries; {(time.monotonic() - t) / 60:.1f} min", flush=True)
     scores = pd.concat(results, ignore_index=True)
+    if args.base:
+        base = pd.read_parquet(Path(args.base) / "scores.parquet")
+        scores = pd.concat([base[base.source != 2], scores], ignore_index=True)
     scores.to_parquet(out / "scores.parquet", index=False)
     print(f"{len(scores):,} scores; non-finite ll {int((~np.isfinite(scores.fwd_ll)).sum()):,}; "
           f"total {(time.monotonic() - started) / 60:.1f} min", flush=True)
