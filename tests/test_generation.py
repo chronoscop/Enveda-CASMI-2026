@@ -57,3 +57,30 @@ def test_mass_parents_find_a_parent_without_spectra_and_feed_the_generator():
     out, diag = channel.query([target["exact_mass"]], logits, np.empty(0), [], np.empty(0), extra_parents=extra)
     assert target["official_key"] in [r["official_key"] for r in out] and diag["analogs"] == 0 and diag["parents"] == 1
     assert GenerationChannel(top_parents=0).parents_by_mass([1.0], logits, [], [], [], mass, ecfp, maccs) is None
+
+
+def test_apply_survives_a_reaction_runner_error(monkeypatch):
+    from casmi.chem import edits
+
+    class Flaky:
+        def __init__(self, reaction):
+            self.reaction, self.calls = reaction, 0
+
+        def RunReactants(self, reactants, maxProducts=500):
+            self.calls += 1
+            if self.calls == 1:                                   # RDKit's pre-condition error on some stereo bonds
+                raise RuntimeError("Pre-condition Violation")
+            return self.reaction.RunReactants(reactants, maxProducts=maxProducts)
+
+    edit = edits.EDITS[0]
+    expected = edits.apply("C/C=C/c1ccc(O)cc1", edit)
+    flaky = [Flaky(r) for r in edits._reactions(edit)]
+    monkeypatch.setattr(edits, "_reactions", lambda e: flaky)
+    assert edits.apply("C/C=C/c1ccc(O)cc1", edit) == expected and all(f.calls == 2 for f in flaky)
+
+    class Broken(Flaky):
+        def RunReactants(self, reactants, maxProducts=500):
+            raise RuntimeError("Pre-condition Violation")
+
+    monkeypatch.setattr(edits, "_reactions", lambda e: [Broken(None)])
+    assert edits.apply("C/C=C/c1ccc(O)cc1", edit) == []

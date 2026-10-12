@@ -17,6 +17,7 @@ import argparse
 import concurrent.futures
 import multiprocessing
 from pathlib import Path
+import pickle
 import time
 
 import numpy as np
@@ -114,17 +115,28 @@ def main():
                         "(a staged run: train_m3.py then works on these queries only)")
     parser.add_argument("--chunk-size", type=int, default=100)
     parser.add_argument("--workers", type=int, default=0)
+    parser.add_argument("--resume", default="", help="run directory of an interrupted run with the same arguments: its finished chunks "
+                        "(chunks/<k>.pkl) are reused")
     args = parser.parse_args()
     started = time.monotonic()
     pc_run = Path(args.pubchem_run)
     pc_config = read_json(pc_run / "config.json")
     if pc_config.get("max_queries"):
         raise SystemExit("Use a full PubChem run (its logits.npy covers every query)")
-    out = paths.new_run_dir("gen")
-    print("Run directory:", out, flush=True)
     channel_config = {"top_analogs": args.top_analogs, "ppm": 10.0, "top_parents": args.top_parents}
+    if args.resume:
+        out = Path(args.resume)
+        previous = read_json(out / "config.json")
+        if (previous["channel"], previous["max_queries"], previous.get("b_share", 1.0), previous.get("chunk_size")) != \
+                (channel_config, args.max_queries, args.b_share, args.chunk_size):
+            raise SystemExit("--resume: the interrupted run used other arguments")
+    else:
+        out = paths.new_run_dir("gen")
+    print("Run directory:", out, flush=True)
+    (out / "chunks").mkdir(exist_ok=True)
     write_json_atomic(out / "config.json", {"pubchem_run": str(pc_run), "m1_run": pc_config["m1_run"], "m2_run": pc_config["m2_run"],
-                                            "channel": channel_config, "max_queries": args.max_queries, "b_share": args.b_share, **run_cv.git_state()})
+                                            "channel": channel_config, "max_queries": args.max_queries, "b_share": args.b_share, "chunk_size": args.chunk_size,
+                                            **run_cv.git_state()})
     m1_run = Path(pc_config["m1_run"])
     dirs = {k: Path(v) for k, v in read_json(m1_run / "stage1.json")["dirs"].items()}
     queries = pd.read_parquet(m1_run / "queries.parquet").sort_values("qidx").reset_index(drop=True)
@@ -160,9 +172,18 @@ def main():
     cand, qrows = [], []
     with concurrent.futures.ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"),
                                                 initializer=_init, initargs=(str(dirs["pool"]), channel_config)) as ex:
-        futures = [ex.submit(_chunk, (k, chunk)) for k, chunk in enumerate(chunks)]
-        for n, future in enumerate(concurrent.futures.as_completed(futures), 1):
-            _, c, q = future.result()
+        done = {int(f.stem) for f in (out / "chunks").glob("*.pkl")}
+        for k in sorted(done):
+            c, q = pickle.loads((out / "chunks" / f"{k}.pkl").read_bytes())
+            cand += c
+            qrows += q
+        if done:
+            print(f"{len(done)} chunks from the interrupted run", flush=True)
+        futures = [ex.submit(_chunk, (k, chunk)) for k, chunk in enumerate(chunks) if k not in done]
+        for n, future in enumerate(concurrent.futures.as_completed(futures), len(done) + 1):
+            k, c, q = future.result()
+            (out / "chunks" / f"{k}.tmp").write_bytes(pickle.dumps((c, q), protocol=4))
+            (out / "chunks" / f"{k}.tmp").rename(out / "chunks" / f"{k}.pkl")
             cand += c
             qrows += q
             if n % 20 == 0 or n == len(chunks):
@@ -182,6 +203,9 @@ def main():
     _write_parquet(qres, out / "queries.parquet")
     density = pd.read_parquet(m1_run / "answer_density.parquet", columns=["qidx", "w_B_all"]).set_index("qidx").w_B_all
     report(out, qres, candidates, structures, density)
+    for f in (out / "chunks").glob("*.pkl"):   # the tables are written: the chunk checkpoints are no longer needed
+        f.unlink()
+    (out / "chunks").rmdir()
     print(f"Total {(time.monotonic() - started) / 60:.1f} min", flush=True)
 
 

@@ -1,12 +1,11 @@
 #!/bin/bash
-# Seed ensemble of the big-GNN forward model in the CV: after the seed-2 fold models (screen seed2) and the generator-v2
-# forward scoring (it uses the GPU first), score every CV candidate with the seed-2 fold models, average with the
+# Seed ensemble of the big-GNN forward model in the CV: after the seed-2 fold models (screen seed2), score every CV
+# candidate with the seed-2 fold models (the generator-v2 scoring may share the GPU for a while), average with the
 # seed-1 scores (runs/fwdcv_20261011T231825Z) and train the X1 ranker on the averaged gfwd features (paired with X1).
 cd /root/Enveda-CASMI-2026 || exit 1
 source .venv/bin/activate
 log() { echo "[$(TZ=America/Phoenix date +%H:%M:%S)] $*"; }
 while screen -ls | grep -q "[.]seed2[[:space:]]"; do sleep 30; done
-until grep -q "total [0-9.]* min" runs/logs/gen_v2_gfwd.log 2>/dev/null || ! screen -ls | grep -q "[.]genv2eval[[:space:]]"; do sleep 30; done
 M="0=runs/fwd_20261012T062233Z"
 for F in 1 2 3 4; do
   R=$(grep -m1 "Run directory" runs/logs/seed2_f$F.log | awk '{print $3}')

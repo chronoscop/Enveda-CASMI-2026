@@ -65,7 +65,16 @@ def apply(smiles, edit, max_products=500):
         return []
     out = set()
     for reaction in _reactions(edit):
-        for products in reaction.RunReactants((mol,), maxProducts=max_products):
+        try:
+            results = reaction.RunReactants((mol,), maxProducts=max_products)
+        except RuntimeError:   # RDKit pre-condition on some stereo bonds (COCONUT parents, 2026-10-12): products carry no stereo anyway
+            plain = Chem.Mol(mol)
+            Chem.RemoveStereochemistry(plain)
+            try:
+                results = reaction.RunReactants((plain,), maxProducts=max_products)
+            except RuntimeError:
+                continue
+        for products in results:
             product = products[0]
             try:
                 Chem.SanitizeMol(product)
