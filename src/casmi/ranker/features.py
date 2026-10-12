@@ -77,6 +77,50 @@ def add_reference_features(f, evidence):
     return f
 
 
+# With candidate consensus (train_m3.py --consensus): the mean ECFP4 Tanimoto of a candidate to the query's CONSENSUS_K
+# best other candidates by a base score (the forward models' ll, the M2 score) and the gap of the first to the query's
+# best. The consensus re-ranking of CASMI-era in-silico fragmenters: a structure close to the other well-scoring
+# candidates carries the scaffold the scorers agree on. Computed over all of the query's candidates, whatever their source.
+CONSENSUS_K = 10
+CONSENSUS_BASES = (("cons_gfwd", "gfwd_ll"), ("cons_fwd", "fwd_ll"), ("cons_m2", "m2"))
+CONSENSUS_FEATURES = ["cons_gfwd", "cons_fwd", "cons_m2", "cons_gfwd_gap"]
+
+
+def consensus(scores, fingerprints, k=CONSENSUS_K):
+    """Per candidate, its mean Tanimoto to the k best other candidates by scores (NaN = worst; packed fingerprints;
+    with k or fewer candidates: to all the others)."""
+    n = len(scores)
+    if n < 2:
+        return np.zeros(n, np.float32)
+    top = np.argsort(-np.nan_to_num(np.asarray(scores, np.float64), nan=-np.inf), kind="stable")[:k + 1]
+    sims = tanimoto_packed(fingerprints, fingerprints[top]).astype(np.float64)
+    out = sims[:, :-1].mean(axis=1)                  # a candidate outside the top k + 1: the k best
+    position = np.full(n, -1)
+    position[top] = np.arange(len(top))
+    inside = np.flatnonzero(position >= 0)           # a top candidate: the others of the top k + 1
+    out[inside] = (sims[inside].sum(axis=1) - sims[inside, position[inside]]) / (len(top) - 1)
+    return out.astype(np.float32)
+
+
+def add_consensus_features(f, ecfp, k=CONSENSUS_K):
+    """Add CONSENSUS_FEATURES (those whose base score f has) to a build_features table sorted by qidx; ecfp: packed
+    fingerprints by (extended) pool id."""
+    qidx, ids = f.qidx.to_numpy(), f.pool_id.to_numpy(np.int64)
+    starts = np.flatnonzero(np.r_[True, qidx[1:] != qidx[:-1]]) if len(f) else np.empty(0, np.int64)
+    ends = np.r_[starts[1:], len(f)]
+    bases = [(name, f[column].to_numpy(np.float64)) for name, column in CONSENSUS_BASES if column in f]
+    out = {name: np.zeros(len(f), np.float32) for name, _ in bases}
+    for a, b in zip(starts, ends):
+        fingerprints = ecfp[ids[a:b]]
+        for name, score in bases:
+            out[name][a:b] = consensus(score[a:b], fingerprints, k)
+    for name, values in out.items():
+        f[name] = values
+    if "cons_gfwd" in out:
+        f["cons_gfwd_gap"] = (f.groupby("qidx", sort=False).cons_gfwd.transform("max") - f.cons_gfwd).astype(np.float32)
+    return f
+
+
 def add_fragment_features(f, expl, npk):
     """Add FRAGMENT_FEATURES to a build_features table (expl / npk aligned with its rows; NaN = not computed -> 0)."""
     e = np.nan_to_num(np.asarray(expl, np.float32))

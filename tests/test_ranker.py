@@ -93,3 +93,24 @@ def test_second_forward_model_gets_its_own_columns():
     add_forward_features(f, np.array([-3.0, -0.5]), np.array([0.2, 0.8]), prefix="gfwd")
     assert forward_feature_names("gfwd") == ["gfwd_ll", "gfwd_cos", "gfwd_gap", "gfwd_rank", "gfwd_gap_src", "gfwd_rank_src"]
     assert f.fwd_rank.tolist() == [1.0, 2.0] and f.gfwd_rank.tolist() == [2.0, 1.0] and f.gfwd_gap.tolist() == [2.5, 0.0]
+
+
+def test_consensus_is_the_mean_tanimoto_to_the_best_other_candidates():
+    from casmi.ranker.features import CONSENSUS_FEATURES, add_consensus_features, consensus
+    from casmi.retrieval.fusion import tanimoto_packed
+    rng = np.random.default_rng(5)
+    ecfp = _fp(rng, 9)
+    scores = np.array([5.0, 4.0, 3.0, np.nan, 1.0, 0.5])
+    full = tanimoto_packed(ecfp[:6], ecfp[:6])
+    c = consensus(scores, ecfp[:6], k=2)                         # top 3 by score: 0, 1, 2
+    assert np.isclose(c[0], (full[0, 1] + full[0, 2]) / 2) and np.isclose(c[1], (full[1, 0] + full[1, 2]) / 2)
+    assert np.isclose(c[4], (full[4, 0] + full[4, 1]) / 2) and np.isclose(c[3], (full[3, 0] + full[3, 1]) / 2)
+    few = consensus(scores[:3], ecfp[:3], k=10)                  # fewer candidates than k: all the others
+    assert np.isclose(few[2], (full[2, 0] + full[2, 1]) / 2)
+    assert consensus(np.array([1.0]), ecfp[:1]).tolist() == [0.0]
+    f = pd.DataFrame({"qidx": [0, 0, 0, 1, 1, 1], "pool_id": [0, 1, 2, 3, 4, 8], "gfwd_ll": [-1.0, -2.0, -3.0, -1.0, -5.0, -2.0],
+                      "m2": [0.3, 0.2, 0.1, 0.1, 0.2, 0.3]})
+    add_consensus_features(f, ecfp, k=1)
+    assert set(CONSENSUS_FEATURES) - {"cons_fwd"} <= set(f.columns) and "cons_fwd" not in f
+    assert np.isclose(f.cons_gfwd[2], full[2, 0]) and np.isclose(f.cons_gfwd[0], full[0, 1])     # query 0: best 0, then 1
+    assert np.isclose(f.cons_gfwd[4], tanimoto_packed(ecfp[[4]], ecfp[[3]])[0, 0]) and (f.cons_gfwd_gap >= 0).all()

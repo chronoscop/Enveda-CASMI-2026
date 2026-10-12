@@ -39,9 +39,10 @@ from casmi.assets import available_cpus, read_json, write_json_atomic
 from casmi.chem.pool import load_pool
 from casmi.evaluation.views import SELECT_F1, SELECT_F2, SELECT_F3, attach_density, markdown, markdown_paired, paired, report
 from casmi.data.library import Library
-from casmi.ranker.features import (FEATURES, FORWARD_FEATURES, FRAGMENT_FEATURES, GENERATED_FEATURES, POPULARITY_FEATURES,
-                                   PUBCHEM_FEATURES, REFERENCE_FEATURES, add_forward_features, add_fragment_features,
-                                   add_popularity_features, add_reference_features, build_features, forward_feature_names)
+from casmi.ranker.features import (CONSENSUS_BASES, CONSENSUS_FEATURES, FEATURES, FORWARD_FEATURES, FRAGMENT_FEATURES,
+                                   GENERATED_FEATURES, POPULARITY_FEATURES, PUBCHEM_FEATURES, REFERENCE_FEATURES,
+                                   add_consensus_features, add_forward_features, add_fragment_features, add_popularity_features,
+                                   add_reference_features, build_features, forward_feature_names)
 from casmi.ranker.pubchem import (GEN_TWIN_OFFSET, TWIN_OFFSET, extended_pool, merge_candidates, pubchem_rows, select_pubchem,
                                   view_tables)
 from casmi.retrieval.pubchem_channel import merged_rank
@@ -221,6 +222,8 @@ def main():
                                                       "(default: equal per query)")
     parser.add_argument("--popularity", help="PubChem popularity artifact (scripts/build_popularity.py): adds POPULARITY_FEATURES")
     parser.add_argument("--fragments", help="substructure explainability run (scripts/fragment_cv.py): adds FRAGMENT_FEATURES")
+    parser.add_argument("--consensus", action="store_true", help="adds CONSENSUS_FEATURES: mean Tanimoto to the query's best other "
+                        "candidates by the forward scores and the M2 score")
     parser.add_argument("--reference", help="reference-spectrum evidence run (scripts/reference_cv.py): adds REFERENCE_FEATURES")
     parser.add_argument("--reference-predict", help="with --reference: a second evidence run whose REFERENCE_FEATURES replace the "
                         "first one's at prediction only (reference_cv.py --as-family timstof: every query read as a timsTOF "
@@ -242,7 +245,7 @@ def main():
     args = parser.parse_args()
     dropped = [f for f in args.drop_features.split(",") if f]
     unknown = sorted(set(dropped) - set(FEATURES) - set(FORWARD_FEATURES) - set(forward_feature_names("gfwd")) - set(POPULARITY_FEATURES)
-                     - set(FRAGMENT_FEATURES) - set(REFERENCE_FEATURES))
+                     - set(FRAGMENT_FEATURES) - set(REFERENCE_FEATURES) - set(CONSENSUS_FEATURES))
     if unknown:
         raise SystemExit(f"Unknown features: {unknown}")
     pi = args.pi if args.pubchem else 0.0
@@ -264,6 +267,10 @@ def main():
         used += [f for f in FRAGMENT_FEATURES if f not in dropped]
     if args.reference:
         used += [f for f in REFERENCE_FEATURES if f not in dropped]
+    if args.consensus:   # only the bases this run has (cons_gfwd needs a second forward run, cons_m2 an M2 run)
+        have = set(all_forward) | ({"m2"} if args.m2_run else set())
+        available = [name for name, column in CONSENSUS_BASES if column in have] + (["cons_gfwd_gap"] if "gfwd_ll" in have else [])
+        used += [f for f in CONSENSUS_FEATURES if f in available and f not in dropped]
     f3 = args.f3 if args.generated else 0.0
     started = time.monotonic()
     out = paths.new_run_dir("m3")
@@ -335,7 +342,7 @@ def main():
             f"candidate rows {len(merged):,}")
     queries = queries.sort_values("qidx").reset_index(drop=True)
     features = pd.read_parquet(cache) if cache.is_file() and not args.sample_queries else None
-    late = set(all_forward) | set(POPULARITY_FEATURES) | set(FRAGMENT_FEATURES) | set(REFERENCE_FEATURES)   # these join after the cache
+    late = set(all_forward) | set(POPULARITY_FEATURES) | set(FRAGMENT_FEATURES) | set(REFERENCE_FEATURES) | set(CONSENSUS_FEATURES)   # these join after the cache
     cached_features = [f for f in used if f not in late]
     if features is not None and not set(cached_features) <= set(features.columns):
         log("Feature cache lacks", sorted(set(cached_features) - set(features.columns)), "- recomputing:", cache)
@@ -389,6 +396,10 @@ def main():
             ll = np.where(found, scores.fwd_ll.to_numpy()[np.maximum(pos, 0)], np.nan)
             cos = np.where(found, scores.fwd_cos.to_numpy()[np.maximum(pos, 0)], np.nan)
             add_forward_features(features, ll, cos, prefix)
+    if args.consensus:   # after the forward scores: their ll columns are consensus bases
+        t = time.monotonic()
+        add_consensus_features(features, ext_ecfp)
+        log(f"Consensus features in {(time.monotonic() - t) / 60:.1f} min")
     if args.popularity:   # PubChem popularity of each candidate's structure, by official key
         from casmi.chem.popularity import Popularity
         ext_keys = np.concatenate([pool.official_key.to_numpy(dtype=object)]
@@ -554,7 +565,7 @@ def main():
                                             "forward": ({"run": forward_runs[0], **({"run2": forward_runs[1]} if len(forward_runs) > 1 else {})}
                                                         if forward_runs else None),
                                             "popularity": args.popularity, "fragments": args.fragments, "reference": args.reference,
-                                            "reference_predict": args.reference_predict,
+                                            "reference_predict": args.reference_predict, "consensus": bool(args.consensus),
                                             "baseline_m3": args.baseline_m3,
                                             **run_cv.git_state()})
     print(text, flush=True)
