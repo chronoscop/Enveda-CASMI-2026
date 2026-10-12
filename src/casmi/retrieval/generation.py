@@ -7,39 +7,96 @@ mass change matches within ±ppm of the bundle mass, and each is applied at ever
 pool's structure record and the full M2 score (as PubChem candidates do); products in exclude_keys (the pool),
 failures and products outside the mass window are dropped, and duplicates by official key keep the most similar
 source analog. Records carry the PubChem channel's fields plus the edit and its source analog (rank, similarity).
+
+Parents by mass (top_parents > 0; probes of 2026-10-12, scripts/probes/generation_reach.py and generation_v2.py): 40% of
+held-out answers have a pool structure one edit away, but only 7% of those parents are among the 20 most similar
+spectral analogs — a parent is usually a known structure without reference spectra. So every pool structure whose mass
+is a bundle mass minus an edit's mass change is a possible parent; they are ranked by the M2 score and the analog score
+G (mass_parents), and the top_parents best are edited after the spectral analogs (answers among the products: 0.08 ->
+0.29 with 100 parents, about 180 products per query). Their gen_rank continues after the analogs' and their gen_sim is
+their analog score G.
 """
 from __future__ import annotations
 
 import numpy as np
 
 from ..chem.edits import EDITS, apply, edits_for
-from .pubchem_channel import RECORD_FIELDS, RecordCache, m2_score
+from ..models.fingerprint import unpack_fingerprints
+from .pubchem_channel import RECORD_FIELDS, RecordCache, analog_g, m2_score
 
 EDIT_CODES = {edit.name: i + 1 for i, edit in enumerate(EDITS)}   # 0 = not generated
 
 
+def mass_parents(masses, logits, analog_ids, analog_sims, pool_mass, pool_ecfp, pool_maccs, top, ppm=10.0, exclude_ids=None):
+    """(pool ids, analog scores G) of the `top` pool structures most likely to be one edit away from the bundle's molecule.
+    Possible parents: structures whose mass is a bundle neutral mass minus an edit's mass change, within ±ppm of the
+    bundle mass (pool_mass ascending). Ranked by the sum of their ranks by the M2 score (bundle logits . the structure's
+    ECFP4 + MACCS bits) and by G = max over the bundle's analog structures of similarity x Tanimoto (an analog itself
+    scores its own similarity); ties by pool id. exclude_ids: pool ids that must not be parents (the CV's hidden
+    component)."""
+    parts = []
+    for mass in (float(m) for m in np.atleast_1d(masses) if np.isfinite(m) and m > 0):
+        tolerance = mass * ppm * 1e-6
+        for edit in EDITS:
+            lo = np.searchsorted(pool_mass, mass - edit.delta - tolerance, side="left")
+            hi = np.searchsorted(pool_mass, mass - edit.delta + tolerance, side="right")
+            if hi > lo:
+                parts.append(np.arange(lo, hi, dtype=np.int64))
+    ids = np.unique(np.concatenate(parts)) if parts else np.empty(0, np.int64)
+    if exclude_ids is not None and len(ids):
+        ids = ids[~np.isin(ids, np.asarray(exclude_ids, np.int64))]
+    if not len(ids) or top <= 0:
+        return np.empty(0, np.int64), np.empty(0, np.float32)
+    packed = np.asarray(pool_ecfp[ids])
+    s_m2 = unpack_fingerprints(packed, np.asarray(pool_maccs[ids])).astype(np.float32) @ np.asarray(logits, np.float32)
+    analog_ids = np.asarray(analog_ids, np.int64)
+    g = analog_g(packed, np.asarray(pool_ecfp[np.sort(analog_ids)]), np.asarray(analog_sims, np.float32)[np.argsort(analog_ids, kind="stable")]) \
+        if len(analog_ids) else np.zeros(len(ids), np.float32)
+    total = np.zeros(len(ids), np.int64)
+    for score in (s_m2, g):                               # ordinal ranks, ties by pool id (ids are ascending)
+        rank = np.empty(len(ids), np.int64)
+        rank[np.argsort(-score.astype(np.float64), kind="stable")] = np.arange(len(ids))
+        total += rank
+    order = np.argsort(total, kind="stable")[:int(top)]
+    return ids[order], g[order].astype(np.float32)
+
+
 class GenerationChannel:
-    def __init__(self, top_analogs=20, ppm=10.0, record_cache=50000):
-        self.top_analogs, self.ppm = int(top_analogs), float(ppm)
+    def __init__(self, top_analogs=20, ppm=10.0, record_cache=50000, top_parents=0):
+        self.top_analogs, self.ppm, self.top_parents = int(top_analogs), float(ppm), int(top_parents)
         self.record = RecordCache(record_cache)
 
     def config(self):
-        return {"top_analogs": self.top_analogs, "ppm": self.ppm}
+        return {"top_analogs": self.top_analogs, "ppm": self.ppm, "top_parents": self.top_parents}
 
-    def query(self, masses, logits, analog_sims, analog_smiles, analog_masses, exclude_keys=frozenset()):
+    def parents_by_mass(self, masses, logits, analog_ids, analog_sims, pool_smiles, pool_mass, pool_ecfp, pool_maccs, exclude_ids=None):
+        """query()'s extra_parents: (SMILES, masses, analog scores) of the top_parents mass-compatible pool structures
+        (mass_parents), or None when the channel edits spectral analogs only."""
+        if self.top_parents <= 0:
+            return None
+        ids, g = mass_parents(masses, logits, analog_ids, analog_sims, pool_mass, pool_ecfp, pool_maccs, self.top_parents, self.ppm,
+                              exclude_ids)
+        return [pool_smiles[i] for i in ids.tolist()], np.asarray(pool_mass)[ids], g
+
+    def query(self, masses, logits, analog_sims, analog_smiles, analog_masses, exclude_keys=frozenset(), extra_parents=None):
         """Generated candidates of one bundle, best M2 score first: dicts with the structure record fields, m2,
         mass_ppm, gen_edit (EDIT_CODES), gen_rank (1 = the most similar analog) and gen_sim. analog_*: the bundle's
-        analog structures (any order; the top_analogs most similar are edited)."""
+        analog structures (any order; the top_analogs most similar are edited); extra_parents (parents_by_mass):
+        structures edited after them, in the given order."""
         bundle = np.asarray([m for m in np.atleast_1d(masses) if np.isfinite(m) and m > 0], dtype=np.float64)
         order = np.argsort(-np.asarray(analog_sims, np.float64), kind="stable")[:self.top_analogs]
+        parents = [(analog_smiles[j], float(analog_masses[j]), float(analog_sims[j])) for j in order.tolist()]
+        if extra_parents is not None:
+            seen = {p[0] for p in parents}
+            parents += [(s, float(m), float(g)) for s, m, g in zip(*extra_parents) if s not in seen]
         best, n_products = {}, 0
-        for rank, j in enumerate(order.tolist(), 1):
+        for rank, (smiles, parent_mass, sim) in enumerate(parents, 1):
             edits = {}
             for mass in bundle:
-                for edit in edits_for(mass - float(analog_masses[j]), mass * self.ppm * 1e-6):
+                for edit in edits_for(mass - parent_mass, mass * self.ppm * 1e-6):
                     edits[edit.name] = edit
             for edit in edits.values():
-                for product in apply(analog_smiles[j], edit):
+                for product in apply(smiles, edit):
                     n_products += 1
                     rec = self.record(product)
                     if rec["status"] != "ok" or rec["official_key"] in exclude_keys or rec["official_key"] in best:
@@ -47,11 +104,11 @@ class GenerationChannel:
                     ppm = float((np.abs(rec["exact_mass"] - bundle) / bundle * 1e6).min()) if len(bundle) else float("inf")
                     if ppm > self.ppm:
                         continue
-                    best[rec["official_key"]] = (rec, ppm, EDIT_CODES[edit.name], rank, float(analog_sims[j]))
+                    best[rec["official_key"]] = (rec, ppm, EDIT_CODES[edit.name], rank, sim)
         out = [{**{k: rec[k] for k in RECORD_FIELDS[1:]}, "m2": m2_score(rec, logits), "mass_ppm": ppm, "gen_edit": code,
                 "gen_rank": rank, "gen_sim": sim} for rec, ppm, code, rank, sim in best.values()]
         out.sort(key=lambda r: (-r["m2"], r["gen_rank"], r["official_key"]))
-        return out, {"analogs": int(len(order)), "products": int(n_products), "listed": len(out)}
+        return out, {"analogs": int(len(order)), "parents": len(parents), "products": int(n_products), "listed": len(out)}
 
 
 _RUN = {}
@@ -61,18 +118,23 @@ def _run_init(pool_path, channel_config, allowed):
     import pandas as pd
     from .pubchem_channel import init_worker
     init_worker()
+    from pathlib import Path
     pool = pd.read_parquet(pool_path, columns=["official_key", "output_smiles", "exact_mass"])
     _RUN["channel"] = GenerationChannel(**channel_config)
     _RUN["exclude"] = frozenset(pool.official_key) - frozenset(allowed)
     _RUN["smiles"], _RUN["mass"] = pool.output_smiles.to_numpy(), pool.exact_mass.to_numpy()
+    if _RUN["channel"].top_parents > 0:   # parents by mass: the pool's packed fingerprints next to pool.parquet
+        _RUN["ecfp"] = np.load(Path(pool_path).parent / "ecfp4_2048.npy", mmap_mode="r")
+        _RUN["maccs"] = np.load(Path(pool_path).parent / "maccs167.npy", mmap_mode="r")
 
 
 def _run_chunk(items):
     out = []
     for position, masses, logits, analog_ids, analog_sims in items:
         ids = np.asarray(analog_ids, np.int64)
-        out.append((position, *_RUN["channel"].query(masses, logits, analog_sims, _RUN["smiles"][ids], _RUN["mass"][ids],
-                                                     _RUN["exclude"])))
+        channel = _RUN["channel"]
+        extra = channel.parents_by_mass(masses, logits, ids, analog_sims, _RUN["smiles"], _RUN["mass"], _RUN.get("ecfp"), _RUN.get("maccs"))
+        out.append((position, *channel.query(masses, logits, analog_sims, _RUN["smiles"][ids], _RUN["mass"][ids], _RUN["exclude"], extra)))
     return out
 
 

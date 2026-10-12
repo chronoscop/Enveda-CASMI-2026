@@ -44,6 +44,10 @@ def _init(pool_dir, channel_config):
     pool = pd.read_parquet(Path(pool_dir) / "pool.parquet", columns=["official_key", "output_smiles", "exact_mass"])
     _W["keys"] = frozenset(pool.official_key)
     _W["smiles"], _W["mass"] = pool.output_smiles.to_numpy(), pool.exact_mass.to_numpy()
+    if _W["channel"].top_parents > 0:   # parents by mass need the pool's fingerprints and the ids of the hidden component
+        _W["ecfp"] = np.load(Path(pool_dir) / "ecfp4_2048.npy", mmap_mode="r")
+        _W["maccs"] = np.load(Path(pool_dir) / "maccs167.npy", mmap_mode="r")
+        _W["id_of"] = {key: i for i, key in enumerate(pool.official_key)}
 
 
 def _chunk(task):
@@ -52,8 +56,12 @@ def _chunk(task):
     for qidx, masses, logits, analog_ids, analog_sims, allowed, answer_key in items:
         started = time.monotonic()
         ids = np.asarray(analog_ids, np.int64)
-        out, diag = _W["channel"].query(masses, logits, analog_sims, _W["smiles"][ids], _W["mass"][ids],
-                                        _Exclude(_W["keys"], frozenset(allowed)))
+        channel, extra = _W["channel"], None
+        if channel.top_parents > 0:   # a B query's hidden component cannot be a parent (its analogs are masked the same way)
+            hidden = [_W["id_of"][k] for k in allowed if k in _W["id_of"]]
+            extra = channel.parents_by_mass(masses, logits, ids, analog_sims, _W["smiles"], _W["mass"], _W["ecfp"], _W["maccs"], hidden)
+        out, diag = channel.query(masses, logits, analog_sims, _W["smiles"][ids], _W["mass"][ids],
+                                  _Exclude(_W["keys"], frozenset(allowed)), extra)
         listed = 0
         for position, rec in enumerate(out, 1):
             is_answer = rec["official_key"] == answer_key
@@ -99,7 +107,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--pubchem-run", required=True, help="PubChem CV run whose M2 logits (logits.npy) and queries are used")
     parser.add_argument("--top-analogs", type=int, default=20)
+    parser.add_argument("--top-parents", type=int, default=0, help="also edit this many mass-compatible pool structures ranked by "
+                        "the M2 score and the analog score (retrieval/generation.mass_parents; 0: spectral analogs only)")
     parser.add_argument("--max-queries", type=int, default=0, help="random subset of queries (smoke tests)")
+    parser.add_argument("--b-share", type=float, default=1.0, help="keep every A query and this random share of the B queries "
+                        "(a staged run: train_m3.py then works on these queries only)")
     parser.add_argument("--chunk-size", type=int, default=100)
     parser.add_argument("--workers", type=int, default=0)
     args = parser.parse_args()
@@ -110,9 +122,9 @@ def main():
         raise SystemExit("Use a full PubChem run (its logits.npy covers every query)")
     out = paths.new_run_dir("gen")
     print("Run directory:", out, flush=True)
-    channel_config = {"top_analogs": args.top_analogs, "ppm": 10.0}
+    channel_config = {"top_analogs": args.top_analogs, "ppm": 10.0, "top_parents": args.top_parents}
     write_json_atomic(out / "config.json", {"pubchem_run": str(pc_run), "m1_run": pc_config["m1_run"], "m2_run": pc_config["m2_run"],
-                                            "channel": channel_config, "max_queries": args.max_queries, **run_cv.git_state()})
+                                            "channel": channel_config, "max_queries": args.max_queries, "b_share": args.b_share, **run_cv.git_state()})
     m1_run = Path(pc_config["m1_run"])
     dirs = {k: Path(v) for k, v in read_json(m1_run / "stage1.json")["dirs"].items()}
     queries = pd.read_parquet(m1_run / "queries.parquet").sort_values("qidx").reset_index(drop=True)
@@ -122,6 +134,10 @@ def main():
     position = pd.Series(np.arange(len(queries)), index=queries.qidx.to_numpy())
     if args.max_queries:
         queries = queries.sample(min(args.max_queries, len(queries)), random_state=0).sort_values("qidx").reset_index(drop=True)
+    if args.b_share < 1.0:
+        b = queries[queries.view.eq("B")]
+        keep = pd.concat([queries[~queries.view.eq("B")], b.sample(frac=args.b_share, random_state=0)])
+        queries = keep.sort_values("qidx").reset_index(drop=True)
     cv_rows = pd.read_parquet(dirs["cv"] / "queries.parquet", columns=["query_id", "row_ids"]).set_index("query_id").row_ids
     meta = Library(dirs["library"]).meta
     precursor, adduct = meta.precursor_mz.to_numpy(), meta.adduct.to_numpy()

@@ -34,3 +34,26 @@ def test_generation_edits_analogs_to_the_query_mass():
     none, diag0 = channel.query([target["exact_mass"] + 5.0], logits, np.array([0.9]), [analogs[1]["output_smiles"]],
                                 np.array([analogs[1]["exact_mass"]]))
     assert none == [] and diag0["products"] == 0
+
+
+def test_mass_parents_find_a_parent_without_spectra_and_feed_the_generator():
+    from casmi.retrieval.generation import mass_parents
+    init_worker()
+    target = structure_record(ISOQUERCITRIN, False)
+    names = (KAEMPFEROL, QUERCETIN, "CCCCCCCCCCCCCCCCCCCC(=O)O")           # a pool sorted by mass
+    pool = sorted((structure_record(s, False) for s in names), key=lambda r: r["exact_mass"])
+    mass = np.array([r["exact_mass"] for r in pool])
+    ecfp = np.stack([np.frombuffer(r["ecfp"], np.uint8) for r in pool])
+    maccs = np.stack([np.frombuffer(r["maccs"], np.uint8) for r in pool])
+    quercetin = [r["official_key"] for r in pool].index(structure_record(QUERCETIN, False)["official_key"])
+    logits = np.zeros(2215, np.float32)
+    ids, g = mass_parents([target["exact_mass"]], logits, np.empty(0, np.int64), np.empty(0, np.float32), mass, ecfp, maccs, top=5)
+    assert ids.tolist() == [quercetin] and g.tolist() == [0.0]            # only quercetin is one edit (a hexose) lighter
+    hidden, _ = mass_parents([target["exact_mass"]], logits, [], [], mass, ecfp, maccs, top=5, exclude_ids=[quercetin])
+    assert len(hidden) == 0
+    channel = GenerationChannel(top_analogs=20, ppm=10.0, top_parents=5)
+    extra = channel.parents_by_mass([target["exact_mass"]], logits, np.empty(0, np.int64), np.empty(0, np.float32),
+                                    [r["output_smiles"] for r in pool], mass, ecfp, maccs)
+    out, diag = channel.query([target["exact_mass"]], logits, np.empty(0), [], np.empty(0), extra_parents=extra)
+    assert target["official_key"] in [r["official_key"] for r in out] and diag["analogs"] == 0 and diag["parents"] == 1
+    assert GenerationChannel(top_parents=0).parents_by_mass([1.0], logits, [], [], [], mass, ecfp, maccs) is None

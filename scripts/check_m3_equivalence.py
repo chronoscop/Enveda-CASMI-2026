@@ -154,6 +154,8 @@ def main():
         logits = [predict_logits(m2_model, csr, cond, r, batch_size=predict_batch(m2_params)).mean(dim=0).cpu().numpy() for r in rows]
         twin = block.view.isin(["B_pc", "C_gen"]).to_numpy()
         component = [members.get(c, frozenset()) if t else frozenset() for c, t in zip(block.component_id, twin)] if pubchem else None
+        # generation parents by mass: every B-type instance hides its answer's component, as generation_cv.py does for the base query
+        hidden_of = [members.get(c, frozenset()) if v != "A" else frozenset() for c, v in zip(block.component_id, block.view)] if pubchem else None
         excludes = [code.reindex(list(m)).dropna().astype(np.int64).to_numpy() for m in component] if pubchem else None
         tables = m3_tables(m1, bundles, [a_rows[starts[i]:starts[i + 1]] for i in range(len(bundles))],
                            [a_sims[starts[i]:starts[i + 1]] for i in range(len(bundles))], logits, block.query_instrument.tolist(),
@@ -161,16 +163,19 @@ def main():
         if pubchem:
             lists, gen_lists = [], [] if generated else None
             spectra_q = bundle_spectra(rows, *fwd_inputs) if pass1_scorer is not None else [None] * len(rows)
-            for (masses, bundle_logits, a_ids, a_sim), allowed, view, sp in zip(pubchem_inputs(tables, bundles, logits), component,
-                                                                                block.view, spectra_q):
+            for (masses, bundle_logits, a_ids, a_sim), allowed, view, sp, hidden_keys in zip(pubchem_inputs(tables, bundles, logits), component,
+                                                                                             block.view, spectra_q, hidden_of):
                 # C_gen: the answer's component is excluded from PubChem as from the pool, kept for generation
                 pc_allowed = frozenset() if view == "C_gen" else allowed
                 records, _ = channel.query(masses, bundle_logits, fps["ecfp"][a_ids] if len(a_ids) else None, a_sim,
                                            pool_keys - pc_allowed, forward=forward_ranker(pass1_scorer, sp) if sp is not None else None)
                 lists.append(records)
                 if generated:
+                    hidden = code.reindex(list(hidden_keys)).dropna().astype(np.int64).to_numpy()
+                    gen_extra = gen_channel.parents_by_mass(masses, bundle_logits, a_ids, a_sim, pool_smiles, pool_mass, fps["ecfp"],
+                                                            fps["maccs"], hidden)
                     gen_records, _ = gen_channel.query(masses, bundle_logits, a_sim, pool_smiles[a_ids], pool_mass[a_ids],
-                                                       pool_keys - allowed)
+                                                       pool_keys - allowed, gen_extra)
                     gen_lists.append(gen_records)
             queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, pc_structures, gen_structures = add_pubchem(
                 tables, lists, pool, fps["ecfp"], gen_lists)
