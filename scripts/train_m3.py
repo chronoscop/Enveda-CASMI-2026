@@ -407,6 +407,17 @@ def main():
                                   + ([gen_structures.official_key.to_numpy(dtype=object)] if gen_run is not None else []))
         ids, inverse = np.unique(features.pool_id.to_numpy(np.int64), return_inverse=True)
         counts = Popularity(args.popularity).lookup(ext_keys[ids])[inverse]
+        if gen_run is not None:
+            # A C_gen twin stands for a class-3 molecule, which is not in PubChem: in the twin, the structures of the answer's
+            # component must not carry PubChem counts. Before 2026-10-12 they did, and the answer was often the only popular
+            # generated candidate (96% of generated answers are in PubChem against 4% of the other generated rows).
+            by_q = queries.set_index("qidx")
+            key_component = components.drop_duplicates("official_key").set_index("official_key").component_id
+            row_component = key_component.reindex(ext_keys[features.pool_id.to_numpy(np.int64)]).to_numpy(dtype=object)
+            hidden = (by_q.view.reindex(features.qidx).to_numpy() == "C_gen") \
+                & (row_component == by_q.component_id.reindex(features.qidx).to_numpy(dtype=object))
+            counts = np.where(hidden[:, None], 0, counts)
+            log(f"C_gen twins: PubChem counts of {int(hidden.sum()):,} rows in the answers' components set to 0")
         add_popularity_features(features, counts)
         log(f"Popularity ({Path(args.popularity).name}): candidates in PubChem {(counts[:, 0] > 0).mean():.4f}, "
             f"answers in PubChem {(counts[features.is_answer.to_numpy(bool), 0] > 0).mean():.4f}")
