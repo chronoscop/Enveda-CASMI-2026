@@ -66,3 +66,11 @@ def test_add_reference_features_gaps_within_the_query():
     assert set(REFERENCE_FEATURES) <= set(f.columns)
     assert np.allclose(f.ref_same_gap, [0.0, 0.5, 0.9, 0.0]) and np.allclose(f.ref_cross_gap, [0.5, 0.0, 0.7, 0.0])
     assert np.allclose(f.ref_n_same, np.log1p([3, 1, 0, 0]))
+
+
+def test_reference_candidate_evidence_aligns_pool_rows_and_zero_fills_other_sources():
+    from casmi.ranker.inference import reference_candidate_evidence
+    pool_rows = pd.DataFrame({"qidx": [0, 0, 1], "pool_id": [5, 7, 5], **{name: [0.1, 0.2, 0.3] for name in REFERENCE_COLUMNS}})
+    merged = pd.DataFrame({"qidx": [0, 0, 0, 1, 1], "pool_id": [7, 5, 1000, 1000, 5]})     # 1000: a PubChem row
+    ev = reference_candidate_evidence(pool_rows, merged)
+    assert all(np.allclose(ev[name], [0.2, 0.1, 0.0, 0.0, 0.3]) for name in REFERENCE_COLUMNS)

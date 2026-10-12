@@ -2,19 +2,22 @@
 
 新会话先读：`CLAUDE.md` → 本文 → `docs/experiments.md`（全部实验数字）→ `docs/plan.md`（重点 §5、§9），以及 Claude 的记忆目录。用户在亚利桑那（UTC−7，无夏令时），日志和 pod 用 UTC。
 
-## 0. 最新状态（2026-10-12 03:05 UTC = 亚利桑那 10-11 20:05；先读这一节，下面各节是此前的记录）
+## 0. 最新状态（2026-10-12 07:05 UTC = 亚利桑那 10-12 00:05；先读这一节，下面各节是此前的记录）
 
-**目标与工作方式**：不设分数目标，把每个环节做扎实；每一步先写设计（目的、做法、完成标准、预期曲线、止损）并给用户看；汇报时间一律用亚利桑那时间；少而整的提交；git push 由用户做；Kaggle 提交及其需要的上传已获长期授权（值得时直接做，事后告知）。总路线见 `docs/plan.md` 第 0 节；外部评审见 `docs/fable_review_2026-10-12.md`（Fable 5.1，三轮，由用户转达）。
+**目标与工作方式**：不设分数目标，把每个环节做扎实；每一步先写设计（目的、做法、完成标准、预期曲线、止损）并给用户看；汇报时间一律用亚利桑那时间（本文件和 experiments.md 的时间戳是 UTC）；少而整的提交；git push 由用户做；Kaggle 提交及其需要的上传已获长期授权（值得时直接做，事后告知；绝不按公榜调参）。总路线见 `docs/plan.md` 第 0 节；外部评审见 `docs/fable_review_2026-10-12.md`（Fable 5.1，五轮，由用户转达）。
 
-**LB**：v7 0.387（知名度先验），v9 0.387（知名度匹配训练 + 碎片特征，提交 57083334）。
+**LB**：v7 0.387（知名度先验），v9 0.387（知名度匹配训练 + 碎片特征，提交 57083334）。v10 = E 孪生 + 碎片、带仪器标记的 M3（`runs/m3_20261012T032540Z`，bundle `outputs/bundles/casmi-v3-etwin`，干跑 `outputs/dryrun_etwin_gpu`）：notebook `chronoscop/casmi26-v3-submission` v10 已推送，状态日志 `runs/logs/kaggle_v10_status.log`；输出下载到 `runs/kaggle_v10`，与干跑逐字节一致后 `competitions submit -v 10`。预期约 +0.01（只作方向核对）。
 
-**今晚最重要的发现**：重建（E 孪生设计，M1 `runs/m1_20261011T042236Z`、M2 折 `runs/m2_20261011T051116Z`、PubChem CV `runs/pcx_20261011T154602Z`、生成 `runs/gen_20261011T224453Z`、正向分数 MLP `runs/fwdcv_20261011T230009Z` / 大 GNN `runs/fwdcv_20261011T231825Z`）后，M3 训练时加 E 孪生（`runs/m3_20261012T013804Z`，e-share 0.3）对不加（`runs/m3_20261012T023000Z`）：**E_pc（timsTOF、只经 PubChem，n 3,000）0.788 对 0.574**；A_np 0.923 对 0.936（不显著）；B_pc_all_dpm 0.447 对 0.465。机制：旧排序器学到"timsTOF 查询 ⇒ 答案是有参考谱的池内候选"（E 查询上第一名是 PubChem 候选的只有 49%，真答案 43% 落在第 2–5 位）。已提交的 v7 / v9 都有这个偏置，而测试全是 timsTOF。
+**仪器捷径（主要发现）**：M3 的 `q_tims` 让旧排序器学到"timsTOF 查询 ⇒ 答案是有参考谱的池内候选"，测试全是 timsTOF。"全部查询当作 timsTOF"条件下（A_np / B_all_dpm / B_pc_all_dpm / E_pc）：旧 0.936 / 0.554 / 0.393 / 0.574；E 孪生 + 碎片带标记（v10）0.925 / 0.576 / 0.426 / 0.790；不带标记 + E 孪生 + 碎片（`runs/m3_20261012T041431Z`）0.847 / 0.620 / 0.450 / 0.790。不带标记的版本第②类更好但第①类掉 0.078，损失在答案相似度 0.6–0.95 的档、被池内候选抢走。
 
-**正在自动执行的提交准备**：碎片特征 `runs/fragcv_20261012T025834Z` → M3（E 孪生 + 知名度加权 + 碎片 + final，日志 `runs/logs/rb_m3_e03_frag.log`）→ screen `prepetwin`（`scripts/chains/submit_prep_etwin.sh`，日志 `runs/logs/submit_prep_etwin.log`）：bundle `outputs/bundles/casmi-v3-etwin`、一致性检查 `runs/logs/etwin_equivalence.log`、GPU 干跑 `outputs/dryrun_etwin_gpu`。之后手动：`build_submission.py`（T4、PubChem 索引和知名度数据集）→ `kaggle datasets version` → `kernels push`（下一个 notebook 版本是 10）→ 核对输出与干跑一致 → `competitions submit -v 10` → 记录并告知用户。
+**正在跑（2026-10-12 07:05 UTC）**
+- GPU，screen `p1`（`scripts/chains/phase1_fold0.sh`）：阶段 1 的第 0 折大 GNN，R0 现配方（`runs/fwd_20261012T062233Z`，日志 `runs/logs/p1_r0.log`）→ R1 库 × 结构重加权采样（`--lib-shares enveda-180=0.40,pluskal_ms2=0.11,rest=0.49`，日志 `runs/logs/p1_r1.log`），都带 `--save-epochs`。
+- GPU 排队，screen `epochprobe`（`scripts/chains/phase1_probe.sh`）：训练链结束后 `scripts/probes/forward_epochs.py` 对两个运行的每个 epoch 做 PubChem 列表内检索（第 0 折 B 三个 maxT 档各 300 + E 孪生 574，候选图特征缓存在 `runs/probes/fwd_epochs/items.pkl`），对当前 GNN 第 0 折模型 `runs/fwd_20261011T101809Z` 配对；结果 `runs/probes/fwd_epochs/summary.md`，日志 `runs/logs/p1_probe.log`。采纳规则：冷门档 ≥ +0.02 且稠密档与 E 不降。
+- CPU，screen `refm3`（`scripts/chains/reference_m3.sh`）：阶段 2a 参考谱仪器证据特征（`Ranker.reference_evidence`、`REFERENCE_FEATURES`、`scripts/reference_cv.py`；CV 表 `runs/refcv_20261012T064806Z`，反事实表 `--as-family timstof`）的 2×2：X1 不带标记 + 新特征（日志 `runs/logs/ref_x1.log`，基线不带标记版）、X2 带标记 + 新特征（`ref_x2.log`，基线 v10 版），各加"全部读作 timsTOF 查询"的预测（`*_tims.log`）。完成标准：X1 的 A_np ≥ 0.90，B_all_dpm / B_pc_all_dpm 保持 0.620 / 0.450 附近，E_pc ≥ 0.78；否则不采纳、v10 保持。提交路径的接线已写好（`m3_tables(reference=True)`、`reference_candidate_evidence`、`m3_orders(reference=...)`，bundle 的特征表里有 `ref_` 特征时自动启用），采纳后跑 `export_bundle.py` → `check_m3_equivalence.py` → `predict.py` 干跑 → 提交。
 
-**其余结论**（数字在 `docs/experiments.md` 2026-10-11 / 10-12 各行）：仪器效应对正向打分很小（+0.03，不显著），E 与 B 的差距主要是化学空间；MassSpecGym 版 GLACIER 只在冷门档有增量（B +0.072、E +0.061），在 timsTOF 上单独弱于我们的 GNN（0.553 对 0.738）；新公开数据只多 0.9% 的 LC-MS/MS 结构，不接入；正向模型排序微调无效；碎片通路搁置（v2 第 0 个 epoch +0.012，后续版本训练设计有问题）；对比学习暂停（`runs/cl_20261011T155008Z`，可 `--resume`）；规则允许测试集内的转导式使用（`docs/rule.md`）。
+**其余结论**（数字在 `docs/experiments.md` 2026-10-11 / 10-12 各行）：仪器效应对正向打分很小（+0.03，不显著），E 与 B 的差距主要是化学空间；MassSpecGym 版 GLACIER 只在冷门档有增量（B +0.072、E +0.061），在 timsTOF 上单独弱于我们的 GNN；新公开数据只多 0.9% 的 LC-MS/MS 结构，不接入；正向模型排序微调无效；碎片通路搁置；对比学习暂停（`runs/cl_20261011T155008Z`，可 `--resume`）；规则允许测试集内的转导式使用（`docs/rule.md`）。
 
-**下一步**（提交之后）：阶段 0 的情景表和分环节诊断表（重建基线上，尚未做）→ 阶段 1 正向模型训练配方（逐 epoch 存权重、三档 NP dev 的 PubChem 列表 MRR 选 epoch、库 × 结构重加权采样、第二个种子）→ 阶段 2 工程（MACCS 进索引、MLP 全窗口 → GNN 折集成的级联、多谱聚合修正、同位素特征、相对 NP 相似度）→ 阶段 3 一次重建 → 阶段 4 碎片级模型（设计稿先请 Fable 评审）→ 阶段 5。
+**下一步**：阶段 1 判定配方（采纳则按新配方重训 5 个折模型，否则第二个种子量噪声）→ 阶段 2 其余工程项（类权重按测试先验、第 1 遍级联 MLP 全窗口 → GNN 折集成、MACCS 进索引、多谱聚合修正、候选共识中心性 + 跨谱投票、CE 趋势、同位素 M+1、相对 NP 相似度），各做配对检验 → 阶段 3 一次重建并提交 → 阶段 4 碎片级模型（一页设计稿先请 Fable 评审）→ 阶段 5。阶段 0 的情景表和分环节诊断表尚未在重建基线上做。
 
 ## 0.1 一句话（2026-10-10 的旧摘要）
 

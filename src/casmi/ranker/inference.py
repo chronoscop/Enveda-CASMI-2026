@@ -14,14 +14,16 @@ import pandas as pd
 
 from ..retrieval.analog import bundle_analogs
 from ..retrieval.m1 import m2_candidate_scores
-from .features import add_forward_features, add_fragment_features, add_popularity_features, build_features
+from ..retrieval.rank import REFERENCE_COLUMNS
+from .features import add_forward_features, add_fragment_features, add_popularity_features, add_reference_features, build_features
 from .pubchem import extended_pool, merge_candidates, pubchem_rows, structures_from_records
 
 
-def m3_tables(m1, bundles, analog_rows, analog_sims, bundle_logits, instruments, excludes=None):
+def m3_tables(m1, bundles, analog_rows, analog_sims, bundle_logits, instruments, excludes=None, reference=False):
     """bundles: list of bundle spectra lists; analog_rows/sims: per bundle [n_spectra, K] arrays;
     bundle_logits: per bundle mean M2 logits; instruments: per bundle instrument family (observation);
-    excludes: per bundle pool ids to leave out of the window (the CV's B_pc twins) or None.
+    excludes: per bundle pool ids to leave out of the window (the CV's B_pc twins) or None; reference: also give the
+    candidates their REFERENCE_COLUMNS (Ranker.reference_evidence; reference_candidate_evidence maps them to merged rows).
     Returns (queries, candidates, analogs, m2 scores)."""
     if isinstance(instruments, str):
         instruments = [instruments] * len(bundles)
@@ -41,6 +43,9 @@ def m3_tables(m1, bundles, analog_rows, analog_sims, bundle_logits, instruments,
         c_parts.append(pd.DataFrame({"qidx": np.full(len(ids), i, np.int32), "pool_id": ids.astype(np.int32),
                                      "s_lib": ranked.library_sim.astype(np.float32), "mass_ppm": ranked.mass_ppm.astype(np.float64),
                                      "in_lib": m1.in_library[ids], "is_answer": np.zeros(len(ids), bool)}))
+        if reference:
+            for name, values in m1.ranker.reference_evidence(bundle, ids, str(instruments[i])).items():
+                c_parts[-1][name] = values
         a_parts.append(pd.DataFrame({"qidx": np.full(len(analogs["pool_id"]), i, np.int32), "pool_id": analogs["pool_id"],
                                      "sim": analogs["sim"]}))
         m2_parts.append(m2_candidate_scores(ids, m1.fingerprints["ecfp"], m1.fingerprints["maccs"], bundle_logits[i]))
@@ -48,6 +53,15 @@ def m3_tables(m1, bundles, analog_rows, analog_sims, bundle_logits, instruments,
     candidates = pd.concat(c_parts, ignore_index=True) if c_parts else pd.DataFrame(columns=["qidx", "pool_id"])
     analogs = pd.concat(a_parts, ignore_index=True) if a_parts else pd.DataFrame(columns=["qidx", "pool_id", "sim"])
     return queries, candidates, analogs, (np.concatenate(m2_parts) if m2_parts else np.zeros(0, np.float32))
+
+
+def reference_candidate_evidence(pool_candidates, merged):
+    """REFERENCE_COLUMNS arrays aligned with merged's rows (the m3_orders candidates): the values of the pool candidates
+    of m3_tables(reference=True), 0 for PubChem and generated rows (they have no reference spectra)."""
+    key = lambda f: (f.qidx.to_numpy(np.int64) << 32) | f.pool_id.to_numpy(np.int64)   # noqa: E731
+    pos = pd.Index(key(pool_candidates)).get_indexer(key(merged))
+    return {name: np.where(pos >= 0, pool_candidates[name].to_numpy()[np.maximum(pos, 0)], 0.0) if len(pool_candidates)
+            else np.zeros(len(merged)) for name in REFERENCE_COLUMNS}
 
 
 def fragment_candidate_scores(candidates, molecule_rows, curated, adducts, smiles):
@@ -73,10 +87,11 @@ def fragment_candidate_scores(candidates, molecule_rows, curated, adducts, smile
 
 
 def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward=None, forward2=None, popularity=None,
-              fragments=None):
+              fragments=None, reference=None):
     """Ranked pool ids per query (list aligned with queries.qidx) and the feature table. forward / forward2: (ll, cosine)
     arrays aligned with candidates (models/forward.py ForwardScorer) when the ranker uses FORWARD_FEATURES (fwd_*) /
-    the second forward model's gfwd_* features; popularity: [len(candidates), 3] PubChem counts (POPULARITY_FEATURES)."""
+    the second forward model's gfwd_* features; popularity: [len(candidates), 3] PubChem counts (POPULARITY_FEATURES);
+    reference: reference_candidate_evidence arrays (REFERENCE_FEATURES)."""
     features = build_features(queries, candidates, analogs, pool, ecfp, m2, log=lambda *a, **k: None)
     if forward is not None:
         add_forward_features(features, *forward)
@@ -86,6 +101,8 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward
         add_popularity_features(features, popularity)
     if fragments is not None:
         add_fragment_features(features, *fragments)
+    if reference is not None:
+        add_reference_features(features, reference)
     scores = model.predict(features[used]) if len(features) else np.zeros(0)
     order = np.lexsort((features.pool_id.to_numpy(), features.mass_ppm.to_numpy(), -scores, features.qidx.to_numpy()))
     ordered = features.iloc[order]

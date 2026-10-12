@@ -306,15 +306,18 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     m3_lists, pc_diagnostics, gen_count = None, None, None
     if method == "m3":
         import lightgbm as lgb
-        from ..ranker.inference import add_pubchem, bundle_spectra, forward_candidate_scores, m3_orders, m3_tables, pubchem_inputs
+        from ..ranker.inference import (add_pubchem, bundle_spectra, forward_candidate_scores, m3_orders, m3_tables, pubchem_inputs,
+                                        reference_candidate_evidence)
         t_m3 = time.monotonic()
         molecule_rows = list(rows_by_molecule.values())
         family = np.array([instrument_family(v) for v in test.instrument_type.reset_index(drop=True)], dtype=object) \
             if "instrument_type" in test else np.full(len(test), "unknown", dtype=object)
         molecule_bundles = [[spectra[i] for i in rows] for rows in molecule_rows]
         molecule_logits = [spectrum_logits[rows].mean(axis=0) for rows in molecule_rows]
+        use_reference = any(f.startswith("ref_") for f in config["m3"]["features"])   # reference-spectrum evidence (REFERENCE_FEATURES)
         tables = m3_tables(m1, molecule_bundles, [analog_rows[rows] for rows in molecule_rows],
-                           [analog_sims[rows] for rows in molecule_rows], molecule_logits, [family[rows[0]] for rows in molecule_rows])
+                           [analog_sims[rows] for rows in molecule_rows], molecule_logits, [family[rows[0]] for rows in molecule_rows],
+                           reference=use_reference)
         booster = lgb.Booster(model_file=str(bundle / config["m3"]["model"]))
         if "pubchem" in config:
             from ..retrieval.pubchem_channel import run_bundles
@@ -383,7 +386,8 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                                                                      + [e.output_smiles.to_numpy(dtype=object) for e in extra]))
                 timings["fragments_seconds"] = round(time.monotonic() - t_frag, 1)
             orders, _ = m3_orders(booster, config["m3"]["features"], queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, forward,
-                                  forward2, popularity, fragments)
+                                  forward2, popularity, fragments,
+                                  reference_candidate_evidence(tables[1], merged) if use_reference else None)
             gen_count = len(generated) if generated is not None else None
             smiles = np.concatenate([smiles] + [e.output_smiles.to_numpy() for e in extra])
             keys = np.concatenate([keys] + [e.official_key.to_numpy() for e in extra])
@@ -396,7 +400,8 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                 timings["forward_seconds"] = round(time.monotonic() - t_fwd, 1)
             popularity = (_popularity_counts(config, popularity_dir, tables[1], pool.official_key.to_numpy(dtype=object))
                           if "popularity" in config else None)
-            orders, _ = m3_orders(booster, config["m3"]["features"], *tables, pool, fingerprints["ecfp"], forward, None, popularity)
+            orders, _ = m3_orders(booster, config["m3"]["features"], *tables, pool, fingerprints["ecfp"], forward, None, popularity,
+                                  reference=reference_candidate_evidence(tables[1], tables[1]) if use_reference else None)
         m3_lists = dict(zip(rows_by_molecule.keys(), zip(orders, tables[0].to_dict("records"))))
         if pc_diagnostics is not None:
             pc_diagnostics = dict(zip(rows_by_molecule.keys(), pc_diagnostics))

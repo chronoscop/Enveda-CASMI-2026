@@ -31,7 +31,7 @@ from casmi.cv.design import library_mask
 from casmi.data.library import Library
 from casmi.models.fingerprint import TrainParams, library_inputs, load_model, predict_batch, predict_logits
 from casmi.ranker.inference import (add_pubchem, bundle_spectra, forward_candidate_scores, fragment_candidate_scores, m3_orders,
-                                    m3_tables, pubchem_inputs)
+                                    m3_tables, pubchem_inputs, reference_candidate_evidence)
 from casmi.retrieval.pubchem_channel import forward_ranker
 from casmi.ranker.pubchem import GEN_TWIN_OFFSET, TWIN_OFFSET
 from casmi.retrieval.analog import AnalogParams
@@ -51,6 +51,7 @@ def main():
     m3_run = Path(args.m3_run)
     m3_config = read_json(m3_run / "config.json")
     used = m3_config["features"]
+    use_reference = any(f.startswith("ref_") for f in used)   # reference-spectrum evidence, computed live as the submission does
     m1_run, m2_run = Path(m3_config["m1_run"]), Path(m3_config["m2_run"])
     stage1 = read_json(m1_run / "stage1.json")
     dirs = {k: Path(v) for k, v in stage1["dirs"].items()}
@@ -156,7 +157,7 @@ def main():
         excludes = [code.reindex(list(m)).dropna().astype(np.int64).to_numpy() for m in component] if pubchem else None
         tables = m3_tables(m1, bundles, [a_rows[starts[i]:starts[i + 1]] for i in range(len(bundles))],
                            [a_sims[starts[i]:starts[i + 1]] for i in range(len(bundles))], logits, block.query_instrument.tolist(),
-                           excludes=excludes)
+                           excludes=excludes, reference=use_reference)
         if pubchem:
             lists, gen_lists = [], [] if generated else None
             spectra_q = bundle_spectra(rows, *fwd_inputs) if pass1_scorer is not None else [None] * len(rows)
@@ -185,13 +186,14 @@ def main():
                                             + ([gen_structures.output_smiles.to_numpy(dtype=object)] if gen_structures is not None else []))
                 fragments = fragment_candidate_scores(merged, rows, fwd_inputs[0], fwd_inputs[1], ext_smiles)
             orders, features = m3_orders(booster, used, queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, forward, forward2,
-                                         popularity, fragments)
+                                         popularity, fragments, reference_candidate_evidence(tables[1], merged) if use_reference else None)
             n_pc = len(pc_structures)
         else:
             forward = (forward_candidate_scores(scorer, tables[1], rows, fwd_inputs[0], fwd_inputs[1], fwd_inputs[2], pool, [], fps)
                        if scorer is not None else None)
             popularity = pop_counts(tables[1], pool.official_key.to_numpy()) if pop_table is not None else None
-            orders, features = m3_orders(booster, used, *tables, pool, fps["ecfp"], forward, None, popularity)
+            orders, features = m3_orders(booster, used, *tables, pool, fps["ecfp"], forward, None, popularity,
+                                         reference=reference_candidate_evidence(tables[1], tables[1]) if use_reference else None)
             n_pc = 0
         scores = booster.predict(features[used]) if len(features) else np.zeros(0)   # as in m3_orders (features carry the forward columns)
         f_q, f_id = features.qidx.to_numpy(), features.pool_id.to_numpy()
