@@ -227,6 +227,8 @@ def main():
                         "(timsTOF class-2 queries of cv/design.py role class E; runs without them are unaffected)")
     parser.add_argument("--gate", action="store_true", help="also report m3_gate: the joint ranker mixed with a class-1 specialist "
                         "through a query-level gate (ranker/gate.py), fitted on the training folds only")
+    parser.add_argument("--predict-with", default="", help="feature=value pairs forced at prediction only, comma-separated (e.g. "
+                        "q_tims=1: every query flagged timsTOF as in the test; counterfactual check of the instrument flag)")
     parser.add_argument("--reuse-m3", help="load the fold models (fold_<k>.txt) of this M3 run instead of fitting them (same "
                         "features and data; no --final); for experiments on top of the joint ranker such as --gate")
     parser.add_argument("--density-weights", action="store_true",
@@ -417,6 +419,8 @@ def main():
         best_iterations[int(fold)] = int(model.best_iteration)
         in_fold = features.fold.to_numpy() == fold
         test = features[in_fold]
+        if args.predict_with:
+            test = test.assign(**{k: float(v) for k, v in (pair.split("=") for pair in args.predict_with.split(","))})
         scores = model.predict(test[used], num_iteration=model.best_iteration)
         oof[in_fold] = scores
         ranks.update(rank_answers(test, scores))
