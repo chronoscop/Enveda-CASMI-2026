@@ -121,6 +121,60 @@ def add_consensus_features(f, ecfp, k=CONSENSUS_K):
     return f
 
 
+# With source-gating features (train_m3.py --source-features; external review round 7, probe A1): a listed class-3 answer that
+# is beaten loses to a pool or PubChem candidate 95% of the time, so the ranker needs to compare the best known structure
+# with the best generated one, and to judge forward scores among structures the forward model was not trained on (a candidate
+# with library spectra is a training structure of the forward model and scores high on the spectrum of a near isomer).
+# Known = pool and PubChem candidates; novel = candidates without library spectra. Gaps are own score minus the best of the
+# set (<= 0 inside it); q_gen_minus_known_*: the best generated candidate's score minus the best known one's (0 without
+# generated candidates). Sibling features: among the generated products of the same parent and edit, their number, the
+# candidate's rank by the GNN score and its gap to the best sibling (0 for other candidates).
+SOURCE_FEATURES = ["gfwd_gap_known", "fwd_gap_known", "msf_gap_known", "gfwd_gap_novel", "gfwd_rank_novel",
+                   "q_gen_minus_known_gfwd", "q_gen_minus_known_fwd", "sib_n", "sib_rank", "sib_gap"]
+
+
+def add_source_features(f):
+    """Add SOURCE_FEATURES to a build_features table that has the forward (fwd_ll, gfwd_ll) and fragment (msf_expl) columns."""
+    missing = [c for c in ("fwd_ll", "gfwd_ll", "msf_expl") if c not in f]
+    if missing:
+        raise ValueError(f"source features need {missing}")
+    q = f.qidx.to_numpy()
+    generated, novel = f.generated.to_numpy() > 0, f.in_lib.to_numpy() == 0
+
+    def best(values, mask):
+        """Per row: the maximum of values over the rows of its query in mask (NaN where the query has none)."""
+        masked = pd.Series(np.where(mask, values, np.nan))
+        return masked.groupby(q, sort=False).transform("max").to_numpy()
+
+    for prefix, column in (("gfwd", "gfwd_ll"), ("fwd", "fwd_ll"), ("msf", "msf_expl")):
+        values = f[column].to_numpy(np.float64)
+        known_best = best(values, ~generated)
+        f[f"{prefix}_gap_known"] = np.nan_to_num(values - known_best).astype(np.float32)
+        if prefix != "msf":
+            generated_best = best(values, generated)
+            f[f"q_gen_minus_known_{prefix}"] = np.nan_to_num(generated_best - known_best).astype(np.float32)
+    gfwd = f.gfwd_ll.to_numpy(np.float64)
+    f["gfwd_gap_novel"] = np.nan_to_num(gfwd - best(gfwd, novel)).astype(np.float32)
+    order = np.lexsort((-gfwd, q))                         # rank among the query's novel candidates: novel rows with a higher score, plus one
+    novel_sorted = novel[order]
+    before = np.cumsum(novel_sorted) - novel_sorted
+    start = np.flatnonzero(np.r_[True, q[order][1:] != q[order][:-1]])
+    group = np.cumsum(np.r_[True, q[order][1:] != q[order][:-1]]) - 1
+    rank = np.empty(len(f), np.float32)
+    rank[order] = before - before[start][group] + 1
+    f["gfwd_rank_novel"] = rank
+    sib_n, sib_rank, sib_gap = np.zeros(len(f), np.float32), np.zeros(len(f), np.float32), np.zeros(len(f), np.float32)
+    if generated.any():
+        g = pd.DataFrame({"q": q[generated], "parent": f.gen_rank.to_numpy()[generated], "edit": f.gen_edit.to_numpy()[generated],
+                          "s": gfwd[generated]})
+        grouped = g.groupby(["q", "parent", "edit"], sort=False).s
+        sib_n[generated] = grouped.transform("size").to_numpy()
+        sib_rank[generated] = grouped.rank(ascending=False, method="min").to_numpy()
+        sib_gap[generated] = (g.s - grouped.transform("max")).to_numpy()
+    f["sib_n"], f["sib_rank"], f["sib_gap"] = sib_n, sib_rank, sib_gap
+    return f
+
+
 def add_fragment_features(f, expl, npk):
     """Add FRAGMENT_FEATURES to a build_features table (expl / npk aligned with its rows; NaN = not computed -> 0)."""
     e = np.nan_to_num(np.asarray(expl, np.float32))
@@ -135,7 +189,11 @@ def add_fragment_features(f, expl, npk):
 
 
 def add_popularity_features(f, counts):
-    """Add POPULARITY_FEATURES to a build_features table; counts: [len(f), 3] n_sid, n_syn, n_pmid (same row order)."""
+    """Add POPULARITY_FEATURES to a build_features table; counts: [len(f), 3] n_sid, n_syn, n_pmid (same row order).
+    Generated candidates carry no counts (since 2026-10-12): a class-3 answer is not in PubChem, so among generated
+    candidates "is in PubChem" marks a sibling, while the few class-2 answers that reach the list only through generation
+    would teach the opposite; which side wins depends on the unknown class shares, so the feature is withheld there."""
+    counts = np.where(f.generated.to_numpy()[:, None] > 0, 0, np.asarray(counts, np.float64))
     c = np.log1p(np.asarray(counts, np.float64)).astype(np.float32)
     f["pop_sid"], f["pop_syn"], f["pop_pmid"] = c[:, 0], c[:, 1], c[:, 2]
     score = pd.Series(c[:, 0] + c[:, 1], index=f.index)

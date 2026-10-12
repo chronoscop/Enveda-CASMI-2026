@@ -15,8 +15,8 @@ import pandas as pd
 from ..retrieval.analog import bundle_analogs
 from ..retrieval.m1 import m2_candidate_scores
 from ..retrieval.rank import REFERENCE_COLUMNS
-from .features import (add_consensus_features, add_forward_features, add_fragment_features, add_popularity_features,
-                       add_reference_features, build_features)
+from .features import (SOURCE_FEATURES, add_consensus_features, add_forward_features, add_fragment_features, add_popularity_features,
+                       add_reference_features, add_source_features, build_features)
 from .pubchem import extended_pool, merge_candidates, pubchem_rows, structures_from_records
 
 
@@ -104,6 +104,8 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward
         add_fragment_features(features, *fragments)
     if reference is not None:
         add_reference_features(features, reference)
+    if any(name in SOURCE_FEATURES for name in used):    # source gating (SOURCE_FEATURES), from the forward / fragment columns
+        add_source_features(features)
     if any(name.startswith("cons_") for name in used):   # candidate consensus (CONSENSUS_FEATURES), from the tables at hand
         add_consensus_features(features, np.asarray(ecfp))
     scores = model.predict(features[used]) if len(features) else np.zeros(0)

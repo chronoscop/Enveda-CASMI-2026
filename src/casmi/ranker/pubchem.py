@@ -23,6 +23,7 @@ import pandas as pd
 
 TWIN_OFFSET = 10_000_000
 GEN_TWIN_OFFSET = 20_000_000
+AX_OFFSET = 30_000_000
 POOL_ROW_COLUMNS = ["qidx", "pool_id", "s_lib", "mass_ppm", "in_lib", "is_answer", "m2"]
 GEN_ROW_COLUMNS = ["gen_sim", "gen_rank", "gen_edit"]
 
@@ -124,6 +125,47 @@ def view_tables(queries, candidates, analogs, pc, pool_component, gen=None, pc_k
     return (pd.concat(q_parts, ignore_index=True), pd.concat(pool_parts, ignore_index=True), pd.concat(pc_parts, ignore_index=True),
             pd.concat(gen_parts, ignore_index=True) if gen is not None else None,
             pd.concat(analog_parts, ignore_index=True).sort_values("qidx", kind="stable").reset_index(drop=True))
+
+
+def class1_twins(queries, pool_rows, pc_rows, gen_rows, analogs, answers, min_analog_sim=0.05, list_size=300):
+    """A_x twins (CV only; scripts/class1_twins.py): class-1 instances of B queries whose answer has reference spectra on
+    another instrument family. answers: one row per base B query (qidx, ref_cross = the answer's library similarity with
+    those spectra restored, pool_id = the answer). The twin qidx + AX_OFFSET has the base query's rows of every source
+    (as view B: the answer is in the pool) and its answer row carries s_lib = ref_cross and in_lib; its s_star is raised to
+    that similarity. The answer also joins the twin's analogs with that similarity when it would have made the query's
+    analog list (at least the weakest similarity on a full list of list_size structures, or min_analog_sim on a shorter
+    one), as the analog search would find its restored spectra: a real class-1 answer is its own analog with a similarity
+    equal to s_lib at the median, 99% of the time at s_lib >= 0.8 and 30% at 0.3-0.45 (2026-10-12); without the rule the
+    twins would lack self_hybrid, and with every answer added they would have it where no real candidate does.
+    Model scores stay the base query's (the fold models have not seen the structure). Takes and returns the tables of
+    view_tables with the twins appended."""
+    base = queries[queries.view.eq("B") & (queries.qidx < TWIN_OFFSET) & queries.qidx.isin(answers.qidx)]
+    sim = answers.set_index("qidx").ref_cross.astype(np.float32)
+
+    def shifted(frame):
+        part = frame[frame.qidx.isin(base.qidx)]
+        return part.assign(qidx=part.qidx.to_numpy() + AX_OFFSET)
+
+    rows = shifted(pool_rows).reset_index(drop=True)
+    hit = rows.is_answer.to_numpy(bool)
+    s_lib = rows.s_lib.to_numpy(np.float32).copy()
+    s_lib[hit] = sim.reindex(rows.qidx.to_numpy()[hit] - AX_OFFSET).to_numpy()
+    rows["s_lib"] = s_lib
+    rows["in_lib"] = rows.in_lib.to_numpy(bool) | hit
+    restored = sim.reindex(base.qidx).to_numpy(np.float64)
+    lists = analogs[analogs.qidx.isin(base.qidx)].groupby("qidx").sim.agg(["size", "min"]).reindex(base.qidx)
+    cutoff = np.where(lists["size"].fillna(0).to_numpy() >= list_size, lists["min"].to_numpy(np.float64), min_analog_sim)
+    listed = pd.Series(restored >= np.maximum(cutoff, min_analog_sim), index=base.qidx.to_numpy())
+    twins = base.assign(qidx=base.qidx.to_numpy() + AX_OFFSET, view="A_x", qidx_base=base.qidx.to_numpy(),
+                        s_star=np.maximum(base.s_star.to_numpy(np.float64), restored),
+                        top_analog_sim=np.maximum(base.top_analog_sim.to_numpy(np.float64), np.where(listed.to_numpy(), restored, 0.0)))
+    own = answers[answers.qidx.isin(listed.index[listed.to_numpy()])]
+    own = pd.DataFrame({"qidx": own.qidx.to_numpy() + AX_OFFSET, "pool_id": own.pool_id.to_numpy(), "sim": own.ref_cross.to_numpy(np.float32)})
+    twin_analogs = pd.concat([shifted(analogs), own.astype({"qidx": analogs.qidx.dtype, "pool_id": analogs.pool_id.dtype})], ignore_index=True)
+    return (pd.concat([queries, twins], ignore_index=True), pd.concat([pool_rows, rows], ignore_index=True),
+            pd.concat([pc_rows, shifted(pc_rows)], ignore_index=True),
+            pd.concat([gen_rows, shifted(gen_rows)], ignore_index=True) if gen_rows is not None else None,
+            pd.concat([analogs, twin_analogs], ignore_index=True).sort_values("qidx", kind="stable").reset_index(drop=True))
 
 
 STRUCTURE_FIELDS = ["official_key", "output_smiles", "formula", "exact_mass", "heavy_atoms", "ecfp", "maccs", "cid"]

@@ -114,3 +114,20 @@ def test_consensus_is_the_mean_tanimoto_to_the_best_other_candidates():
     assert set(CONSENSUS_FEATURES) - {"cons_fwd"} <= set(f.columns) and "cons_fwd" not in f
     assert np.isclose(f.cons_gfwd[2], full[2, 0]) and np.isclose(f.cons_gfwd[0], full[0, 1])     # query 0: best 0, then 1
     assert np.isclose(f.cons_gfwd[4], tanimoto_packed(ecfp[[4]], ecfp[[3]])[0, 0]) and (f.cons_gfwd_gap >= 0).all()
+
+
+def test_source_features_compare_known_generated_and_novel_candidates():
+    from casmi.ranker.features import SOURCE_FEATURES, add_source_features
+    f = pd.DataFrame({"qidx": [0, 0, 0, 0, 0, 1, 1],
+                      "generated": [0, 0, 1, 1, 1, 0, 0], "in_lib": [1, 0, 0, 0, 0, 0, 1],
+                      "gen_rank": [0, 0, 3, 3, 4, 0, 0], "gen_edit": [0, 0, 2, 2, 2, 0, 0],
+                      "gfwd_ll": [-1.0, -3.0, -2.0, -4.0, -0.5, -2.0, -1.0], "fwd_ll": [-1.0, -2.0, -3.0, -4.0, -5.0, -1.0, -2.0],
+                      "msf_expl": [0.5, 0.2, 0.6, 0.1, 0.3, 0.4, 0.4]})
+    add_source_features(f)
+    assert set(SOURCE_FEATURES) <= set(f.columns)
+    assert np.allclose(f.gfwd_gap_known, [0.0, -2.0, -1.0, -3.0, 0.5, -1.0, 0.0])          # best known: -1.0 (query 0), -1.0 (query 1)
+    assert np.allclose(f.q_gen_minus_known_gfwd, [0.5] * 5 + [0.0, 0.0])                    # best generated -0.5; none in query 1
+    assert np.allclose(f.gfwd_gap_novel, [1.5 - 2.0, -2.5, -1.5, -3.5, 0.0, 0.0, 1.0])     # best novel: -0.5 (query 0), -2.0 (query 1)
+    assert f.gfwd_rank_novel.tolist() == [2.0, 3.0, 2.0, 4.0, 1.0, 1.0, 1.0]                # the in_lib rows: as if inserted among the novel ones
+    assert f.sib_n.tolist() == [0.0, 0.0, 2.0, 2.0, 1.0, 0.0, 0.0] and f.sib_rank.tolist() == [0.0, 0.0, 1.0, 2.0, 1.0, 0.0, 0.0]
+    assert np.allclose(f.sib_gap, [0.0, 0.0, 0.0, -2.0, 0.0, 0.0, 0.0]) and np.allclose(f.msf_gap_known, [0.0, -0.3, 0.1, -0.4, -0.2, 0.0, 0.0])
