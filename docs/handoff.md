@@ -1,8 +1,22 @@
-# 交接：当前状态与下一步（2026-10-10 15:00 UTC = 亚利桑那 08:00）
+# 交接：当前状态与下一步（最新：2026-10-12 03:05 UTC = 亚利桑那 10-11 20:05，见第 0 节）
 
 新会话先读：`CLAUDE.md` → 本文 → `docs/experiments.md`（全部实验数字）→ `docs/plan.md`（重点 §5、§9），以及 Claude 的记忆目录。用户在亚利桑那（UTC−7，无夏令时），日志和 pod 用 UTC。
 
-## 0. 一句话
+## 0. 最新状态（2026-10-12 03:05 UTC = 亚利桑那 10-11 20:05；先读这一节，下面各节是此前的记录）
+
+**目标与工作方式**：不设分数目标，把每个环节做扎实；每一步先写设计（目的、做法、完成标准、预期曲线、止损）并给用户看；汇报时间一律用亚利桑那时间；少而整的提交；git push 由用户做；Kaggle 提交及其需要的上传已获长期授权（值得时直接做，事后告知）。总路线见 `docs/plan.md` 第 0 节；外部评审见 `docs/fable_review_2026-10-12.md`（Fable 5.1，三轮，由用户转达）。
+
+**LB**：v7 0.387（知名度先验），v9 0.387（知名度匹配训练 + 碎片特征，提交 57083334）。
+
+**今晚最重要的发现**：重建（E 孪生设计，M1 `runs/m1_20261011T042236Z`、M2 折 `runs/m2_20261011T051116Z`、PubChem CV `runs/pcx_20261011T154602Z`、生成 `runs/gen_20261011T224453Z`、正向分数 MLP `runs/fwdcv_20261011T230009Z` / 大 GNN `runs/fwdcv_20261011T231825Z`）后，M3 训练时加 E 孪生（`runs/m3_20261012T013804Z`，e-share 0.3）对不加（`runs/m3_20261012T023000Z`）：**E_pc（timsTOF、只经 PubChem，n 3,000）0.788 对 0.574**；A_np 0.923 对 0.936（不显著）；B_pc_all_dpm 0.447 对 0.465。机制：旧排序器学到"timsTOF 查询 ⇒ 答案是有参考谱的池内候选"（E 查询上第一名是 PubChem 候选的只有 49%，真答案 43% 落在第 2–5 位）。已提交的 v7 / v9 都有这个偏置，而测试全是 timsTOF。
+
+**正在自动执行的提交准备**：碎片特征 `runs/fragcv_20261012T025834Z` → M3（E 孪生 + 知名度加权 + 碎片 + final，日志 `runs/logs/rb_m3_e03_frag.log`）→ screen `prepetwin`（`scripts/chains/submit_prep_etwin.sh`，日志 `runs/logs/submit_prep_etwin.log`）：bundle `outputs/bundles/casmi-v3-etwin`、一致性检查 `runs/logs/etwin_equivalence.log`、GPU 干跑 `outputs/dryrun_etwin_gpu`。之后手动：`build_submission.py`（T4、PubChem 索引和知名度数据集）→ `kaggle datasets version` → `kernels push`（下一个 notebook 版本是 10）→ 核对输出与干跑一致 → `competitions submit -v 10` → 记录并告知用户。
+
+**其余结论**（数字在 `docs/experiments.md` 2026-10-11 / 10-12 各行）：仪器效应对正向打分很小（+0.03，不显著），E 与 B 的差距主要是化学空间；MassSpecGym 版 GLACIER 只在冷门档有增量（B +0.072、E +0.061），在 timsTOF 上单独弱于我们的 GNN（0.553 对 0.738）；新公开数据只多 0.9% 的 LC-MS/MS 结构，不接入；正向模型排序微调无效；碎片通路搁置（v2 第 0 个 epoch +0.012，后续版本训练设计有问题）；对比学习暂停（`runs/cl_20261011T155008Z`，可 `--resume`）；规则允许测试集内的转导式使用（`docs/rule.md`）。
+
+**下一步**（提交之后）：阶段 0 的情景表和分环节诊断表（重建基线上，尚未做）→ 阶段 1 正向模型训练配方（逐 epoch 存权重、三档 NP dev 的 PubChem 列表 MRR 选 epoch、库 × 结构重加权采样、第二个种子）→ 阶段 2 工程（MACCS 进索引、MLP 全窗口 → GNN 折集成的级联、多谱聚合修正、同位素特征、相对 NP 相似度）→ 阶段 3 一次重建 → 阶段 4 碎片级模型（设计稿先请 Fable 评审）→ 阶段 5。
+
+## 0.1 一句话（2026-10-10 的旧摘要）
 
 **三类分子的完整框架都已搭好并在 CV 上跑通**：谱库直搜（①）、候选库排序（②a）、PubChem 候选（②b）、类似物编辑生成（③），由同一个 M3 排序器一起排。已提交的版本覆盖①②，**public LB 0.258**。现在主攻的是指纹模型：M5 Transformer 大模型（第 0 折 dev MRR 0.650，MLP 0.469），正在训，训完自动跑出新的完整 CV，然后做第一次"三类齐全"的提交。
 
