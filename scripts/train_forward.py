@@ -145,6 +145,9 @@ def main():
     parser.add_argument("--tau", type=float, default=1.0, help="temperature of the ranking softmax over log-likelihoods")
     parser.add_argument("--dev-decoys", type=int, default=49)
     parser.add_argument("--resume", help="continue runs/fwd_<UTC> from its last.pt (its saved settings)")
+    parser.add_argument("--save-epochs", action="store_true", help="also keep every epoch's weights (epoch_<k>.pt, half precision)")
+    parser.add_argument("--lib-shares", default="", help="sample training spectra with replacement by w = w_lib * n_structure^-0.5 so "
+                        "that libraries get these shares, e.g. enveda-180=0.40,pluskal_ms2=0.11,rest=0.49 (rest: the other libraries)")
     parser.add_argument("--frag", action="store_true",
                         help="gnn encoder plus the fragment route (models/forward.ForwardFragGNN); with --init from a gnn run")
     parser.add_argument("--route-lr-mult", type=float, default=0.3, help="--frag: learning-rate factor of the fragment route")
@@ -416,6 +419,21 @@ def main():
         model.train()
         return nll / n, cos / n
 
+    sample_w = None
+    if args.lib_shares:   # structure-balanced (n^-0.5) sampling with library shares moved towards natural-product chemistry
+        _, inv, cnt = np.unique(lib_pool[rows[train_idx]], return_inverse=True, return_counts=True)
+        base = cnt[inv] ** -0.5
+        lib = pd.Series(meta.ingest_lib.to_numpy()[rows[train_idx]].astype(str))
+        target = {k: float(v) for k, v in (pair.split("=") for pair in args.lib_shares.split(","))}
+        rest = target.pop("rest", 0.0)
+        mass = pd.Series(base).groupby(lib.to_numpy()).sum()
+        others = [name for name in mass.index if name not in target]
+        w_lib = {name: target[name] / mass[name] for name in target if name in mass.index}
+        w_lib.update({name: rest / mass[others].sum() for name in others})
+        w = base * lib.map(w_lib).to_numpy()
+        sample_w = torch.as_tensor(w / w.sum(), device=device, dtype=torch.float)
+        print("sampling shares:", (pd.Series(w / w.sum()).groupby(lib.to_numpy()).sum().round(3).to_dict()),
+              "(spectrum shares:", lib.value_counts(normalize=True).round(3).to_dict(), ")", flush=True)
     history, best, step, start_epoch = [], (-1.0 if rank else float("inf")), 0, 0
     if args.resume and (out / "last.pt").is_file():
         state = torch.load(out / "last.pt", map_location=device, weights_only=False)
@@ -432,7 +450,9 @@ def main():
               + (f", dev isomer MRR {record['dev_mrr']:.4f}" if rank else ""), flush=True)
     for epoch in range(start_epoch, args.epochs):
         t = time.monotonic()
-        order = torch.as_tensor(train_idx, device=device)[torch.randperm(len(train_idx), device=device)]
+        pick = (torch.multinomial(sample_w, len(train_idx), replacement=True) if sample_w is not None
+                else torch.randperm(len(train_idx), device=device))
+        order = torch.as_tensor(train_idx, device=device)[pick]
         run_loss, run_rank, n_batches, block = 0.0, 0.0, 0, []
         for s in range(0, len(order), args.batch_size):
             b = order[s:s + args.batch_size]
@@ -482,6 +502,10 @@ def main():
             best = record["dev_mrr"] if rank else dev_nll
             torch.save({"model": model.state_dict(), "epoch": epoch, "k": len(vocab), "hidden": args.hidden,
                         "layers": args.layers, "dropout": args.dropout, **meta_ckpt}, out / "best.pt")
+        if args.save_epochs:
+            torch.save({"model": {k: v.half() if v.is_floating_point() else v for k, v in model.state_dict().items()}, "epoch": epoch,
+                        "k": len(vocab), "hidden": args.hidden, "layers": args.layers, "dropout": args.dropout, **meta_ckpt},
+                       out / f"epoch_{epoch}.pt")
         torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(), "history": history,
                     "best": best, "step": step, "epoch": epoch}, out / "last.pt")
         (out / "history.json").write_text(json.dumps(history, indent=1), encoding="utf-8")
