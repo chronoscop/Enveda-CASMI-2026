@@ -17,6 +17,11 @@ from ..chem.adducts import parse_adduct
 from .entropy import similarities_to_rows
 
 
+# Ranker.reference_evidence: per-candidate evidence of its reference spectra by instrument family of the reference.
+REFERENCE_COLUMNS = ("ref_same", "ref_cross", "ref_n_same", "ref_n_cross", "ref_mean_q", "ref_mean_r")
+UNKNOWN_FAMILIES = ("unknown", "other", "nan", "None", "")
+
+
 @dataclass
 class Ranked:
     pool_ids: np.ndarray      # candidates, best first
@@ -46,6 +51,7 @@ class Ranker:
         self.library = library
         self.lib_pool = meta.official_key.map(code).fillna(-1).astype(np.int64).to_numpy()
         self.lib_sign = np.sign(meta.adduct_z.to_numpy()).astype(np.int8)
+        self.lib_family = meta.instrument_family.to_numpy(dtype=object).astype(str)
         self.view_mz, self.view_in, self.view_off = view["mz"], view["intensity"], view["offsets"]
         counts = np.diff(self.view_off)
         self.base_usable = (meta.adduct_n.to_numpy() == 1) & (counts > 0) & (self.lib_pool >= 0)
@@ -119,6 +125,58 @@ class Ranker:
         else:
             raise ValueError(method)
         return Ranked(ids[order], best[order], has_ref[order], mass_ppm[order], int(len(ids)), window)
+
+    def reference_evidence(self, spectra, ids, family):
+        """How the reference spectra of each candidate (ids: pool ids, any order) support it, split by whether a
+        reference was measured on the query's instrument family (family; UNKNOWN_FAMILIES never count as the same).
+        Same spectra, window, mask and similarity as rank(), so max(ref_same, ref_cross) is rank()'s library_sim.
+        Returns REFERENCE_COLUMNS arrays aligned with ids: the best similarity over same-family / other-family
+        references, the number of such reference spectra, the mean over the bundle's spectra of their best similarity
+        to the candidate's references (ref_mean_q) and the mean over its references of their best similarity to the
+        bundle (ref_mean_r); all 0 for a candidate without usable references."""
+        ids = np.asarray(ids, np.int64)
+        order = np.argsort(ids, kind="stable")
+        sorted_ids, n = ids[order], len(ids)
+        best_same, best_cross, q_sum = np.zeros(n, np.float32), np.zeros(n, np.float32), np.zeros(n, np.float64)
+        n_spectra, parts = 0, []
+        for mass, sign, q_mz, q_in in spectra:
+            if not np.isfinite(mass) or len(q_mz) == 0:
+                continue
+            n_spectra += 1
+            if not n:
+                continue
+            rows = self.library.window(mass, self.window_ppm)
+            rows = rows[self.keep[rows] & (self.lib_sign[rows] == sign)]
+            if not len(rows):
+                continue
+            sims = similarities_to_rows(q_mz, q_in, self.view_mz, self.view_in, self.view_off, rows, self.tolerance)
+            cand = self.lib_pool[rows]
+            pos = np.searchsorted(sorted_ids, cand)
+            valid = (pos < n) & (sorted_ids[np.minimum(pos, n - 1)] == cand)
+            rows, sims, pos = rows[valid], sims[valid].astype(np.float32), pos[valid]
+            same = self.lib_family[rows] == family if family not in UNKNOWN_FAMILIES else np.zeros(len(rows), bool)
+            np.maximum.at(best_same, pos[same], sims[same])
+            np.maximum.at(best_cross, pos[~same], sims[~same])
+            per_spectrum = np.zeros(n, np.float32)
+            np.maximum.at(per_spectrum, pos, sims)
+            q_sum += per_spectrum
+            parts.append((rows, sims, pos, same))
+        n_same, n_cross, r_sum = np.zeros(n), np.zeros(n), np.zeros(n)
+        if parts:
+            rows, sims, pos, same = (np.concatenate([p[k] for p in parts]) for k in range(4))
+            unique, first, inverse = np.unique(rows, return_index=True, return_inverse=True)
+            row_best = np.zeros(len(unique), np.float32)
+            np.maximum.at(row_best, inverse, sims)
+            n_same = np.bincount(pos[first][same[first]], minlength=n).astype(np.float64)
+            n_cross = np.bincount(pos[first][~same[first]], minlength=n).astype(np.float64)
+            r_sum = np.bincount(pos[first], weights=row_best, minlength=n)
+        values = {"ref_same": best_same, "ref_cross": best_cross, "ref_n_same": n_same, "ref_n_cross": n_cross,
+                  "ref_mean_q": q_sum / max(n_spectra, 1), "ref_mean_r": r_sum / np.maximum(n_same + n_cross, 1)}
+        out = {}
+        for name in REFERENCE_COLUMNS:
+            out[name] = np.zeros(n, np.float32)
+            out[name][order] = values[name]
+        return out
 
     def library_rows_bundle(self, rows, meta):
         """Bundle spectra for CV queries that are library rows (their curated search-view peaks)."""

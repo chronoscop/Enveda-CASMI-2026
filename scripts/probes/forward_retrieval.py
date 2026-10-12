@@ -42,12 +42,15 @@ def main():
     parser.add_argument("--floor", type=float, default=0.01)
     parser.add_argument("--source", choices=("pubchem", "pool"), default="pubchem",
                         help="pubchem: the PubChem list of the PubChem CV run; pool: the M1 pool window (M2 = M5 base scores)")
+    parser.add_argument("--weights", default="best.pt", help="weights file inside the run (e.g. epoch_3.pt from --save-epochs)")
     args = parser.parse_args()
     started = time.monotonic()
     device = torch.device("cuda")
     fwd = Path(args.fwd_run)
     config = read_json(fwd / "config.json")
-    model, vocab = load_forward(fwd, device)
+    model, vocab = load_forward(fwd, device, weights=args.weights)
+    model.float()
+    tag = "" if args.weights == "best.pt" else "_" + Path(args.weights).stem
     dirs = {k: Path(p) for k, p in read_json(Path(M1_RUN) / "stage1.json")["dirs"].items()}
     meta = pd.read_parquet(dirs["library"] / "spectra.parquet", columns=["adduct", "precursor_mz"])
     lib = {k: np.load(dirs["library"] / f"{k}.npy", mmap_mode="r") for k in ("mz", "intensity", "offsets")}
@@ -116,7 +119,7 @@ def main():
                              "iso_m2": rank_of(m2[same], iso), "iso_ll": rank_of(ll[same], iso),
                              "iso_m2+ll": rank_of(z(m2[same]) + z(ll[same]), iso)})
     res = pd.DataFrame(rows_out)
-    res.to_parquet(fwd / f"probe_retrieval_{args.source}.parquet")
+    res.to_parquet(fwd / f"probe_retrieval_{args.source}{tag}.parquet")
     lines = [f"# Forward-model retrieval probe — {fwd.name} (fold {config['fold']}, candidates: {args.source})", "",
              f"{len(res):,} B queries with the answer on the candidate list (median {res.n.median():.0f} candidates, "
              f"{res.n_iso.median():.0f} with the answer's formula). iso_*: ranks among the candidates with the answer's formula only.", "",
@@ -126,7 +129,7 @@ def main():
             rr = np.where(g[s] <= 25, 1.0 / g[s], 0.0)
             lines.append(f"| {band} | {len(g)} | {s} | {rr.mean():.3f} | {(g[s] == 1).mean():.3f} | {(g[s] <= 25).mean():.3f} | {g[s].median():.0f} |")
     lines += ["", f"Total {(time.monotonic() - started) / 60:.1f} min."]
-    (fwd / f"probe_retrieval_{args.source}.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (fwd / f"probe_retrieval_{args.source}{tag}.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines), flush=True)
 
 

@@ -55,6 +55,28 @@ POPULARITY_FEATURES = ["pop_sid", "pop_syn", "pop_pmid", "pop_gap", "pop_rank", 
 FRAGMENT_FEATURES = ["msf_expl", "msf_npk", "msf_gap", "msf_rank", "msf_rank_src"]
 
 
+# With reference-spectrum evidence (train_m3.py --reference; retrieval/rank.py Ranker.reference_evidence, scripts/reference_cv.py):
+# the candidate's best library similarity split by whether the reference was measured on the query's instrument family
+# (s_lib is their maximum), log counts of such references, the consistency of the match over the bundle's spectra and over
+# the candidate's references, and the gaps to the query's best same-family / other-family similarity. Per-fold library
+# evidence (docs/plan.md §5.2): it tells the ranker on which similarity scale a match was made without a query-level
+# instrument flag, which the CV's class composition turns into a class prior (q_tims, experiments.md 2026-10-12).
+REFERENCE_FEATURES = ["ref_same", "ref_cross", "ref_n_same", "ref_n_cross", "ref_mean_q", "ref_mean_r", "ref_same_gap", "ref_cross_gap"]
+
+
+def add_reference_features(f, evidence):
+    """Add REFERENCE_FEATURES to a build_features table; evidence: retrieval.rank.REFERENCE_COLUMNS arrays aligned with its
+    rows (0 for candidates without reference spectra: pool structures without spectra, PubChem and generated rows)."""
+    for name in ("ref_same", "ref_cross", "ref_mean_q", "ref_mean_r"):
+        f[name] = np.asarray(evidence[name], np.float32)
+    for name in ("ref_n_same", "ref_n_cross"):
+        f[name] = np.log1p(np.asarray(evidence[name], np.float64)).astype(np.float32)
+    grouped = f.groupby("qidx", sort=False)
+    for name in ("ref_same", "ref_cross"):
+        f[name + "_gap"] = (grouped[name].transform("max") - f[name]).astype(np.float32)
+    return f
+
+
 def add_fragment_features(f, expl, npk):
     """Add FRAGMENT_FEATURES to a build_features table (expl / npk aligned with its rows; NaN = not computed -> 0)."""
     e = np.nan_to_num(np.asarray(expl, np.float32))

@@ -40,12 +40,12 @@ from casmi.chem.pool import load_pool
 from casmi.evaluation.views import SELECT_F1, SELECT_F2, SELECT_F3, attach_density, markdown, markdown_paired, paired, report
 from casmi.data.library import Library
 from casmi.ranker.features import (FEATURES, FORWARD_FEATURES, FRAGMENT_FEATURES, GENERATED_FEATURES, POPULARITY_FEATURES,
-                                   PUBCHEM_FEATURES, add_forward_features, add_fragment_features, add_popularity_features,
-                                   build_features, forward_feature_names)
+                                   PUBCHEM_FEATURES, REFERENCE_FEATURES, add_forward_features, add_fragment_features,
+                                   add_popularity_features, add_reference_features, build_features, forward_feature_names)
 from casmi.ranker.pubchem import (GEN_TWIN_OFFSET, TWIN_OFFSET, extended_pool, merge_candidates, pubchem_rows, select_pubchem,
                                   view_tables)
 from casmi.retrieval.pubchem_channel import merged_rank
-from casmi.retrieval.rank import neutral_mass
+from casmi.retrieval.rank import REFERENCE_COLUMNS, neutral_mass
 from casmi.utils import stable_hash
 
 FEATURE_VERSION = 2   # 2: q_mass from the observed precursor masses (1 used the answer's formula mass)
@@ -221,6 +221,10 @@ def main():
                                                       "(default: equal per query)")
     parser.add_argument("--popularity", help="PubChem popularity artifact (scripts/build_popularity.py): adds POPULARITY_FEATURES")
     parser.add_argument("--fragments", help="substructure explainability run (scripts/fragment_cv.py): adds FRAGMENT_FEATURES")
+    parser.add_argument("--reference", help="reference-spectrum evidence run (scripts/reference_cv.py): adds REFERENCE_FEATURES")
+    parser.add_argument("--reference-predict", help="with --reference: a second evidence run whose REFERENCE_FEATURES replace the "
+                        "first one's at prediction only (reference_cv.py --as-family timstof: every query read as a timsTOF "
+                        "query, as in the test; counterfactual check)")
     parser.add_argument("--popularity-weights", action="store_true", help="multiply the class-2/3 training weights by the "
                         "popularity-matched w_pop of scripts/answer_popularity.py (view totals unchanged)")
     parser.add_argument("--e-share", type=float, default=0.3, help="share of the B_pc and C_gen training weights on the E twins "
@@ -238,7 +242,7 @@ def main():
     args = parser.parse_args()
     dropped = [f for f in args.drop_features.split(",") if f]
     unknown = sorted(set(dropped) - set(FEATURES) - set(FORWARD_FEATURES) - set(forward_feature_names("gfwd")) - set(POPULARITY_FEATURES)
-                     - set(FRAGMENT_FEATURES))
+                     - set(FRAGMENT_FEATURES) - set(REFERENCE_FEATURES))
     if unknown:
         raise SystemExit(f"Unknown features: {unknown}")
     pi = args.pi if args.pubchem else 0.0
@@ -258,6 +262,8 @@ def main():
         used += [f for f in POPULARITY_FEATURES if f not in dropped]
     if args.fragments:
         used += [f for f in FRAGMENT_FEATURES if f not in dropped]
+    if args.reference:
+        used += [f for f in REFERENCE_FEATURES if f not in dropped]
     f3 = args.f3 if args.generated else 0.0
     started = time.monotonic()
     out = paths.new_run_dir("m3")
@@ -329,7 +335,7 @@ def main():
             f"candidate rows {len(merged):,}")
     queries = queries.sort_values("qidx").reset_index(drop=True)
     features = pd.read_parquet(cache) if cache.is_file() and not args.sample_queries else None
-    late = set(all_forward) | set(POPULARITY_FEATURES) | set(FRAGMENT_FEATURES)   # these join after the cache
+    late = set(all_forward) | set(POPULARITY_FEATURES) | set(FRAGMENT_FEATURES) | set(REFERENCE_FEATURES)   # these join after the cache
     cached_features = [f for f in used if f not in late]
     if features is not None and not set(cached_features) <= set(features.columns):
         log("Feature cache lacks", sorted(set(cached_features) - set(features.columns)), "- recomputing:", cache)
@@ -344,7 +350,10 @@ def main():
             features.to_parquet(cache, index=False)
         log(f"Features: {len(features):,} rows in {(time.monotonic() - started) / 60:.1f} min")
     features["is_answer"] = merged.is_answer.to_numpy()
-    if forward_runs or args.fragments:   # scores of the base query's candidates (twins share them): pool / PubChem / generated id
+    reference_alt = None
+    if args.reference_predict and not args.reference:
+        raise SystemExit("--reference-predict needs --reference")
+    if forward_runs or args.fragments or args.reference:   # scores of the base query's candidates (twins share them): pool / PubChem / generated id
         n_pc = len(structures) if pc_run is not None else 0
         ext = features.pool_id.to_numpy(np.int64)
         source = np.where(ext < n_pool, 0, np.where(ext < n_pool + n_pc, 1, 2))
@@ -358,6 +367,20 @@ def main():
             log(f"Fragment scores ({Path(args.fragments).name}) for {found.mean():.4f} of {len(features):,} rows")
             add_fragment_features(features, np.where(found, frag.msf_expl.to_numpy()[np.maximum(pos, 0)], np.nan),
                                   np.where(found, frag.msf_npk.to_numpy()[np.maximum(pos, 0)], np.nan))
+        if args.reference:   # reference-spectrum evidence of pool candidates (other sources have no reference spectra)
+            def evidence_of(run):
+                ref = pd.read_parquet(Path(run) / "scores.parquet")
+                pos = pd.Index(key(ref.qidx, 0, ref.pool_id)).get_indexer(key(base_q, source, local))
+                found = pos >= 0
+                with_sim = features.s_lib.to_numpy() > 0
+                if (with_sim & ~found).any():
+                    raise SystemExit(f"{run}: {int((with_sim & ~found).sum()):,} candidates with s_lib > 0 have no evidence row")
+                log(f"Reference evidence ({Path(run).name}) for {found.mean():.4f} of {len(features):,} rows")
+                return {name: np.where(found, ref[name].to_numpy()[np.maximum(pos, 0)], 0.0) for name in REFERENCE_COLUMNS}
+
+            add_reference_features(features, evidence_of(args.reference))
+            if args.reference_predict:
+                reference_alt = add_reference_features(features[["qidx"]].copy(), evidence_of(args.reference_predict))[REFERENCE_FEATURES]
         for run, prefix in zip(forward_runs, forward_prefixes):
             scores = pd.read_parquet(Path(run) / "scores.parquet")
             pos = pd.Index(key(scores.qidx, scores.source, scores.id)).get_indexer(key(base_q, source, local))
@@ -423,6 +446,8 @@ def main():
         test = features[in_fold]
         if args.predict_with:
             test = test.assign(**{k: float(v) for k, v in (pair.split("=") for pair in args.predict_with.split(","))})
+        if reference_alt is not None:
+            test = test.assign(**{name: reference_alt[name].to_numpy()[in_fold] for name in REFERENCE_FEATURES})
         scores = model.predict(test[used], num_iteration=model.best_iteration)
         if args.blend_m3:
             other = lgb.Booster(model_file=str(Path(args.blend_m3) / f"fold_{fold}.txt"))
@@ -528,7 +553,9 @@ def main():
                                                         if pc_run is not None else None),
                                             "forward": ({"run": forward_runs[0], **({"run2": forward_runs[1]} if len(forward_runs) > 1 else {})}
                                                         if forward_runs else None),
-                                            "popularity": args.popularity, "fragments": args.fragments, "baseline_m3": args.baseline_m3,
+                                            "popularity": args.popularity, "fragments": args.fragments, "reference": args.reference,
+                                            "reference_predict": args.reference_predict,
+                                            "baseline_m3": args.baseline_m3,
                                             **run_cv.git_state()})
     print(text, flush=True)
 
