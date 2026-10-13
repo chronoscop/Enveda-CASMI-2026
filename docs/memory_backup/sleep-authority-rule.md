@@ -15,3 +15,5 @@ experiment runs, plan the next step for both outcomes (good → how to build on 
 **How to apply:** on "going to sleep/out", act autonomously (incl. agreed submissions), log everything (experiments.md,
 handoff, memory), report at their first message; outward actions beyond the agreed plan still deserve caution (no git push).
 Related: [[run-commands-when-user-away]], [[single-model-first-ensemble-last]], [[sequential-resources-quality-focus]].
+
+Addition 2026-10-13 (morning, user): while the user is asleep or not yet up, keep advancing the planned experiments on my own — do not let CPU/GPU sit idle waiting for them; report when they are back.
