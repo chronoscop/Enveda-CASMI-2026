@@ -84,3 +84,22 @@ def test_apply_survives_a_reaction_runner_error(monkeypatch):
 
     monkeypatch.setattr(edits, "_reactions", lambda e: [Broken(None)])
     assert edits.apply("C/C=C/c1ccc(O)cc1", edit) == []
+
+
+def test_second_edit_set_changes_the_mass_by_each_edit_delta():
+    from rdkit import Chem
+    from rdkit.Chem.Descriptors import ExactMolWt
+    from casmi.chem.edits import EDIT_SETS, EXTRA_EDITS, apply, edits_for
+    examples = {"methoxylation": "c1ccccc1O", "demethoxylation": "COc1ccccc1", "carbonyl_from_methylene": "c1ccccc1CC",
+                "methylene_from_carbonyl": "CC(=O)CC", "carbonyl_reduction": "CC(=O)CC", "alcohol_oxidation": "CC(O)CC",
+                "formylation": "OCCc1ccccc1", "deformylation": "O=COCC", "ethylation": "OCCN", "deethylation": "CCOc1ccccc1",
+                "chain_extension": "CCCO", "chain_shortening": "CCCO", "chlorination": "c1ccccc1O", "dechlorination": "Clc1ccccc1",
+                "carboxylation": "c1ccccc1O", "decarboxylation": "OC(=O)Cc1ccccc1"}
+    assert set(examples) == {e.name for e in EXTRA_EDITS} and len(EDIT_SETS[2]) == len(EDIT_SETS[1]) + len(EXTRA_EDITS)
+    for edit in EXTRA_EDITS:
+        parent = examples[edit.name]
+        products = apply(parent, edit)
+        assert products, edit.name
+        for product in products:
+            assert abs(ExactMolWt(Chem.MolFromSmiles(product)) - ExactMolWt(Chem.MolFromSmiles(parent)) - edit.delta) < 1e-3, (edit.name, product)
+    assert not [e for e in edits_for(30.01056, 0.005)] and [e.name for e in edits_for(30.01056, 0.005, 2)] == ["methoxylation"]

@@ -42,6 +42,29 @@ EDITS = (
     Edit("sulfation", 79.95682, ("[OX2H1;!$(O-C=O):1]>>[O:1]S(=O)(=O)O",)),
 )
 
+# Second edit set (2026-10-13; external review round 13, template gap of scripts/probes/template_gap.py on the answers that
+# are absent from PubChem): the commonest differences to a close pool structure that no edit above makes. New names keep
+# the codes of the first set stable (retrieval/generation.EDIT_CODES); a generation channel opts in with edit_set = 2.
+EXTRA_EDITS = (
+    Edit("methoxylation", 30.01056, ("[cH:1]>>[c:1]OC",)),
+    Edit("demethoxylation", -30.01056, ("[c:1]-[OX2]-[CH3]>>[c:1]",)),
+    Edit("carbonyl_from_methylene", 13.97926, ("[CX4;H2;$(C-[c,$(C=C),$(C=O)]),$([CX4;H2;R]):1]>>[C:1]=O",)),
+    Edit("methylene_from_carbonyl", -13.97926, ("[CX3;$(C(-[#6])-[#6]):1]=[OX1]>>[C:1]",)),
+    Edit("carbonyl_reduction", 2.01565, ("[CX3;$(C-[#6]):1]=[OX1:2]>>[C:1]-[O:2]",)),
+    Edit("alcohol_oxidation", -2.01565, ("[CX4;!H0:1]-[OX2H1:2]>>[C:1]=[O:2]",)),
+    Edit("formylation", 27.99491, ("[OX2H1;!$(O-C=O):1]>>[O:1]C=O", "[NX3;H2,H1;!$(N-C=O):1]>>[N:1]C=O", "[cH:1]>>[c:1]C=O")),
+    Edit("deformylation", -27.99491, ("[O,N,c:1]-[CH1]=[OX1]>>[*:1]",)),
+    Edit("ethylation", 28.03130, ("[OX2H1;!$(O-C=O):1]>>[O:1]CC", "[NX3;H2,H1;!$(N-C=O):1]>>[N:1]CC")),
+    Edit("deethylation", -28.03130, ("[O,N:1]-[CH2]-[CH3]>>[*:1]",)),
+    Edit("chain_extension", 14.01565, ("[CH3;X4:1]>>[C:1]C",)),
+    Edit("chain_shortening", -14.01565, ("[CX4:1]-[CH3;X4]>>[C:1]",)),
+    Edit("chlorination", 33.96103, ("[cH:1]>>[c:1]Cl",)),
+    Edit("dechlorination", -33.96103, ("[c:1]-Cl>>[c:1]",)),
+    Edit("carboxylation", 43.98983, ("[cH:1]>>[c:1]C(=O)O",)),
+    Edit("decarboxylation", -43.98983, ("[#6:1]-[CX3](=O)-[OX2H1]>>[*:1]",)),
+)
+EDIT_SETS = {1: EDITS, 2: EDITS + EXTRA_EDITS}
+
 _REACTIONS = {}
 
 
@@ -52,9 +75,9 @@ def _reactions(edit):
     return _REACTIONS[edit.name]
 
 
-def edits_for(delta, tolerance):
-    """Edits whose mass change is within tolerance (Da) of delta."""
-    return [e for e in EDITS if abs(e.delta - delta) <= tolerance]
+def edits_for(delta, tolerance, edit_set=1):
+    """Edits of the set whose mass change is within tolerance (Da) of delta."""
+    return [e for e in EDIT_SETS[edit_set] if abs(e.delta - delta) <= tolerance]
 
 
 def apply(smiles, edit, max_products=500):

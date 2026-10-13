@@ -20,14 +20,14 @@ from __future__ import annotations
 
 import numpy as np
 
-from ..chem.edits import EDITS, apply, edits_for
+from ..chem.edits import EDIT_SETS, apply, edits_for
 from ..models.fingerprint import unpack_fingerprints
 from .pubchem_channel import RECORD_FIELDS, RecordCache, analog_g, m2_score
 
-EDIT_CODES = {edit.name: i + 1 for i, edit in enumerate(EDITS)}   # 0 = not generated
+EDIT_CODES = {edit.name: i + 1 for i, edit in enumerate(EDIT_SETS[max(EDIT_SETS)])}   # 0 = not generated; the first set keeps its codes
 
 
-def mass_parents(masses, logits, analog_ids, analog_sims, pool_mass, pool_ecfp, pool_maccs, top, ppm=10.0, exclude_ids=None):
+def mass_parents(masses, logits, analog_ids, analog_sims, pool_mass, pool_ecfp, pool_maccs, top, ppm=10.0, exclude_ids=None, edit_set=1):
     """(pool ids, analog scores G) of the `top` pool structures most likely to be one edit away from the bundle's molecule.
     Possible parents: structures whose mass is a bundle neutral mass minus an edit's mass change, within ±ppm of the
     bundle mass (pool_mass ascending). Ranked by the sum of their ranks by the M2 score (bundle logits . the structure's
@@ -37,7 +37,7 @@ def mass_parents(masses, logits, analog_ids, analog_sims, pool_mass, pool_ecfp, 
     parts = []
     for mass in (float(m) for m in np.atleast_1d(masses) if np.isfinite(m) and m > 0):
         tolerance = mass * ppm * 1e-6
-        for edit in EDITS:
+        for edit in EDIT_SETS[edit_set]:
             lo = np.searchsorted(pool_mass, mass - edit.delta - tolerance, side="left")
             hi = np.searchsorted(pool_mass, mass - edit.delta + tolerance, side="right")
             if hi > lo:
@@ -62,12 +62,13 @@ def mass_parents(masses, logits, analog_ids, analog_sims, pool_mass, pool_ecfp, 
 
 
 class GenerationChannel:
-    def __init__(self, top_analogs=20, ppm=10.0, record_cache=50000, top_parents=0):
-        self.top_analogs, self.ppm, self.top_parents = int(top_analogs), float(ppm), int(top_parents)
+    def __init__(self, top_analogs=20, ppm=10.0, record_cache=50000, top_parents=0, edit_set=1):
+        self.top_analogs, self.ppm, self.top_parents, self.edit_set = int(top_analogs), float(ppm), int(top_parents), int(edit_set)
         self.record = RecordCache(record_cache)
 
     def config(self):
-        return {"top_analogs": self.top_analogs, "ppm": self.ppm, "top_parents": self.top_parents}
+        return {"top_analogs": self.top_analogs, "ppm": self.ppm, "top_parents": self.top_parents,
+                **({"edit_set": self.edit_set} if self.edit_set != 1 else {})}
 
     def parents_by_mass(self, masses, logits, analog_ids, analog_sims, pool_smiles, pool_mass, pool_ecfp, pool_maccs, exclude_ids=None):
         """query()'s extra_parents: (SMILES, masses, analog scores) of the top_parents mass-compatible pool structures
@@ -75,7 +76,7 @@ class GenerationChannel:
         if self.top_parents <= 0:
             return None
         ids, g = mass_parents(masses, logits, analog_ids, analog_sims, pool_mass, pool_ecfp, pool_maccs, self.top_parents, self.ppm,
-                              exclude_ids)
+                              exclude_ids, self.edit_set)
         return [pool_smiles[i] for i in ids.tolist()], np.asarray(pool_mass)[ids], g
 
     def query(self, masses, logits, analog_sims, analog_smiles, analog_masses, exclude_keys=frozenset(), extra_parents=None):
@@ -93,7 +94,7 @@ class GenerationChannel:
         for rank, (smiles, parent_mass, sim) in enumerate(parents, 1):
             edits = {}
             for mass in bundle:
-                for edit in edits_for(mass - parent_mass, mass * self.ppm * 1e-6):
+                for edit in edits_for(mass - parent_mass, mass * self.ppm * 1e-6, self.edit_set):
                     edits[edit.name] = edit
             for edit in edits.values():
                 for product in apply(smiles, edit):

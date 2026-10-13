@@ -108,6 +108,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--pubchem-run", required=True, help="PubChem CV run whose M2 logits (logits.npy) and queries are used")
     parser.add_argument("--top-analogs", type=int, default=20)
+    parser.add_argument("--edit-set", type=int, default=1, help="chem/edits.EDIT_SETS: 1 = the 16 edits, 2 = with the additions of 2026-10-13")
     parser.add_argument("--top-parents", type=int, default=0, help="also edit this many mass-compatible pool structures ranked by "
                         "the M2 score and the analog score (retrieval/generation.mass_parents; 0: spectral analogs only)")
     parser.add_argument("--max-queries", type=int, default=0, help="random subset of queries (smoke tests)")
@@ -123,7 +124,8 @@ def main():
     pc_config = read_json(pc_run / "config.json")
     if pc_config.get("max_queries"):
         raise SystemExit("Use a full PubChem run (its logits.npy covers every query)")
-    channel_config = {"top_analogs": args.top_analogs, "ppm": 10.0, "top_parents": args.top_parents}
+    channel_config = {"top_analogs": args.top_analogs, "ppm": 10.0, "top_parents": args.top_parents,
+                      **({"edit_set": args.edit_set} if args.edit_set != 1 else {})}
     if args.resume:
         out = Path(args.resume)
         previous = read_json(out / "config.json")
