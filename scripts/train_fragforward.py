@@ -1,0 +1,298 @@
+#!/usr/bin/env python
+"""Train FragForward (models/fragforward.py: a spectrum as a distribution over the candidate's own fragments) for one
+CV fold or final.
+
+    python scripts/train_fragforward.py --annot runs/annot_full_<UTC> --fold 0 --max-steps 300   # smoke test
+    python scripts/train_fragforward.py --annot runs/annot_full_<UTC> --fold 0
+    python scripts/train_fragforward.py --resume runs/ffwd_<UTC>
+
+Training rows as train_forward.py (annotated library spectra whose structure is in the pool, at least --min-explained
+of the intensity carrying a formula, usable in the fold under both role seeds, outside the dev components), singly
+charged, with a structure that has pieces. Their peaks are the annotation's (at least 0.01 of the base peak, below
+precursor m/z - 0.5), cut to the --max-peaks most intense and renormalized: the curation of the scorer
+(models/forward.ForwardScorer), since the null entry's share of a peak depends on the spectrum's other peaks. No
+vocabulary: the support is each structure's pieces (chem/fragments.fragment_sets, cached per structure set in
+artifacts/fragment_sets/).
+
+Each epoch reports on the dev rows the NLL, the null entry's share (by library) and the MRR of each dev spectrum's
+structure among up to --dev-decoys fixed same-formula pool isomers (ties count half); the last chooses the epoch.
+
+Outputs runs/ffwd_<UTC>/: best.pt, last.pt (every epoch; --resume continues it), history.json, config.json.
+"""
+import argparse
+import concurrent.futures
+import hashlib
+import json
+import math
+import multiprocessing
+from pathlib import Path
+import pickle
+import time
+
+import numpy as np
+import pandas as pd
+import torch
+
+import run_cv
+from casmi import paths
+from casmi.assets import available_cpus, read_json, write_json_atomic
+from casmi.chem.fragments import fragment_sets
+from casmi.chem.structures import limit_child_threads
+from casmi.cv.design import library_mask
+from casmi.models.fragforward import FragForward, carrier_offsets, ragged
+from casmi.models.graph import FragmentStore, GraphStore
+from train_forward import M2_RUN, isomer_sampler
+from train_m2 import dev_components
+
+M1_RUN = "runs/m1_20261011T042236Z"
+
+
+def fragment_flat(pool_name, ids, smiles, workers):
+    """FragmentStore.flatten arrays of the pool structures ids (sorted), cached by the id set."""
+    ids = np.asarray(ids, np.int64)
+    cache = (paths.repo_root() / "artifacts" / "fragment_sets" / f"{pool_name}_{hashlib.sha256(ids.tobytes()).hexdigest()[:16]}.npz")
+    if cache.is_file():
+        z = np.load(cache)
+        return z["n_frag"], z["sizes"], z["atoms"], z["counts"]
+    limit_child_threads()
+    with concurrent.futures.ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as ex:
+        flat = FragmentStore.flatten(list(ex.map(fragment_sets, smiles[ids].tolist(), chunksize=500)))
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    np.savez(cache.with_suffix(".tmp.npz"), n_frag=flat[0], sizes=flat[1], atoms=flat[2], counts=flat[3])
+    cache.with_suffix(".tmp.npz").rename(cache)
+    return flat
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--annot")
+    parser.add_argument("--m1-run", default=M1_RUN, help="M1 run whose CV design (stage1.json dirs) defines the fold masks")
+    parser.add_argument("--fold", type=int, default=0, help="CV fold whose structures are held out; -1 = final")
+    parser.add_argument("--dim", type=int, default=512, help="node / embedding width of the graph encoder")
+    parser.add_argument("--gnn-layers", type=int, default=8)
+    parser.add_argument("--frag-dim", type=int, default=128)
+    parser.add_argument("--hidden", type=int, default=512)
+    parser.add_argument("--dropout", type=float, default=0.1)
+    parser.add_argument("--null-prior", type=float, default=0.45, help="the null entry's share before training")
+    parser.add_argument("--null-tau", type=float, default=0.05, help="the null's share of a peak falls as exp(-intensity / tau)")
+    parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--batch-size", type=int, default=512)
+    parser.add_argument("--epochs", type=int, default=8)
+    parser.add_argument("--min-explained", type=float, default=0.5)
+    parser.add_argument("--max-peaks", type=int, default=64, help="most intense peaks kept per spectrum (as the scorer)")
+    parser.add_argument("--dev-max", type=int, default=5000)
+    parser.add_argument("--dev-decoys", type=int, default=49)
+    parser.add_argument("--max-steps", type=int, default=0)
+    parser.add_argument("--log-steps", type=int, default=500)
+    parser.add_argument("--workers", type=int, default=max(1, available_cpus() - 2), help="processes that enumerate the pieces")
+    parser.add_argument("--resume", help="continue runs/ffwd_<UTC> from its last.pt (its saved settings)")
+    args = parser.parse_args()
+    started = time.monotonic()
+    device = torch.device("cuda")
+    if args.resume:
+        out = Path(args.resume)
+        saved = read_json(out / "config.json")
+        for key in vars(args):
+            if key not in ("resume", "workers") and key in saved:
+                setattr(args, key, saved[key])
+    else:
+        if not args.annot:
+            parser.error("--annot is required (or --resume)")
+        out = paths.new_run_dir("ffwd")
+    print("Run directory:", out, flush=True)
+    dirs = {k: Path(v) for k, v in read_json(Path(args.m1_run) / "stage1.json")["dirs"].items()}
+    m2_config = read_json(Path(M2_RUN) / "config.json")
+    if not args.resume:
+        write_json_atomic(out / "config.json", {**vars(args), "encoder": "fragfwd", "binned_dir": m2_config["binned_dir"], **run_cv.git_state()})
+    annot = Path(args.annot)
+    spec = pd.read_parquet(annot / "spectra.parquet")
+    with np.load(annot / "peaks.npz") as z:
+        peak_mz, peak_y = z["mz"], z["intensity"]
+    meta = pd.read_parquet(dirs["library"] / "spectra.parquet",
+                           columns=["official_key", "ingest_lib", "instrument_family", "n_peaks", "peak_hash", "adduct"])
+    structures = pd.read_parquet(dirs["cv"] / "structures.parquet")
+    pool = pd.read_parquet(dirs["pool"] / "pool.parquet", columns=["official_key", "output_smiles", "formula"])
+    code = pd.Series(np.arange(len(pool)), index=pool.official_key.to_numpy())
+    lib_pool = meta.official_key.map(code).fillna(-1).astype(np.int64).to_numpy()
+    allowed = np.ones(len(meta), bool)
+    if args.fold >= 0:
+        for seed in (0, 1):
+            keep, _ = library_mask(meta, structures, args.fold, seed)
+            allowed &= keep
+    dev_flag = dev_components(meta, structures)
+    rows = spec.row.to_numpy()
+    ion = spec[[f"ion_{j}" for j in range(15)]].to_numpy(np.int64)
+    charge = spec.z.to_numpy().astype(np.int64)
+    # the --max-peaks most intense peaks of each spectrum (ties: the earlier peak), in the stored order
+    spec_of_peak = np.repeat(np.arange(len(spec)), spec.n_peaks.to_numpy())
+    crowded = np.flatnonzero(spec.n_peaks.to_numpy()[spec_of_peak] > args.max_peaks)
+    by_intensity = crowded[np.lexsort((-peak_y[crowded], spec_of_peak[crowded]))]
+    first = np.concatenate(([0], np.flatnonzero(np.diff(spec_of_peak[by_intensity])) + 1))
+    position = np.arange(len(by_intensity)) - np.repeat(first, np.diff(np.concatenate((first, [len(by_intensity)]))))
+    keep = np.ones(len(peak_y), bool)
+    keep[by_intensity[position >= args.max_peaks]] = False
+    peak_mz, peak_y = peak_mz[keep], peak_y[keep]
+    n_peaks = np.bincount(spec_of_peak[keep], minlength=len(spec))
+    del spec_of_peak, crowded, by_intensity, position, keep
+    structure = lib_pool[rows]
+    usable = (allowed[rows] & (structure >= 0) & (spec.explained.to_numpy() >= args.min_explained) & (np.abs(charge) == 1)
+              & (n_peaks > 0) & (ion >= 0).all(axis=1))
+
+    # pieces of every library structure of the pool (one cache for all folds and the final model)
+    t_frag = time.monotonic()
+    smiles = pool.output_smiles.to_numpy()
+    library = np.unique(lib_pool[lib_pool >= 0])
+    lib_flat = fragment_flat(dirs["pool"].name, library, smiles, args.workers)
+    has_pieces = np.zeros(len(pool), bool)
+    has_pieces[library] = lib_flat[0] > 0
+    usable &= has_pieces[np.maximum(structure, 0)]
+    train_idx = np.flatnonzero(usable & ~dev_flag[rows])
+    dev_idx = np.flatnonzero(usable & dev_flag[rows])
+    dev_idx = np.sort(np.random.default_rng(0).permutation(dev_idx)[:args.dev_max])
+    print(f"{len(spec):,} annotated spectra; train {len(train_idx):,} ({len(np.unique(structure[train_idx])):,} structures), dev "
+          f"{len(dev_idx):,}; pieces of {len(library):,} library structures in {time.monotonic() - t_frag:.0f} s "
+          f"(median {float(np.median(lib_flat[0])):.0f} per structure, {int((lib_flat[0] == 0).sum()):,} without)", flush=True)
+
+    # the dev rows' fixed same-formula pool isomers, then the structures this run touches, in one compact order
+    sample = isomer_sampler(pool.formula.to_numpy(), device)
+    dev_t = torch.as_tensor(dev_idx, device=device)
+    dev_dec, dev_ok = sample(torch.as_tensor(structure[dev_idx], device=device), args.dev_decoys,
+                             torch.Generator(device=device).manual_seed(12345))
+    own = np.unique(structure[np.concatenate([train_idx, dev_idx])])
+    extra = np.setdiff1d(np.unique(dev_dec[dev_ok].cpu().numpy()), library)
+    extra_flat = fragment_flat(dirs["pool"].name, extra, smiles, args.workers)
+    used_lib = np.union1d(own, np.intersect1d(np.unique(dev_dec[dev_ok].cpu().numpy()), library))
+    flat = FragmentStore.subset(lib_flat, np.searchsorted(library, used_lib))
+    flat = tuple(np.concatenate([a, b]) for a, b in zip(flat, extra_flat))
+    del lib_flat, extra_flat
+    order = np.concatenate([used_lib, extra])
+    compact = np.full(len(pool), -1, np.int64)
+    compact[order] = np.arange(len(order))
+    fstore = FragmentStore(None, device, flat=flat)
+    n_pieces = len(flat[1])
+    del flat
+    with open(paths.repo_root() / "artifacts" / "pool_graphs" / f"{dirs['pool'].name}.pkl", "rb") as handle:   # scripts/build_pool_graphs.py
+        graphs = pickle.load(handle)
+    store = GraphStore([graphs[i] for i in order], device)
+    del graphs
+    struct_index = torch.as_tensor(compact, device=device)
+    print(f"{len(order):,} structures on the GPU ({len(extra):,} only as dev isomers), {n_pieces:,} pieces; dev spectra with "
+          f"same-formula pool isomers {int(dev_ok.any(dim=1).sum()):,}/{len(dev_idx):,}", flush=True)
+
+    cond_all = torch.as_tensor(np.load(Path(m2_config["binned_dir"]) / "cond.npy"), device=device).float()
+    spec_pool = torch.as_tensor(structure, device=device)
+    spec_row = torch.as_tensor(rows, device=device)
+    spec_ion = torch.as_tensor(ion, device=device)
+    spec_carrier = torch.as_tensor(carrier_offsets(meta.adduct.to_numpy()[rows], charge), device=device)
+    peak_start = torch.as_tensor(np.cumsum(n_peaks) - n_peaks, device=device)
+    peak_count = torch.as_tensor(n_peaks, device=device)
+    peak_mz_t, peak_y_t = torch.as_tensor(peak_mz, device=device), torch.as_tensor(peak_y, device=device)
+    del peak_mz, peak_y
+    n_extra = ion.shape[1] + cond_all.shape[1]
+    settings = {"n_extra": n_extra, "dim": args.dim, "layers": args.gnn_layers, "frag_dim": args.frag_dim, "hidden": args.hidden,
+                "dropout": args.dropout, "null_prior": args.null_prior, "null_tau": args.null_tau}
+    model = FragForward(**settings).to(device)
+    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
+    steps_per_epoch = math.ceil(len(train_idx) / args.batch_size)
+    total_steps = steps_per_epoch * args.epochs if not args.max_steps else args.max_steps
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 1000) * 0.5 * (1 + math.cos(math.pi * min(s, total_steps) / total_steps)))
+    print(f"Model {sum(p.numel() for p in model.parameters()) / 1e6:.1f} M parameters; {steps_per_epoch:,} steps per epoch; GPU "
+          f"memory {torch.cuda.memory_allocated() / 1e9:.1f} GB; loaded in {time.monotonic() - started:.0f} s", flush=True)
+
+    def log_likelihood(b, ids=None):
+        """([n, m] log-likelihood of spectra b under their own structures (m = 1) or the pool structures ids (m blocks of
+        len(b), block j for the spectra b in order), [n, m] the null's share)."""
+        ids = spec_pool[b] if ids is None else ids
+        n, m = len(b), len(ids) // len(b)
+        peak, owner = ragged(peak_start[b], peak_count[b])
+        mz, weight = peak_mz_t[peak], peak_y_t[peak]
+        weight = weight / torch.zeros(n, device=device).index_add_(0, owner, weight)[owner].clamp_min(1e-12)
+        block = torch.arange(m, device=device)[:, None] * n
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            ll, null, _ = model.log_likelihood(model.embed(store, fstore, struct_index[ids]), spec_ion[b].repeat(m, 1),
+                                               cond_all[spec_row[b]].repeat(m, 1), spec_carrier[b].repeat(m),
+                                               (owner[None] + block).reshape(-1), mz.repeat(m), weight.repeat(m))
+        return ll.view(m, n).T, null.view(m, n).T
+
+    @torch.no_grad()
+    def evaluate():
+        """Dev NLL, the null's share (mean, and by library), and the MRR@25 of the own structure among the fixed isomers."""
+        model.eval()
+        ll, null = [], []
+        for s in range(0, len(dev_t), 256):
+            a, b = log_likelihood(dev_t[s:s + 256])
+            ll.append(a[:, 0])
+            null.append(b[:, 0])
+        null = torch.cat(null).cpu().numpy()
+        by_lib = pd.Series(null).groupby(meta.ingest_lib.to_numpy()[rows[dev_idx]].astype(str)).agg(["mean", "size"])
+        keep, rr = torch.nonzero(dev_ok.any(dim=1)).squeeze(1), []
+        for s in range(0, len(keep), 16):
+            j = keep[s:s + 16]
+            b, ok = dev_t[j], dev_ok[j]
+            ids = torch.cat([spec_pool[b], torch.where(ok, dev_dec[j], spec_pool[b][:, None]).T.reshape(-1)])
+            score = log_likelihood(b, ids)[0]
+            first, other = score[:, :1], score[:, 1:]
+            r = 1 + ((other > first) & ok).sum(dim=1) + 0.5 * ((other == first) & ok).sum(dim=1)
+            rr.append(torch.where(r <= 25, 1.0 / r, torch.zeros_like(r)))
+        model.train()
+        return {"dev_nll": -float(torch.cat(ll).mean()), "dev_null": float(null.mean()),
+                "dev_null_by_lib": {k: round(float(v), 3) for k, v in by_lib[by_lib["size"] >= 20]["mean"].items()},
+                "dev_mrr": float(torch.cat(rr).mean()) if rr else 0.0}
+
+    def report(record):
+        return (f"dev NLL {record['dev_nll']:.4f}, null share {record['dev_null']:.3f} {record['dev_null_by_lib']}, "
+                f"dev isomer MRR {record['dev_mrr']:.4f}")
+
+    history, best, step, start_epoch = [], -1.0, 0, 0
+    if args.resume and (out / "last.pt").is_file():
+        state = torch.load(out / "last.pt", map_location=device, weights_only=False)
+        model.load_state_dict(state["model"]); opt.load_state_dict(state["opt"]); sched.load_state_dict(state["sched"])
+        history, best, step, start_epoch = state["history"], state["best"], state["step"], state["epoch"] + 1
+        print(f"Resumed after epoch {state['epoch']} (best {best:.4f})", flush=True)
+    else:
+        t = time.monotonic()
+        history.append({"epoch": -1, **evaluate()})
+        print(f"untrained: {report(history[-1])}; evaluation {time.monotonic() - t:.0f} s", flush=True)
+    train_t = torch.as_tensor(train_idx, device=device)
+    for epoch in range(start_epoch, args.epochs):
+        t = time.monotonic()
+        order = train_t[torch.randperm(len(train_t), device=device)]
+        run_loss, n_batches, block, block_null = 0.0, 0, [], []
+        for s in range(0, len(order), args.batch_size):
+            ll, null = log_likelihood(order[s:s + args.batch_size])
+            loss = -ll.mean()
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            opt.step()
+            sched.step()
+            run_loss += float(loss.detach())
+            block.append(float(loss.detach()))
+            block_null.append(float(null.detach().mean()))
+            n_batches += 1
+            step += 1
+            if step % args.log_steps == 0:
+                print(f"  step {step}: train NLL {run_loss / n_batches:.4f} (last {len(block)} steps {np.mean(block):.4f}, null share "
+                      f"{np.mean(block_null):.3f}); {(time.monotonic() - t) / 60:.1f} min into the epoch, GPU peak "
+                      f"{torch.cuda.max_memory_allocated() / 1e9:.1f} GB", flush=True)
+                block, block_null = [], []
+            if args.max_steps and step >= args.max_steps:
+                break
+        record = {"epoch": epoch, "train_nll": run_loss / max(n_batches, 1), **evaluate(), "seconds": round(time.monotonic() - t, 1)}
+        history.append(record)
+        improved = record["dev_mrr"] > best
+        if improved:
+            best = record["dev_mrr"]
+            torch.save({"model": model.state_dict(), "epoch": epoch, "encoder": "fragfwd", **settings}, out / "best.pt")
+        torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(), "history": history,
+                    "best": best, "step": step, "epoch": epoch}, out / "last.pt")
+        (out / "history.json").write_text(json.dumps(history, indent=1), encoding="utf-8")
+        print(f"epoch {epoch}: train NLL {record['train_nll']:.4f}, {report(record)}, {record['seconds']} s{' *' if improved else ''}",
+              flush=True)
+        if args.max_steps and step >= args.max_steps:
+            break
+    print(f"Total {(time.monotonic() - started) / 60:.1f} min", flush=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -30,6 +30,15 @@ PCX = "runs/pcx_20261009T151827Z"
 M1_RUN = "runs/m1_20261008T190411Z"
 
 
+def structure_input(task):
+    """(featurized graph, fragment set) or the graph alone, as the gnn encoders take a structure."""
+    smiles, frag = task
+    if frag:
+        from casmi.chem.fragments import fragment_sets
+        return featurize(smiles), fragment_sets(smiles)
+    return featurize(smiles)
+
+
 def rank_of(scores, answer):
     order = np.argsort(-scores, kind="stable")
     return int(np.flatnonzero(order == answer)[0]) + 1
@@ -43,12 +52,18 @@ def main():
     parser.add_argument("--source", choices=("pubchem", "pool"), default="pubchem",
                         help="pubchem: the PubChem list of the PubChem CV run; pool: the M1 pool window (M2 = M5 base scores)")
     parser.add_argument("--weights", default="best.pt", help="weights file inside the run (e.g. epoch_3.pt from --save-epochs)")
+    parser.add_argument("--workers", type=int, default=8, help="processes that featurize the candidates (gnn encoders)")
     args = parser.parse_args()
     started = time.monotonic()
     device = torch.device("cuda")
     fwd = Path(args.fwd_run)
     config = read_json(fwd / "config.json")
-    model, vocab = load_forward(fwd, device, weights=args.weights)
+    fragfwd = not (fwd / "vocab.npz").is_file()   # a train_fragforward.py run: its "cos" column is the matched probability
+    if fragfwd:
+        from casmi.models.fragforward import FragForwardScorer, load_fragforward
+        model = load_fragforward(fwd, device, weights=args.weights)
+    else:
+        model, vocab = load_forward(fwd, device, weights=args.weights)
     model.float()
     tag = "" if args.weights == "best.pt" else "_" + Path(args.weights).stem
     dirs = {k: Path(p) for k, p in read_json(Path(M1_RUN) / "stage1.json")["dirs"].items()}
@@ -80,22 +95,27 @@ def main():
                                 "maccs": [r.tobytes() for r in maccs_all[ids]], "output_smiles": pool_frame.output_smiles.to_numpy()[ids]},
                                index=ids)
     print(f"{len(sample):,} queries ({sample.band.value_counts().to_dict()}), {len(cand):,} candidates", flush=True)
-    scorer = ForwardScorer(model, vocab, device)
-    gnn = model.encoder_kind in ("gnn", "gnnfrag")
-    frag = model.encoder_kind == "gnnfrag"
-    if frag:
-        from casmi.chem.fragments import fragment_sets
-    rows_out = []
+    scorer = FragForwardScorer(model, device) if fragfwd else ForwardScorer(model, vocab, device)
+    gnn = model.encoder_kind in ("gnn", "gnnfrag", "fragfwd")
+    frag = model.encoder_kind in ("gnnfrag", "fragfwd")
+    rows_out, scores_out = [], []
     by_q = dict(tuple(cand.groupby("qidx")))
     todo = [r for r in sample.itertuples(index=False) if r.qidx in by_q and by_q[r.qidx].is_answer.any()]
+    inputs = {}
+    if gnn:   # every listed structure once, in parallel
+        import concurrent.futures
+        import multiprocessing
+        from casmi.chem.structures import limit_child_threads
+        wanted = sorted({x for r in todo for x in structs.loc[by_q[r.qidx].pc_id.to_numpy()].output_smiles.tolist()})
+        limit_child_threads()
+        with concurrent.futures.ProcessPoolExecutor(max_workers=max(1, args.workers), mp_context=multiprocessing.get_context("spawn")) as ex:
+            inputs = dict(zip(wanted, ex.map(structure_input, [(x, frag) for x in wanted], chunksize=256)))
     for g in range(0, len(todo), 16):
         group, items = todo[g:g + 16], []
         for r in group:
             st = structs.loc[by_q[r.qidx].pc_id.to_numpy()]
-            if frag:
-                structs_in = [(featurize(s), fragment_sets(s)) for s in st.output_smiles.tolist()]
-            elif gnn:
-                structs_in = [featurize(s) for s in st.output_smiles.tolist()]
+            if gnn:
+                structs_in = [inputs[x] for x in st.output_smiles.tolist()]
             else:
                 structs_in = torch.as_tensor(unpack_fingerprints(
                     np.frombuffer(b"".join(st.ecfp.tolist()), np.uint8).reshape(len(st), -1),
@@ -114,12 +134,16 @@ def main():
             z = lambda s: (s - s.mean()) / (s.std() + 1e-9)  # noqa: E731
             same = (st.formula.to_numpy() == st.formula.to_numpy()[answer])
             iso = int(np.flatnonzero(np.flatnonzero(same) == answer)[0])
+            scores_out.append(pd.DataFrame({"qidx": r.qidx, "band": str(r.band), "pc_id": c.pc_id.to_numpy(), "is_answer": c.is_answer.to_numpy(),
+                                            "same_formula": same, "m2": m2.astype(np.float32), "ll": ll.astype(np.float32),
+                                            "cos": np.asarray(cs, np.float32)}))
             rows_out.append({"band": r.band, "n": len(c), "n_iso": int(same.sum()), "m2": rank_of(m2, answer), "ll": rank_of(ll, answer),
                              "cos": rank_of(cs, answer), "m2+ll": rank_of(z(m2) + z(ll), answer), "m2+cos": rank_of(z(m2) + z(cs), answer),
                              "iso_m2": rank_of(m2[same], iso), "iso_ll": rank_of(ll[same], iso),
                              "iso_m2+ll": rank_of(z(m2[same]) + z(ll[same]), iso)})
     res = pd.DataFrame(rows_out)
     res.to_parquet(fwd / f"probe_retrieval_{args.source}{tag}.parquet")
+    pd.concat(scores_out, ignore_index=True).to_parquet(fwd / f"probe_scores_{args.source}{tag}.parquet", index=False)   # per candidate
     lines = [f"# Forward-model retrieval probe — {fwd.name} (fold {config['fold']}, candidates: {args.source})", "",
              f"{len(res):,} B queries with the answer on the candidate list (median {res.n.median():.0f} candidates, "
              f"{res.n_iso.median():.0f} with the answer's formula). iso_*: ranks among the candidates with the answer's formula only.", "",

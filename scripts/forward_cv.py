@@ -9,9 +9,14 @@ Each base query (views A and B of the PubChem run's M1 run) of fold k is scored 
 the scorer the submission uses: the pool candidates of the M1 run, the PubChem candidates of the PubChem run
 and the generated candidates of the generation run. B_pc / C_gen twins reuse their base query's scores.
 Output runs/fwdcv_<UTC>/scores.parquet: qidx, source (0 pool, 1 PubChem, 2 generated), id (pool_id, pc_id,
-gen_id), fwd_ll, fwd_cos; config.json.
+gen_id), fwd_ll, fwd_cos; config.json. Fold models of scripts/train_fragforward.py are scored with
+models.fragforward.FragForwardScorer; their fwd_cos column is the pieces' probability on the observed peaks.
+--workers > 0 featurizes the structures (graph, pieces) in that many processes, one block of queries ahead of the
+block being scored (enumerating the pieces of the candidates is most of the run time of a FragForward model).
 """
 import argparse
+import concurrent.futures
+import multiprocessing
 from pathlib import Path
 import time
 
@@ -37,25 +42,44 @@ def _bits(frame):
     return unpack_fingerprints(ecfp, maccs)
 
 
+def encoder_of(run):
+    run = Path(run)
+    return read_json(run / "config.json").get("encoder", "mlp" if (run / "vocab.npz").is_file() else "fragfwd")
+
+
+def structure_input(task):
+    """(featurized graph, fragment set) or the graph alone: what the gnn encoders take per structure."""
+    smiles, frag = task
+    return (featurize(smiles), fragment_sets(smiles)) if frag else featurize(smiles)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--models", required=True, help="fold=run pairs, comma separated")
+    parser.add_argument("--workers", type=int, default=0, help="processes that featurize structures (gnn encoders); 0 = in this process")
+    parser.add_argument("--folds", default="", help="score only these folds' queries (comma separated; default: every fold of --models)")
     parser.add_argument("--pubchem-run", required=True)
     parser.add_argument("--generated-run", default="")
     parser.add_argument("--base", default="", help="an earlier run of the same models and PubChem run: only the generated candidates "
                         "are scored and its pool / PubChem rows are copied (a new generation run on top of existing scores)")
     parser.add_argument("--max-queries", type=int, default=0, help="per fold (smoke test)")
+    parser.add_argument("--sample-queries", type=int, default=0, help="a random sample of this many queries per fold")
+    parser.add_argument("--shuffle-spectra", action="store_true", help="control: every query is scored with the spectra of another "
+                        "query of its fold (what the scores owe to the candidates' structures alone)")
     parser.add_argument("--group", type=int, default=16, help="queries scored together")
     args = parser.parse_args()
     started = time.monotonic()
     device = torch.device("cuda")
     models = {int(k): v for k, v in (pair.split("=") for pair in args.models.split(","))}
+    if args.folds:
+        models = {k: v for k, v in models.items() if k in {int(f) for f in args.folds.split(",")}}
     out = paths.new_run_dir("fwdcv")
     print("Run directory:", out, flush=True)
     pc_run = Path(args.pubchem_run)
     pc_config = read_json(pc_run / "config.json")
     m1_run = Path(pc_config["m1_run"])
     write_json_atomic(out / "config.json", {"models": models, "pubchem_run": str(pc_run), "generated_run": args.generated_run,
+                                            "folds": args.folds, "sample_queries": args.sample_queries, "shuffle_spectra": args.shuffle_spectra,
                                             "m1_run": str(m1_run), "max_queries": args.max_queries, "base": args.base,
                                             **run_cv.git_state()})
     if args.base:
@@ -69,17 +93,20 @@ def main():
     queries = queries[queries.fold.isin(list(models))]
     if args.max_queries:
         queries = queries.groupby("fold", group_keys=False)[queries.columns].apply(lambda g: g.head(args.max_queries))
+    if args.sample_queries:
+        queries = queries.groupby("fold", group_keys=False)[queries.columns].apply(
+            lambda g: g.sample(min(args.sample_queries, len(g)), random_state=0).sort_values("qidx"))
     meta = pd.read_parquet(dirs["library"] / "spectra.parquet", columns=["adduct", "precursor_mz"])
     precursor, adduct = meta.precursor_mz.to_numpy(), meta.adduct.to_numpy()
     lib = {k: np.load(dirs["library"] / f"{k}.npy", mmap_mode="r") for k in ("mz", "intensity", "offsets")}
     binned_dir = read_json(Path(next(iter(models.values()))) / "config.json")["binned_dir"]
     cond_all = np.load(Path(binned_dir) / "cond.npy", mmap_mode="r")
     cv_rows = pd.read_parquet(dirs["cv"] / "queries.parquet", columns=["query_id", "row_ids"]).set_index("query_id").row_ids
-    kinds = {read_json(Path(r) / "config.json").get("encoder", "mlp") for r in models.values()}
+    kinds = {encoder_of(r) for r in models.values()}
     if len(kinds) != 1:
         raise SystemExit(f"Fold models mix encoders: {kinds}")
-    gnn = bool(kinds & {"gnn", "gnnfrag"})
-    frag = kinds == {"gnnfrag"}
+    gnn = bool(kinds & {"gnn", "gnnfrag", "fragfwd"})
+    frag = bool(kinds & {"gnnfrag", "fragfwd"})
     pool = pd.read_parquet(dirs["pool"] / "pool.parquet", columns=["formula", "output_smiles"])
     pool_bits = None if gnn or args.base else unpack_fingerprints(np.load(dirs["pool"] / "ecfp4_2048.npy"), np.load(dirs["pool"] / "maccs167.npy"))   # host memory
     pool_formula, pool_smiles = pool.formula.to_numpy(), pool.output_smiles.to_numpy()
@@ -101,24 +128,59 @@ def main():
 
     def graph_of(smiles):
         if smiles not in graphs:
-            if len(graphs) > 300_000:
+            if executor is None and len(graphs) > 300_000:
                 graphs.clear()
-            graphs[smiles] = (featurize(smiles), fragment_sets(smiles)) if frag else featurize(smiles)
+            graphs[smiles] = structure_input((smiles, frag))
         return graphs[smiles]
+    executor = None
+    if gnn and args.workers > 0:
+        from casmi.chem.structures import limit_child_threads
+        limit_child_threads()
+        executor = concurrent.futures.ProcessPoolExecutor(max_workers=args.workers, mp_context=multiprocessing.get_context("spawn"))
+    ahead = args.group * 8   # queries per block: block k + 1 is featurized while block k is scored
+
+    def submit(block, known):
+        """(structures, results in order) of a block of queries, without the structures in known; returns at once."""
+        wanted = set()
+        for r in block.itertuples(index=False):
+            for source, groups, _, _, smiles in by_source:
+                if r.qidx in groups:
+                    wanted.update((pool_smiles if source == 0 else smiles)[groups[r.qidx].id.to_numpy(np.int64)].tolist())
+        wanted = [x for x in wanted if x not in known]
+        return wanted, executor.map(structure_input, [(x, frag) for x in wanted], chunksize=64)
     print(f"{len(queries):,} base queries in folds {sorted(models)}; candidate rows: "
           + ", ".join(f"source {s} {sum(len(g) for g in d.values()):,}" for s, d, _, _, _ in by_source)
           + f"; encoder {next(iter(kinds))}", flush=True)
     results = []
     for fold, run in sorted(models.items()):
-        model, vocab = load_forward(run, device)
-        scorer = ForwardScorer(model, vocab, device)
+        if kinds == {"fragfwd"}:
+            from casmi.models.fragforward import FragForwardScorer, load_fragforward
+            scorer = FragForwardScorer(load_fragforward(run, device), device)
+        else:
+            model, vocab = load_forward(run, device)
+            scorer = ForwardScorer(model, vocab, device)
         fold_q = queries[queries.fold.eq(fold)]
+        ids = fold_q.query_id.to_numpy()
+        donor = dict(zip(ids, np.roll(ids, len(ids) // 2) if args.shuffle_spectra else ids))
         t = time.monotonic()
+        pending, last, stale = None, [], []
+        if executor is not None:
+            graphs.clear()
         for start in range(0, len(fold_q), args.group):
+            if executor is not None and start % ahead == 0:
+                # this block's structures (requested one block ago) join the cache, which keeps the block before it too:
+                # a block is requested without the structures of the block before it, and with nothing older
+                wanted, featurized = pending if pending is not None else submit(fold_q.iloc[start:start + ahead], ())
+                fresh = dict(zip(wanted, featurized))
+                for x in stale:
+                    graphs.pop(x, None)
+                graphs.update(fresh)
+                stale, last = last, list(fresh)
+                pending = submit(fold_q.iloc[start + ahead:start + 2 * ahead], fresh) if start + ahead < len(fold_q) else None
             items, keys = [], []
             for r in fold_q.iloc[start:start + args.group].itertuples(index=False):
                 spectra = []
-                for row in np.asarray(cv_rows[r.query_id], np.int64):
+                for row in np.asarray(cv_rows[donor[r.query_id]], np.int64):
                     a, b = int(lib["offsets"][row]), int(lib["offsets"][row + 1])
                     spectra.append((lib["mz"][a:b], lib["intensity"][a:b], float(precursor[row]), adduct[row], cond_all[row]))
                 parts = [(source, groups[r.qidx].id.to_numpy(np.int64), bits, formula, smiles)

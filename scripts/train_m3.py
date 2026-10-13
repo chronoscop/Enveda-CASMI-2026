@@ -240,6 +240,8 @@ def main():
     parser.add_argument("--seed", type=int, default=None, help="LightGBM seed (default: PARAMS'); paired comparisons average "
                         "three ranker seeds per side (external review round 12: the seed noise of one ranker is about 0.007)")
     parser.add_argument("--sample-queries", type=int, default=0, help="random subset of queries (smoke tests; no cache)")
+    parser.add_argument("--save-oof", action="store_true", help="also write oof.parquet: every candidate's out-of-fold score, keyed as "
+                        "forward_cv.py keys its scores (base query, source, id), for stacking probes (scripts/probes/stack_probe.py)")
     parser.add_argument("--drop-features", default="", help="comma-separated features to leave out (one-variable tests)")
     parser.add_argument("--pubchem", help="PubChem CV run (scripts/pubchem_cv.py): PubChem candidates join the pool's; view B_pc")
     parser.add_argument("--pc-k-m2", type=int, default=100, help="PubChem rows picked by the top k of s_m2 (at most the run's)")
@@ -559,6 +561,16 @@ def main():
             hit = order.is_answer.to_numpy(bool)
             ax_library_rank = pd.Series(position[hit], index=order.qidx.to_numpy()[hit])
         listed = rows = order = position = hit = None
+    oof_rows = None
+    if args.save_oof:
+        n_listed = len(structures) if pc_run is not None else 0
+        ext_id = features.pool_id.to_numpy(np.int64)
+        ext_source = np.where(ext_id < n_pool, 0, np.where(ext_id < n_pool + n_listed, 1, 2))
+        oof_rows = pd.DataFrame({"qidx": features.qidx.to_numpy(),
+                                 "qidx_base": queries.set_index("qidx").qidx_base.reindex(features.qidx).to_numpy(np.int64),
+                                 "source": ext_source.astype(np.int8),
+                                 "id": ext_id - np.where(ext_source == 0, 0, np.where(ext_source == 1, n_pool, n_pool + n_listed))})
+        ext_id = ext_source = None
     candidates = pc = gen = pool_rows = pc_rows = gen_rows = analogs = merged = ext_pool = ext_ecfp = None
     structures = gen_structures = pool = ecfp = meta = cv_rows = precursor = adduct = None
     counts = ext_keys = row_component = hidden = base_q = source = local = ext = scores = ll = cos = pos = found = None   # row-sized temporaries
@@ -601,6 +613,10 @@ def main():
         top1.update(top1_pool_ids(test, scores))
         above.append(above_by_source(test, scores))
         importance.append(pd.Series(model.feature_importance("gain"), index=used))
+    if oof_rows is not None:
+        oof_rows.assign(fold=features.fold.to_numpy(), is_answer=features.is_answer.to_numpy(bool), m3=oof.astype(np.float32)).to_parquet(
+            out / "oof.parquet", index=False)
+        oof_rows = None
     ranks_gate = gate_ranks(features, queries, used, weights_by_q, oof, has_answer, args.rounds, overrides, f3) if args.gate else None
     if args.final:
         print("[final]", flush=True)
