@@ -131,3 +131,21 @@ def test_source_features_compare_known_generated_and_novel_candidates():
     assert f.gfwd_rank_novel.tolist() == [2.0, 3.0, 2.0, 4.0, 1.0, 1.0, 1.0]                # the in_lib rows: as if inserted among the novel ones
     assert f.sib_n.tolist() == [0.0, 0.0, 2.0, 2.0, 1.0, 0.0, 0.0] and f.sib_rank.tolist() == [0.0, 0.0, 1.0, 2.0, 1.0, 0.0, 0.0]
     assert np.allclose(f.sib_gap, [0.0, 0.0, 0.0, -2.0, 0.0, 0.0, 0.0]) and np.allclose(f.msf_gap_known, [0.0, -0.3, 0.1, -0.4, -0.2, 0.0, 0.0])
+
+
+def test_build_features_analog_features_in_parallel_equal_the_serial_ones():
+    rng = np.random.default_rng(0)
+    n_pool, n_q = 400, 64
+    pool = pd.DataFrame({"formula": ["C6H6"] * n_pool, "heavy_atoms": np.full(n_pool, 6)})
+    ecfp = rng.integers(0, 256, (n_pool, 32), dtype=np.uint8)
+    sizes, a_sizes = rng.integers(0, 30, n_q), rng.integers(0, 12, n_q)
+    queries = pd.DataFrame({"qidx": np.arange(n_q), "s_star": 0.5, "top_analog_sim": 0.4, "n_candidates": sizes, "n_spectra": 2, "mass": 78.0,
+                            "query_instrument": "timstof"})
+    candidates = pd.DataFrame({"qidx": np.repeat(np.arange(n_q), sizes), "pool_id": rng.integers(0, n_pool, sizes.sum()),
+                               "s_lib": rng.random(sizes.sum()).astype(np.float32), "in_lib": 1, "mass_ppm": rng.random(sizes.sum())})
+    analogs = pd.DataFrame({"qidx": np.repeat(np.arange(n_q), a_sizes), "pool_id": rng.integers(0, n_pool, a_sizes.sum()),
+                            "sim": rng.random(a_sizes.sum()).astype(np.float32)})
+    quiet = lambda *a, **k: None   # noqa: E731
+    serial = build_features(queries, candidates, analogs, pool, ecfp, log=quiet)
+    parallel = build_features(queries, candidates, analogs, pool, ecfp, log=quiet, workers=4)
+    pd.testing.assert_frame_equal(serial, parallel)

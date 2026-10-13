@@ -244,10 +244,22 @@ def analog_features(cand_ids, analog_ids, analog_sim, ecfp):
     return g, own
 
 
-def build_features(queries, candidates, analogs, pool, ecfp, m2=None, log=print):
+_ANALOG = {}   # arrays of the build_features call in progress, inherited by its forked workers
+
+
+def _analog_chunk(bounds):
+    lo, hi = bounds
+    d = _ANALOG
+    parts = [analog_features(d["cand"][d["c0"][i]:d["c1"][i]], d["aid"][d["a0"][i]:d["a1"][i]], d["asim"][d["a0"][i]:d["a1"][i]], d["ecfp"])
+             for i in range(lo, hi)]
+    return lo, hi, np.concatenate([p[0] for p in parts]), np.concatenate([p[1] for p in parts])
+
+
+def build_features(queries, candidates, analogs, pool, ecfp, m2=None, log=print, workers=1):
     """Feature table aligned with `candidates` (same row order). queries/candidates/analogs: stage-1 tables
     sorted by qidx; pool: pool.parquet (formula, heavy_atoms); ecfp: packed pool fingerprints; m2: scores
-    aligned with candidates or None."""
+    aligned with candidates or None. workers > 1: the analog features, a loop over the queries, run in that many
+    forked processes (the CV's feature table: tens of thousands of queries); the values are the same."""
     queries = queries.sort_values("qidx").reset_index(drop=True)
     if not (np.diff(candidates.qidx.to_numpy()) >= 0).all() or not (np.diff(analogs.qidx.to_numpy()) >= 0).all():
         raise ValueError("candidates and analogs must be sorted by qidx")
@@ -259,11 +271,30 @@ def build_features(queries, candidates, analogs, pool, ecfp, m2=None, log=print)
     a_ids, a_sim = analogs.pool_id.to_numpy(), analogs.sim.to_numpy()
     g = np.zeros(len(candidates), np.float32)
     own = np.zeros(len(candidates), np.float32)
-    for i in range(n):
-        cs, as_ = slice(c_start[i], c_end[i]), slice(a_start[i], a_end[i])
-        g[cs], own[cs] = analog_features(cand_ids[cs], a_ids[as_], a_sim[as_], ecfp)
-        if (i + 1) % 5000 == 0:
-            log(f"analog features {i + 1:,}/{n:,}", flush=True)
+    if workers > 1 and n >= 4 * workers:
+        import multiprocessing
+        _ANALOG.update(cand=cand_ids, aid=a_ids, asim=a_sim, ecfp=ecfp, c0=c_start, c1=c_end, a0=a_start, a1=a_end)
+        step = max(1, min(500, n // (4 * workers)))
+        try:
+            with multiprocessing.get_context("fork").Pool(workers) as pool_:
+                done = 0
+                for lo, hi, g_part, own_part in pool_.imap_unordered(_analog_chunk, [(k, min(k + step, n)) for k in range(0, n, step)]):
+                    offset = 0
+                    for i in range(lo, hi):
+                        size = c_end[i] - c_start[i]
+                        g[c_start[i]:c_end[i]], own[c_start[i]:c_end[i]] = g_part[offset:offset + size], own_part[offset:offset + size]
+                        offset += size
+                    done += hi - lo
+                    if done // 5000 != (done - (hi - lo)) // 5000:
+                        log(f"analog features {done:,}/{n:,}", flush=True)
+        finally:
+            _ANALOG.clear()
+    else:
+        for i in range(n):
+            cs, as_ = slice(c_start[i], c_end[i]), slice(a_start[i], a_end[i])
+            g[cs], own[cs] = analog_features(cand_ids[cs], a_ids[as_], a_sim[as_], ecfp)
+            if (i + 1) % 5000 == 0:
+                log(f"analog features {i + 1:,}/{n:,}", flush=True)
     f = pd.DataFrame({"qidx": candidates.qidx.to_numpy(), "pool_id": cand_ids,
                       "s_lib": candidates.s_lib.to_numpy(np.float32), "in_lib": candidates.in_lib.to_numpy(np.int8),
                       "g": g, "self_hybrid": own, "mass_ppm": candidates.mass_ppm.to_numpy(np.float32),

@@ -417,7 +417,7 @@ def main():
             raise SystemExit(f"Feature cache {cache} is not aligned with the candidate table; delete it")
         log("Features from cache:", cache)
     else:
-        features = build_features(queries, merged, analogs, ext_pool, ext_ecfp, merged.m2.to_numpy() if args.m2_run else None, log=log)
+        features = build_features(queries, merged, analogs, ext_pool, ext_ecfp, merged.m2.to_numpy() if args.m2_run else None, log=log, workers=available_cpus())
         if not args.sample_queries:
             features.to_parquet(cache, index=False)
         log(f"Features: {len(features):,} rows in {(time.monotonic() - started) / 60:.1f} min")
