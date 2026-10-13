@@ -21,5 +21,5 @@
 - [Fable questions file](fable-questions-file.md) — open decisions go to a prompt file for Fable 5.1; read its answers from docs/fable_review_2026-10-12.md
 - [External data allowed](external-data-allowed.md) — host-approved list (MassSpecGym-trained models, GNPS, MassBank, ...); NIST banned
 - [Prefer top solutions over public notebooks](prefer-top-solutions-over-public-notebooks.md) — cite winners / papers; notebook constants are [待验]
-- [Pod layout: no /workspace](pod-layout-no-workspace.md) — repo in /root/Enveda-CASMI-2026; 7.65 CPUs / 50 GB RAM (cgroup); Kaggle OAuth in ~/.kaggle
+- [Pod layout: L40 pod](pod-layout-no-workspace.md) — repo in /root/Enveda-CASMI-2026; 27.2 CPUs / 232 GB RAM / L40 46 GB (cgroup v1); how to move pods
 - [Work rhythm](work-rhythm.md) — after compaction: say hello + what I am doing; one step at a time, at most one ahead; considered technical calls: do and report

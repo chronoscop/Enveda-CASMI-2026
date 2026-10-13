@@ -1,5 +1,7 @@
 # 换机器（2026-10-12：A40 → L40，48 GB 显存、250 GB 内存、32 vCPU）
 
+**已完成（亚利桑那 17:30–18:00）。实际情况**：新 pod 的真实额度是 27.2 核、232 GB（cgroup v1，`available_cpus()` 已兼容）；45 GB 用三路 rsync 14 分钟传完；镜像自带的 Python 3.13.8 会让 `import torch` 报错，要用 `uv venv --managed-python --python 3.13.16`（先用安装脚本把 uv 升到新版）；`screen` 要 `apt-get install`；`requirements-pod.txt` 里的 torch / nvidia 行要去掉，torch 单独从 cu128 源装。下面是当时的计划，留作下次参考。
+
 ## 为什么不能只从 GitHub 克隆
 
 GitHub 上只有代码和文档（几 MB）。训练好的模型、PubChem 的 CV、谱峰标注、各阶段的中间结果都在 `runs/`、`artifacts/`、`data/`、`outputs/` 里，被 git 忽略，一共约 45 GB。全部重算要两天左右，而且重训的模型与现在的不逐位相同，所有 CV 基线都要重做。所以两台机器要并行一段时间，直接从旧机器拷过去；**新机器验证通过之前不要关旧机器**。

@@ -10,7 +10,7 @@
 - `train_m3.py` 已省内存（提交 344a253，结果逐项不变）；全量 v12 约 4,800 万候选行，推算训练前峰值约 40 GB。
 - **在跑 / 已挂**：screen `genfull` = 生成器 v2 的全量 CV `runs/gen_20261012T182146Z`（17:25 时 220/590 块，可 `--resume`）；screen `v12full` = `scripts/chains/v12_full.sh`（等 genfull 结束后自动：碎片 / 正向打分 → 全量 M3 ax-share 0 与 0.5（含 final）→ 24 格表 → 0.3 退让规则 → bundle `outputs/bundles/casmi-v3-ax` → 一致性检查 → 干跑 `outputs/dryrun_ax_gpu`；日志 `runs/logs/v12_*.log`，选中的运行在 `runs/logs/v12_m3.txt`）。之后人工看表、核对占位集 MRR、上传并提交 v12、告知用户。
 - 搁置（代码已写、未跑）：匹配质量 + 最弱环节特征（`--match-features`，`scripts/chains/match_step.sh`；证据 `runs/refcv_20261012T224209Z`、孪生 `runs/c1twin_20261012T224858Z`）；预检信息量小，属于下一版，跑之前先问用户。
-- **换机器**：用户决定换到 L40（48 GB 显存、250 GB 内存、32 vCPU）。步骤、要拷的目录和新会话的第一条消息见 `docs/migration.md`；Claude 记忆的备份在 `docs/memory_backup/`。
+- **已换到 L40 的 pod（2026-10-12 亚利桑那 17:50 起）**：真实额度 27.2 核、232 GB 内存、L40 46 GB、磁盘 200 GB；数据、环境、记忆都已拷过去（`docs/migration.md`）。`genfull` 在新 pod 上从第 260 块用 24 个进程续跑，`v12full` 已在新 pod 上挂好。新 pod 的验证：`runs/logs/l40_pytest.log`、`runs/logs/l40_dryrun.log`（v11 的 bundle 干跑，对比 `outputs/dryrun_ref_gpu/submission.csv`）。旧的 A40 pod 关停。
 - 工作节奏（用户 2026-10-12）：压缩或换会话后先打招呼、说明在做什么；按计划一步一步来，看完结果再定下一步；等结果时最多提前准备一步；想清楚的技术判断直接做并汇报。
 
 **目标与工作方式**：不设分数目标，把每个环节做扎实；每一步先写设计（目的、做法、完成标准、预期曲线、止损）并给用户看；汇报时间一律用亚利桑那时间（本文件和 experiments.md 的时间戳是 UTC）；少而整的提交；git push 由用户做；Kaggle 提交及其需要的上传已获长期授权（值得时直接做，事后告知；绝不按公榜调参）。拿不准的问题记在 `docs/fable_questions.md`（Q1–Q3），由用户转给 Fable 5.1。总路线见 `docs/plan.md` 第 0 节。
