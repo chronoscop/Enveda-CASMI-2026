@@ -146,6 +146,10 @@ def main():
     parser.add_argument("--tau", type=float, default=1.0, help="temperature of the ranking softmax over log-likelihoods")
     parser.add_argument("--dev-decoys", type=int, default=49)
     parser.add_argument("--resume", help="continue runs/fwd_<UTC> from its last.pt (its saved settings)")
+    parser.add_argument("--stage2-only", action="store_true", help="with --init of a run trained with --stage2-share: fine-tune on "
+                        "the spectra of the structures that run left out (the ranking stage of the two-stage scheme)")
+    parser.add_argument("--standardize", action="store_true", help="ranking loss on the candidates' log-likelihoods standardised "
+                        "within each spectrum's candidate set (they differ by 1-10 nats: the softmax at tau 1 saturates)")
     parser.add_argument("--stage2-share", type=float, default=0.0, help="two-stage fine-tuning (external review round 9): this share "
                         "of the training structures (by a stable hash of the pool id) stays out of the generative stage, so that "
                         "the ranking stage can fine-tune on structures the model has not memorised")
@@ -208,12 +212,16 @@ def main():
     usable = allowed[rows] & (lib_pool[rows] >= 0) & (spec.explained.to_numpy() >= args.min_explained) & (ion_code >= 0)
     spec_of_ann = np.repeat(np.repeat(np.arange(len(spec)), spec.n_peaks.to_numpy()), np.diff(peaks["ann_start"]))
     train_spec = usable & ~dev_flag[rows]
-    if args.stage2_share > 0:
+    stage_share = (read_json(Path(args.init) / "config.json").get("stage2_share", 0.0) if args.stage2_only else args.stage2_share)
+    if args.stage2_only and not stage_share:
+        raise SystemExit("--stage2-only needs --init of a run trained with --stage2-share")
+    if stage_share > 0:
         structure = lib_pool[rows]
         ids = np.unique(structure[train_spec])
-        held = ids[[stable_hash(f"stage2|{i}", 20261013) % 10000 < args.stage2_share * 10000 for i in ids]]
-        train_spec &= ~np.isin(structure, held)
-        print(f"Stage 2 keeps {len(held):,} of {len(ids):,} training structures out of this (generative) stage", flush=True)
+        held = ids[[stable_hash(f"stage2|{i}", 20261013) % 10000 < stage_share * 10000 for i in ids]]
+        train_spec &= np.isin(structure, held) if args.stage2_only else ~np.isin(structure, held)
+        print(f"Stage 2 structures: {len(held):,} of {len(ids):,} training structures; this run trains "
+              f"{'on them only' if args.stage2_only else 'without them (generative stage)'}", flush=True)
     in_train = train_spec[spec_of_ann]
     weight = peaks["intensity"][np.repeat(np.arange(len(peaks["intensity"])), np.diff(peaks["ann_start"]))]
     loss_codes = ion_code[spec_of_ann] - product
@@ -475,7 +483,13 @@ def main():
                 ll = candidate_ll(logp, data.targets(b), len(b), m)
                 nll = -ll[:, 0].mean()
                 has = valid_slot[:, 1:].any(dim=1)
-                scores = (ll[has] / args.tau).masked_fill(~valid_slot[has], float("-inf"))
+                slot_scores, slots = ll[has], valid_slot[has]
+                if args.standardize and len(slot_scores):
+                    count = slots.sum(dim=1, keepdim=True)
+                    mean = (slot_scores * slots).sum(dim=1, keepdim=True) / count
+                    spread = ((((slot_scores - mean) ** 2) * slots).sum(dim=1, keepdim=True) / count).sqrt().clamp_min(1e-3)
+                    slot_scores = (slot_scores - mean) / spread
+                scores = (slot_scores / args.tau).masked_fill(~slots, float("-inf"))
                 rank_loss = (torch.nn.functional.cross_entropy(scores, torch.zeros(len(scores), dtype=torch.long, device=device))
                              if len(scores) else nll * 0.0)
                 loss = nll + args.rank_weight * rank_loss
