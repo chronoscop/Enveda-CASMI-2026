@@ -68,7 +68,9 @@ def main():
     f = a.assign(rr_new=reciprocal(a.rank_m3), rr_base=reciprocal(b.rank_m3.to_numpy()), covered_base=b.pool_covered.to_numpy(bool),
                  covered_new=a.pool_covered.to_numpy(bool))
     density = pd.read_parquet(m1_run / "answer_density.parquet").set_index("qidx")
-    popularity = pd.read_parquet(m1_run / "answer_popularity.parquet").set_index("qidx").w_pop
+    popularity_table = pd.read_parquet(m1_run / "answer_popularity.parquet").set_index("qidx")
+    popularity = popularity_table.w_pop
+    records = popularity_table.n_sid.reindex(f.qidx_base).to_numpy()   # PubChem deposit records of the answer
     dm = density.w_B_all.reindex(f.qidx_base).fillna(0.0).to_numpy()
     bins = density.bin.reindex(f.qidx_base).to_numpy()
     share = np.asarray(read_json(m1_run / "answer_density.json")["reference"]["share"], np.float64)
@@ -101,7 +103,13 @@ def main():
         return float(lo), float(hi)
 
     ones = np.ones(len(f))
+    # Class 3 on answers that really are absent from PubChem (0 deposit records; 1-2 records as a second layer): the
+    # C_gen twins of known compounds overstate class 3 (2026-10-13), so these are the class-3 yardstick.
+    novel = {"C_gen_novel": masks["C_gen"] & (records == 0), "C_gen_near": masks["C_gen"] & (records >= 1) & (records <= 2)}
     stat = {}   # (view, weighting, column) -> (point, draws)
+    for name, mask in novel.items():
+        for column in ("rr_new", "rr_base", "covered_new", "covered_base"):
+            stat[(name, "dm", column)] = ratio(f[column].to_numpy(np.float64), mask, weights["dm"])
     for name, mask in {**masks, **monitors}.items():
         for w_name in (WEIGHTINGS if name in VIEWS else ("raw",)):
             w = weights[w_name] if name in VIEWS else ones
@@ -152,6 +160,25 @@ def main():
             in_list[(name, w_name)] = p_new / max(c_new, 1e-12)
             lines.append(f"| {name} | {w_name if name in VIEWS else '—'} | {p_base:.4f} | {p_new:.4f} | {p_new - p_base:+.4f} ({lo:+.4f}..{hi:+.4f}) | "
                          f"{c_base:.3f} → {c_new:.3f} | {p_base / max(c_base, 1e-12):.3f} → {p_new / max(c_new, 1e-12):.3f} |")
+    lines += ["", "## Class 3 on answers absent from PubChem (dm weights), and the two main cells with it", "",
+              "| view | n | base MRR | new MRR | difference (95% CI) | answer among candidates base → new |", "|---|---:|---:|---:|---|---|"]
+    for name, label in (("C_gen_novel", "C_gen, answer has 0 PubChem records"), ("C_gen_near", "C_gen, answer has 1-2 records")):
+        p_new, b_new = stat[(name, "dm", "rr_new")]
+        p_base, b_base = stat[(name, "dm", "rr_base")]
+        lo, hi = interval(b_new - b_base)
+        lines.append(f"| {label} | {int(novel[name].sum())} | {p_base:.4f} | {p_new:.4f} | {p_new - p_base:+.4f} ({lo:+.4f}..{hi:+.4f}) | "
+                     f"{stat[(name, 'dm', 'covered_base')][0]:.3f} → {stat[(name, 'dm', 'covered_new')][0]:.3f} |")
+    main_cells = {}
+    lines += ["", "| main cell: A_np, B and B_pc dpm, C_gen on the 0-record answers | difference (95% CI) |", "|---|---|"]
+    for s_name in ("S1", "S3"):
+        f1, f2a, f2b, f3 = SHARES[s_name]
+        point, boot = 0.0, 0.0
+        for coefficient, name, weighting in ((f1, "A_np", "raw"), (f2a, "B", "dpm"), (f2b, "B_pc", "dpm"), (f3, "C_gen_novel", "dm")):
+            d_point, d_boot = difference(name, weighting)
+            point, boot = point + coefficient * d_point, boot + coefficient * d_boot
+        lo, hi = interval(boot)
+        main_cells[s_name] = (point, lo, hi)
+        lines.append(f"| {s_name} {' / '.join(f'{x:.2f}' for x in SHARES[s_name])} | {point:+.4f} ({lo:+.4f}..{hi:+.4f}) |")
     if len(twins):
         twins = twins.assign(rr_new=reciprocal(twins.rank_m3), rr_lib=reciprocal(twins.rank_library),
                              rr_base=np.where(twin_base.notna().to_numpy(), reciprocal(twin_base.fillna(0).to_numpy()), np.nan),

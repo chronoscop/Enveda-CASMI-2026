@@ -95,6 +95,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--per-band", type=int, default=300)
     parser.add_argument("--workers", type=int, default=0)
+    parser.add_argument("--novel", action="store_true", help="all B queries whose answer has no PubChem deposit record (the class-3 "
+                        "yardstick of 2026-10-13) instead of the per-band sample; writes generation_reach_novel.*")
+    parser.add_argument("--gen", default=GEN, help="generation run whose list recall is reported next to the ceilings")
     args = parser.parse_args()
     started = time.monotonic()
     workers = args.workers or max(1, available_cpus() - 2)
@@ -102,12 +105,16 @@ def main():
     pool = pd.read_parquet(dirs["pool"] / "pool.parquet", columns=["official_key", "output_smiles"])
     structures = pd.read_parquet(dirs["cv"] / "structures.parquet", columns=["official_key", "component_id"])
     density = pd.read_parquet(Path(M1_RUN) / "answer_density.parquet").set_index("qidx")
-    q = pd.read_parquet(Path(GEN) / "queries.parquet")
+    q = pd.read_parquet(Path(args.gen) / "queries.parquet")
     q = q[q.view.eq("B") & ~q.pc_only.astype(bool) & (q.answer_pool_id >= 0)].copy()
     q["maxT"], q["w"] = density.maxT.reindex(q.qidx).to_numpy(), density.w_B_all.reindex(q.qidx).fillna(0.0).to_numpy()
     q["band"] = pd.cut(q.maxT, BANDS, right=False, labels=LABELS).astype(str)
     proxy = q.groupby("band").w.sum() / q.w.sum()
-    sample = pd.concat([g.sample(min(args.per_band, len(g)), random_state=0) for _, g in q.groupby("band")])
+    if args.novel:
+        n_sid = pd.read_parquet(Path(M1_RUN) / "answer_popularity.parquet").set_index("qidx").n_sid
+        sample = q[n_sid.reindex(q.qidx).to_numpy() == 0]
+    else:
+        sample = pd.concat([g.sample(min(args.per_band, len(g)), random_state=0) for _, g in q.groupby("band")])
     print(f"{len(sample):,} B queries {sample.band.value_counts().sort_index().to_dict()}; test-proxy band share {proxy.round(3).to_dict()}; "
           f"generation run recall in the sample {float((sample.answer_list_rank > 0).mean()):.3f}", flush=True)
     chunks = [pool.output_smiles.iloc[i:i + 5000].tolist() for i in range(0, len(pool), 5000)]
@@ -179,7 +186,7 @@ def main():
     res = sample[["qidx", "band", "maxT", "w", "gen_listed", "answer_list_rank"]].merge(pd.DataFrame(rows), on="qidx")
     probes = Path("runs/probes")
     probes.mkdir(parents=True, exist_ok=True)
-    res.to_parquet(probes / "generation_reach.parquet", index=False)
+    res.to_parquet(probes / f"generation_reach{'_novel' if args.novel else ''}.parquet", index=False)
     columns = {"listed by the run (1 edit, top 20 analogs)": res.answer_list_rank > 0,
                "1 edit: parent in top 20 analogs": (res.one_best_analog_rank > 0) & (res.one_best_analog_rank <= 20),
                "1 edit: parent in the 300 analogs": (res.one_best_analog_rank > 0) & (res.one_best_analog_rank <= 300),
@@ -209,7 +216,7 @@ def main():
     edits = res.one_edits[res.one_edits != ""].str.split(",").explode().value_counts()
     lines += ["", "One-edit hits by edit (answers): " + ", ".join(f"{k} {v}" for k, v in edits.items()), "",
               f"Median number of distinct one-step precursors of an answer: {res.level1.median():.0f}. Total {(time.monotonic() - started) / 60:.1f} min."]
-    (probes / "generation_reach.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (probes / f"generation_reach{'_novel' if args.novel else ''}.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines), flush=True)
 
 

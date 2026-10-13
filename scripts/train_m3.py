@@ -237,6 +237,8 @@ def main():
     parser.add_argument("--m2-run", help="M2 run with m2_scores.parquet (omit to train without M2 features)")
     parser.add_argument("--rounds", type=int, default=3000)
     parser.add_argument("--final", action="store_true")
+    parser.add_argument("--seed", type=int, default=None, help="LightGBM seed (default: PARAMS'); paired comparisons average "
+                        "three ranker seeds per side (external review round 12: the seed noise of one ranker is about 0.007)")
     parser.add_argument("--sample-queries", type=int, default=0, help="random subset of queries (smoke tests; no cache)")
     parser.add_argument("--drop-features", default="", help="comma-separated features to leave out (one-variable tests)")
     parser.add_argument("--pubchem", help="PubChem CV run (scripts/pubchem_cv.py): PubChem candidates join the pool's; view B_pc")
@@ -301,7 +303,7 @@ def main():
         raise SystemExit(f"Unknown features: {unknown}")
     pi = args.pi if args.pubchem else 0.0
     overrides = {k: v for k, v in (("num_leaves", args.num_leaves), ("min_data_in_leaf", args.min_data_in_leaf),
-                                   ("learning_rate", args.learning_rate)) if v is not None}
+                                   ("learning_rate", args.learning_rate), ("seed", args.seed)) if v is not None}
     if args.generated and not args.pubchem:
         raise SystemExit("--generated needs --pubchem")
     used = [f for f in FEATURES if f not in dropped and (args.pubchem or f not in PUBCHEM_FEATURES)
@@ -704,7 +706,7 @@ def main():
                                             "forward": ({"run": forward_runs[0], **({"run2": forward_runs[1]} if len(forward_runs) > 1 else {})}
                                                         if forward_runs else None),
                                             "popularity": args.popularity, "fragments": args.fragments, "reference": args.reference,
-                                            "reference_predict": args.reference_predict, "match_features": bool(args.match_features), "x3": bool(args.x3),
+                                            "reference_predict": args.reference_predict, "match_features": bool(args.match_features), "x3": bool(args.x3), "seed": args.seed,
                                             "consensus": bool(args.consensus), "source_features": bool(args.source_features),
                                             "class1_twins": args.class1_twins, "ax_variant": args.ax_variant, "ax_share": args.ax_share,
                                             "baseline_m3": args.baseline_m3,
