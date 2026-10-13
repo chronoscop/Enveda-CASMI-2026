@@ -24,3 +24,4 @@ Keep only what mattered; details live in docs/experiments.md.
 - Do not announce a result as positive before the ranker-level paired test.
 
 Related: [[project-state-2026-10-09]], [[competition-facts]], [[no-public-lb-tuning]].
+- 2026-10-13: subset results can miss costs that full data shows (B -0.011 from generator v2 + f3; twin-training costs); read the timsTOF x NP monitor cell next to the dpm cells — the test is all timsTOF NP. A fallback rule must be checked against what it is supposed to fix before it is applied (ax-share 0.3 did not reduce the cost). Four versions v9-v12 at 0.387-0.391 on the public LB while the CV composite rose +0.024: treat CV gains below ~0.02 as invisible there and look for what the CV views miss.
