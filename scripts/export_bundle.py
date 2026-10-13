@@ -114,7 +114,7 @@ def main():
             if not (m3_run / "final.txt").is_file():
                 raise SystemExit(f"No final ranker in {m3_run} (train_m3.py --final)")
             shutil.copyfile(m3_run / "final.txt", out / "m3_model.txt")
-            m1.update({"method": "m3", "m3": {"model": "m3_model.txt", "features": m3_config["features"], "run": str(m3_run),
+            m1.update({"method": "m3", "m3": {"model": "m3_model.txt", "features": m3_config["features"], "x3": bool(m3_config.get("x3", False)), "run": str(m3_run),
                                              "best_iterations": m3_report.get("best_iterations")}})
             m1["cv_reference"].update({"m3_lb_hat": m3_report["m3"]["composite"]["lb_hat"],
                                        "m3_lb_hat_range": m3_report["m3"]["composite"]["range"],

@@ -387,7 +387,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                 timings["fragments_seconds"] = round(time.monotonic() - t_frag, 1)
             orders, _ = m3_orders(booster, config["m3"]["features"], queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, forward,
                                   forward2, popularity, fragments,
-                                  reference_candidate_evidence(tables[1], merged) if use_reference else None)
+                                  reference_candidate_evidence(tables[1], merged) if use_reference else None, x3=config["m3"].get("x3", False))
             gen_count = len(generated) if generated is not None else None
             smiles = np.concatenate([smiles] + [e.output_smiles.to_numpy() for e in extra])
             keys = np.concatenate([keys] + [e.official_key.to_numpy() for e in extra])
@@ -401,7 +401,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
             popularity = (_popularity_counts(config, popularity_dir, tables[1], pool.official_key.to_numpy(dtype=object))
                           if "popularity" in config else None)
             orders, _ = m3_orders(booster, config["m3"]["features"], *tables, pool, fingerprints["ecfp"], forward, None, popularity,
-                                  reference=reference_candidate_evidence(tables[1], tables[1]) if use_reference else None)
+                                  reference=reference_candidate_evidence(tables[1], tables[1]) if use_reference else None, x3=config["m3"].get("x3", False))
         m3_lists = dict(zip(rows_by_molecule.keys(), zip(orders, tables[0].to_dict("records"))))
         if pc_diagnostics is not None:
             pc_diagnostics = dict(zip(rows_by_molecule.keys(), pc_diagnostics))

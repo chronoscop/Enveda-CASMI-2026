@@ -16,7 +16,7 @@ from ..retrieval.analog import bundle_analogs
 from ..retrieval.m1 import m2_candidate_scores
 from ..retrieval.rank import EVIDENCE_COLUMNS
 from .features import (SOURCE_FEATURES, add_consensus_features, add_forward_features, add_fragment_features, add_popularity_features,
-                       add_reference_features, add_source_features, build_features)
+                       add_reference_features, add_source_features, apply_x3, build_features)
 from .pubchem import extended_pool, merge_candidates, pubchem_rows, structures_from_records
 
 
@@ -88,11 +88,12 @@ def fragment_candidate_scores(candidates, molecule_rows, curated, adducts, smile
 
 
 def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward=None, forward2=None, popularity=None,
-              fragments=None, reference=None):
+              fragments=None, reference=None, x3=False):
     """Ranked pool ids per query (list aligned with queries.qidx) and the feature table. forward / forward2: (ll, cosine)
     arrays aligned with candidates (models/forward.py ForwardScorer) when the ranker uses FORWARD_FEATURES (fwd_*) /
     the second forward model's gfwd_* features; popularity: [len(candidates), 3] PubChem counts (POPULARITY_FEATURES);
-    reference: reference_candidate_evidence arrays (REFERENCE_FEATURES)."""
+    reference: reference_candidate_evidence arrays (REFERENCE_FEATURES); x3: the ranker was trained with train_m3.py --x3
+    (identity evidence from other-instrument references only, features.apply_x3)."""
     features = build_features(queries, candidates, analogs, pool, ecfp, m2, log=lambda *a, **k: None)
     if forward is not None:
         add_forward_features(features, *forward)
@@ -104,6 +105,10 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward
         add_fragment_features(features, *fragments)
     if reference is not None:
         add_reference_features(features, reference)
+        if x3:
+            apply_x3(features, reference)
+    elif x3:
+        raise ValueError("an X3 ranker needs the reference evidence")
     if any(name in SOURCE_FEATURES for name in used):    # source gating (SOURCE_FEATURES), from the forward / fragment columns
         add_source_features(features)
     if any(name.startswith("cons_") for name in used):   # candidate consensus (CONSENSUS_FEATURES), from the tables at hand

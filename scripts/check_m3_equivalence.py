@@ -191,14 +191,14 @@ def main():
                                             + ([gen_structures.output_smiles.to_numpy(dtype=object)] if gen_structures is not None else []))
                 fragments = fragment_candidate_scores(merged, rows, fwd_inputs[0], fwd_inputs[1], ext_smiles)
             orders, features = m3_orders(booster, used, queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, forward, forward2,
-                                         popularity, fragments, reference_candidate_evidence(tables[1], merged) if use_reference else None)
+                                         popularity, fragments, reference_candidate_evidence(tables[1], merged) if use_reference else None, x3=bool(m3_config.get("x3", False)))
             n_pc = len(pc_structures)
         else:
             forward = (forward_candidate_scores(scorer, tables[1], rows, fwd_inputs[0], fwd_inputs[1], fwd_inputs[2], pool, [], fps)
                        if scorer is not None else None)
             popularity = pop_counts(tables[1], pool.official_key.to_numpy()) if pop_table is not None else None
             orders, features = m3_orders(booster, used, *tables, pool, fps["ecfp"], forward, None, popularity,
-                                         reference=reference_candidate_evidence(tables[1], tables[1]) if use_reference else None)
+                                         reference=reference_candidate_evidence(tables[1], tables[1]) if use_reference else None, x3=bool(m3_config.get("x3", False)))
             n_pc = 0
         scores = booster.predict(features[used]) if len(features) else np.zeros(0)   # as in m3_orders (features carry the forward columns)
         f_q, f_id = features.qidx.to_numpy(), features.pool_id.to_numpy()
