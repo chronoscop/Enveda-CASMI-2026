@@ -11,12 +11,18 @@ leaderboard submissions, so a change has to hold over a grid (external review ro
   class shares (class 1, class 2 in the pool, class 2 only in PubChem, class 3):
     S1 0.16 / 0.26 / 0.26 / 0.32 (our working prior), S2 0.16 / 0.47 / 0.05 / 0.32 (PubChem-only molecules are rare),
     S3 0.28 / 0.20 / 0.00 / 0.52 (the shares another team inferred from its submissions).
-Composite(S, w) = f1·A_np + f2pool·B_all_w + f2pc·B_pc_all_w + f3·C_gen_all_w, E twins excluded. Both runs must rank the
-same queries; every difference is paired with a 95% bootstrap CI over leakage components shared by all terms.
-Reported: the 12 composite differences; per view and weighting the two MRRs, their difference, the share of answers
-among the candidates and the MRR of those (recall and ranking apart); monitor views; and the adoption checks:
-  main cell S1 x dpm: difference > 0 with the CI above 0 (or >= +0.005);  all 12 cells: CI lower bound >= -0.003;
-  A_np: CI lower bound >= -0.01;  leak flag: C_gen's in-list MRR above B_pc's.
+  class 1 (external review round 8), when both runs carry the class-1 twins A_x of train_m3.py --class1-twins:
+    A_1(alpha) = (1 - alpha)·A_np + alpha·A_x with alpha 0 (the test's class 1 looks like the 250 examples, most of them
+    with more than 30 reference spectra) or 0.8 (it has the public libraries' reference counts, which A_x has; unweighted).
+    f1 moves with alpha because M0's public score fixes f1 × (class-1 score of M0): with alpha 0.8 S1 and S2 take
+    f1 0.20 and the other shares shrink in proportion (S1 0.20 / 0.25 / 0.25 / 0.30, S2 0.20 / 0.45 / 0.05 / 0.30); S3
+    stays (another team's fit, not bound by our M0).
+Composite(S, w, alpha) = f1·A_1(alpha) + f2pool·B_all_w + f2pc·B_pc_all_w + f3·C_gen_all_w, E twins excluded. Both runs
+must rank the same queries; every difference is paired with a 95% bootstrap CI over leakage components shared by all terms.
+Reported: the 12 (24 with A_x) composite differences; per view and weighting the two MRRs, their difference, the share of
+answers among the candidates and the MRR of those (recall and ranking apart); monitor views; and the adoption checks:
+  main cell S1 x dpm at alpha 0: difference > 0 with the CI above 0 (or >= +0.005);  every cell: CI lower bound >= -0.003
+  (alpha 0 and alpha 0.8 listed apart);  A_np: CI lower bound >= -0.01;  leak flag: C_gen's in-list MRR above B_pc's.
 Writes <new>/scenario_vs_<base name>.md.
 """
 import argparse
@@ -28,6 +34,8 @@ import pandas as pd
 from casmi.assets import read_json
 
 SHARES = {"S1": (0.16, 0.26, 0.26, 0.32), "S2": (0.16, 0.47, 0.05, 0.32), "S3": (0.28, 0.20, 0.00, 0.52)}
+ALPHA = 0.8   # share of A_x in class 1 when the test's class 1 has the public libraries' reference counts
+SHARES_AX = {"S1": (0.20, 0.25, 0.25, 0.30), "S2": (0.20, 0.45, 0.05, 0.30), "S3": SHARES["S3"]}
 WEIGHTINGS = ("raw", "dm", "dpm", "dmc")
 VIEWS = ("B", "B_pc", "C_gen")
 MAIN = ("S1", "dpm")
@@ -48,9 +56,12 @@ def main():
     m1_run = Path(read_json(new / "config.json")["m1_run"])
     columns = ["qidx", "qidx_base", "view", "is_np", "pc_only", "component_id", "query_instrument", "pool_covered", "rank_m3"]
     a, b = pd.read_parquet(new / "results.parquet"), pd.read_parquet(base / "results.parquet", columns=columns)
-    twins = a[a.view.eq("A_x")].copy()    # class-1 twins (train_m3.py --class1-twins): reported apart, the baseline may lack them
-    a = a[~a.view.eq("A_x")][columns].reset_index(drop=True)
+    twins = a[a.view.eq("A_x")].copy()    # class-1 twins (train_m3.py --class1-twins): the baseline may lack them
     twin_base = b.set_index("qidx").rank_m3.reindex(twins.qidx)
+    paired_twins = len(twins) > 0 and bool(twin_base.notna().all())   # then class 1 gets its second axis (alpha)
+    if not paired_twins:
+        a = a[~a.view.eq("A_x")]
+    a = a[columns].reset_index(drop=True)
     b = b.set_index("qidx").reindex(a.qidx)
     if b.rank_m3.isna().any():
         raise SystemExit("the baseline does not rank every query of the new run (train both on the same queries)")
@@ -69,6 +80,8 @@ def main():
     twin = f.pc_only.to_numpy(bool)
     view, np_query, tims = f.view.to_numpy(), f.is_np.to_numpy(bool), f.query_instrument.eq("timstof").to_numpy()
     masks = {"A_np": (view == "A") & np_query, **{v: (view == v) & ~twin for v in VIEWS}}
+    if paired_twins:
+        masks["A_x"] = view == "A_x"
     monitors = {"A_e180": (view == "A") & ~np_query, "E_pc": (view == "B_pc") & twin, "E_gen": (view == "C_gen") & twin,
                 "B_tims_np": (view == "B") & ~twin & tims & np_query, "B_pc_tims_np": (view == "B_pc") & ~twin & tims & np_query,
                 "C_gen_tims_np": (view == "C_gen") & ~twin & tims & np_query}
@@ -99,23 +112,38 @@ def main():
              f"E twins {int(monitors['E_pc'].sum())}. Differences are new − base, paired, with component-bootstrap 95% CIs.", "",
              "## Composite difference by class shares (rows) and weighting (columns)", "",
              "| shares (①, ② pool, ② PubChem only, ③) | " + " | ".join(WEIGHTINGS) + " |", "|---|" + "---|" * len(WEIGHTINGS)]
-    cells = {}
-    for s_name, (f1, f2a, f2b, f3) in SHARES.items():
-        row = []
-        for w_name in WEIGHTINGS:
-            point, boot = 0.0, 0.0
-            for coefficient, (name, weighting) in zip((f1, f2a, f2b, f3), (("A_np", "raw"), ("B", w_name), ("B_pc", w_name), ("C_gen", w_name))):
-                p_new, b_new = stat[(name, weighting, "rr_new")]
-                p_base, b_base = stat[(name, weighting, "rr_base")]
-                point, boot = point + coefficient * (p_new - p_base), boot + coefficient * (b_new - b_base)
-            lo, hi = interval(boot)
-            cells[(s_name, w_name)] = (point, lo, hi)
-            row.append(f"{point:+.4f} ({lo:+.4f}..{hi:+.4f})")
-        lines.append(f"| {s_name} {' / '.join(f'{x:.2f}' for x in SHARES[s_name])} | " + " | ".join(row) + " |")
+    def difference(name, weighting):
+        (p_new, b_new), (p_base, b_base) = stat[(name, weighting, "rr_new")], stat[(name, weighting, "rr_base")]
+        return p_new - p_base, b_new - b_base
+
+    def table(shares, alpha):
+        """Rows of the composite differences and {(shares name, weighting): (point, lo, hi)}."""
+        rows, out = [], {}
+        for s_name, (f1, f2a, f2b, f3) in shares.items():
+            row = []
+            terms = [(f1 * (1 - alpha), "A_np", "raw"), *([(f1 * alpha, "A_x", "raw")] if alpha else [])]
+            for w_name in WEIGHTINGS:
+                point, boot = 0.0, 0.0
+                for coefficient, name, weighting in (*terms, (f2a, "B", w_name), (f2b, "B_pc", w_name), (f3, "C_gen", w_name)):
+                    p, d = difference(name, weighting)
+                    point, boot = point + coefficient * p, boot + coefficient * d
+                lo, hi = interval(boot)
+                out[(s_name, w_name)] = (point, lo, hi)
+                row.append(f"{point:+.4f} ({lo:+.4f}..{hi:+.4f})")
+            rows.append(f"| {s_name} {' / '.join(f'{x:.2f}' for x in shares[s_name])} | " + " | ".join(row) + " |")
+        return rows, out
+
+    rows, cells = table(SHARES, 0.0)
+    lines += rows
+    cells_ax = {}
+    if paired_twins:
+        rows, cells_ax = table(SHARES_AX, ALPHA)
+        lines += ["", f"## The same with class 1 = {1 - ALPHA:.1f}·A_np + {ALPHA:.1f}·A_x (class 1 with the public libraries' reference counts)", "",
+                  "| shares (①, ② pool, ② PubChem only, ③) | " + " | ".join(WEIGHTINGS) + " |", "|---|" + "---|" * len(WEIGHTINGS)] + rows
     lines += ["", "## Views", "", "| view | weighting | base MRR | new MRR | difference (95% CI) | answer among candidates base → new | in-list MRR base → new |",
               "|---|---|---:|---:|---|---|---|"]
     in_list = {}
-    for name in ("A_np", *VIEWS, *monitors):
+    for name in ("A_np", *(["A_x"] if paired_twins else []), *VIEWS, *monitors):
         for w_name in (WEIGHTINGS if name in VIEWS else ("raw",)):
             p_new, b_new = stat[(name, w_name, "rr_new")]
             p_base, b_base = stat[(name, w_name, "rr_base")]
@@ -142,11 +170,14 @@ def main():
             lines.append(f"| {name} | {len(g)} | {g.rr_lib.mean():.4f} | {base_text} | {g.rr_new.mean():.4f} | {d.mean():+.4f} ({ci[0]:+.4f}..{ci[1]:+.4f}) |")
     main_point, main_lo, _ = cells[MAIN]
     worst = min(cells.items(), key=lambda kv: kv[1][1])
+    worst_ax = min(cells_ax.items(), key=lambda kv: kv[1][1]) if cells_ax else None
     a_lo = interval(stat[("A_np", "raw", "rr_new")][1] - stat[("A_np", "raw", "rr_base")][1])[0]
     leak = in_list[("C_gen", "dm")] > in_list[("B_pc", "dm")]
     checks = [(f"main cell {MAIN[0]} × {MAIN[1]}: {main_point:+.4f}, CI lower bound {main_lo:+.4f} (needs > 0, or a difference ≥ +0.005)",
                main_lo > 0 or main_point >= 0.005),
               (f"all 12 cells: lowest CI bound {worst[1][1]:+.4f} at {worst[0][0]} × {worst[0][1]} (needs ≥ −0.003)", worst[1][1] >= -0.003),
+              *([(f"the 12 cells with class 1 = {1 - ALPHA:.1f}·A_np + {ALPHA:.1f}·A_x: lowest CI bound {worst_ax[1][1]:+.4f} at "
+                  f"{worst_ax[0][0]} × {worst_ax[0][1]} (needs ≥ −0.003)", worst_ax[1][1] >= -0.003)] if cells_ax else []),
               (f"A_np: CI lower bound {a_lo:+.4f} (needs ≥ −0.01)", a_lo >= -0.01),
               (f"leak flag: C_gen in-list MRR {in_list[('C_gen', 'dm')]:.3f} vs B_pc {in_list[('B_pc', 'dm')]:.3f} (dm; C_gen above B_pc means a leak)", not leak)]
     lines += ["", "## Adoption checks", ""] + [f"- {'PASS' if ok else 'FAIL'} — {text}" for text, ok in checks]

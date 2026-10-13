@@ -169,6 +169,29 @@ def entropy_similarity(a_mz, a_in, b_mz, b_in, tolerance):
 
 
 @numba.njit(cache=True)
+def match_statistics(a_mz, a_in, b_mz, b_in, tolerance):
+    """(matched peaks, matched share of a's intensity, matched share of b's) under entropy_similarity's matching."""
+    a = 0
+    b = 0
+    matched = 0
+    a_share = 0.0
+    b_share = 0.0
+    while a < a_mz.shape[0] and b < b_mz.shape[0]:
+        diff = a_mz[a] - b_mz[b]
+        if diff < -tolerance:
+            a += 1
+        elif diff > tolerance:
+            b += 1
+        else:
+            matched += 1
+            a_share += a_in[a]
+            b_share += b_in[b]
+            a += 1
+            b += 1
+    return matched, a_share, b_share
+
+
+@numba.njit(cache=True)
 def similarities_to_rows(q_mz, q_in, lib_mz, lib_in, lib_offsets, rows, tolerance):
     """Similarity of one query spectrum to each library row in `rows`."""
     out = np.zeros(rows.shape[0], np.float32)

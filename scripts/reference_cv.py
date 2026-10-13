@@ -8,7 +8,7 @@ under the query's fold mask (cv.design.library_mask, as scripts/run_cv.py): the 
 the reference spectrum was measured on the query's instrument family, the number of such references and the consistency
 of the match over the bundle's spectra and over the references. The recomputed maximum must equal the stage-1 s_lib of
 every row (same mask, same search), which is checked. Writes runs/refcv_<UTC>/scores.parquet (qidx, pool_id,
-REFERENCE_COLUMNS; only candidates with usable references) and config.json; train_m3.py --reference reads it.
+EVIDENCE_COLUMNS; only candidates with usable references) and config.json; train_m3.py --reference reads it.
 """
 import argparse
 from pathlib import Path
@@ -22,7 +22,7 @@ from casmi.assets import read_json, write_json_atomic
 from casmi.chem.pool import load_pool
 from casmi.cv.design import library_mask
 from casmi.data.library import Library
-from casmi.retrieval.rank import REFERENCE_COLUMNS, Ranker
+from casmi.retrieval.rank import EVIDENCE_COLUMNS, Ranker
 from run_cv import git_state
 
 
@@ -66,7 +66,7 @@ def main():
                 worst = max(worst, float(np.abs(np.maximum(evidence["ref_same"], evidence["ref_cross"]) - c_sim[a:b]).max()))
             has = (evidence["ref_n_same"] + evidence["ref_n_cross"]) > 0
             parts.append(pd.DataFrame({"qidx": np.full(int(has.sum()), q.qidx, np.int32), "pool_id": c_pool[a:b][has].astype(np.int32),
-                                       **{name: evidence[name][has] for name in REFERENCE_COLUMNS}}))
+                                       **{name: evidence[name][has] for name in EVIDENCE_COLUMNS}}))
             n_done += 1
         print(f"seed {role_seed} fold {fold}: {len(block):,} queries; total {n_done:,}; {(time.monotonic() - started) / 60:.1f} min",
               flush=True)

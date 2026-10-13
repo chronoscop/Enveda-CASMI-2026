@@ -62,11 +62,18 @@ FRAGMENT_FEATURES = ["msf_expl", "msf_npk", "msf_gap", "msf_rank", "msf_rank_src
 # evidence (docs/plan.md §5.2): it tells the ranker on which similarity scale a match was made without a query-level
 # instrument flag, which the CV's class composition turns into a class prior (q_tims, experiments.md 2026-10-12).
 REFERENCE_FEATURES = ["ref_same", "ref_cross", "ref_n_same", "ref_n_cross", "ref_mean_q", "ref_mean_r", "ref_same_gap", "ref_cross_gap"]
+# Quality of the match (train_m3.py --match-features; retrieval.rank.MATCH_COLUMNS): the weakest of the bundle's spectra
+# (and its distance to the best), and for the candidate's best (spectrum, reference) pair the matched peaks, the matched
+# intensity shares of both sides and the reference's size. A class-1 answer with one or two reference spectra has a
+# middling similarity like a class-2 decoy's; these features let the ranker trust the similarity of a complete match
+# without trusting every candidate at that similarity (external review round 8, question 2).
+MATCH_FEATURES = ["ref_min_q", "ref_range_q", "ref_matched", "ref_q_share", "ref_r_share", "ref_peaks"]
 
 
 def add_reference_features(f, evidence):
-    """Add REFERENCE_FEATURES to a build_features table; evidence: retrieval.rank.REFERENCE_COLUMNS arrays aligned with its
-    rows (0 for candidates without reference spectra: pool structures without spectra, PubChem and generated rows)."""
+    """Add REFERENCE_FEATURES (and MATCH_FEATURES when evidence has retrieval.rank.MATCH_COLUMNS) to a build_features
+    table; evidence: retrieval.rank.REFERENCE_COLUMNS arrays aligned with its rows (0 for candidates without reference
+    spectra: pool structures without spectra, PubChem and generated rows)."""
     for name in ("ref_same", "ref_cross", "ref_mean_q", "ref_mean_r"):
         f[name] = np.asarray(evidence[name], np.float32)
     for name in ("ref_n_same", "ref_n_cross"):
@@ -74,6 +81,10 @@ def add_reference_features(f, evidence):
     grouped = f.groupby("qidx", sort=False)
     for name in ("ref_same", "ref_cross"):
         f[name + "_gap"] = (grouped[name].transform("max") - f[name]).astype(np.float32)
+    if "ref_min_q" in evidence:
+        for name in ("ref_min_q", "ref_matched", "ref_q_share", "ref_r_share", "ref_peaks"):
+            f[name] = np.asarray(evidence[name], np.float32)
+        f["ref_range_q"] = (np.maximum(f.ref_same, f.ref_cross) - f.ref_min_q).astype(np.float32)
     return f
 
 

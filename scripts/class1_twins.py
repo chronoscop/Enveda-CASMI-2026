@@ -14,7 +14,7 @@ evidence — everything else of the query stays as stage 1 made it (candidates, 
 not seen the structure, which is pessimistic for a real class-1 molecule whose few spectra are in the training data).
 Variants per query: "all" (the real count) and k1 / k2 / k3 (only k of those spectra, by a stable hash): the same query
 at different reference counts. Writes runs/c1twin_<UTC>/answers.parquet (qidx, variant, pool_id, n_restored,
-REFERENCE_COLUMNS) and config.json.
+EVIDENCE_COLUMNS) and config.json.
 """
 import argparse
 from pathlib import Path
@@ -28,7 +28,7 @@ from casmi.assets import read_json, write_json_atomic
 from casmi.chem.pool import load_pool
 from casmi.cv.design import library_mask
 from casmi.data.library import Library
-from casmi.retrieval.rank import REFERENCE_COLUMNS, UNKNOWN_FAMILIES, Ranker
+from casmi.retrieval.rank import EVIDENCE_COLUMNS, UNKNOWN_FAMILIES, Ranker
 from casmi.utils import stable_hash
 from run_cv import git_state
 
@@ -84,7 +84,7 @@ def main():
                 if evidence["ref_n_same"][0] > 0:
                     raise AssertionError(f"{q.query_id}: a restored spectrum counts as the query's instrument family")
                 records.append({"qidx": int(q.qidx), "variant": variant, "pool_id": answer, "n_restored": int(len(restored)),
-                                **{name: float(evidence[name][0]) for name in REFERENCE_COLUMNS}})
+                                **{name: float(evidence[name][0]) for name in EVIDENCE_COLUMNS}})
         print(f"seed {role_seed} fold {fold}: {len(block):,} queries; {len(records):,} records; {(time.monotonic() - started) / 60:.1f} min",
               flush=True)
     answers = pd.DataFrame(records)

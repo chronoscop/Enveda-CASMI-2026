@@ -14,11 +14,14 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..chem.adducts import parse_adduct
-from .entropy import similarities_to_rows
+from .entropy import match_statistics, similarities_to_rows
 
 
 # Ranker.reference_evidence: per-candidate evidence of its reference spectra by instrument family of the reference.
 REFERENCE_COLUMNS = ("ref_same", "ref_cross", "ref_n_same", "ref_n_cross", "ref_mean_q", "ref_mean_r")
+# ... and how good the match is: the weakest of the bundle's spectra, and the candidate's best (spectrum, reference) pair.
+MATCH_COLUMNS = ("ref_min_q", "ref_matched", "ref_q_share", "ref_r_share", "ref_peaks")
+EVIDENCE_COLUMNS = REFERENCE_COLUMNS + MATCH_COLUMNS
 UNKNOWN_FAMILIES = ("unknown", "other", "nan", "None", "")
 
 
@@ -130,15 +133,21 @@ class Ranker:
         """How the reference spectra of each candidate (ids: pool ids, any order) support it, split by whether a
         reference was measured on the query's instrument family (family; UNKNOWN_FAMILIES never count as the same).
         Same spectra, window, mask and similarity as rank(), so max(ref_same, ref_cross) is rank()'s library_sim.
-        Returns REFERENCE_COLUMNS arrays aligned with ids: the best similarity over same-family / other-family
+        Returns EVIDENCE_COLUMNS arrays aligned with ids: the best similarity over same-family / other-family
         references, the number of such reference spectra, the mean over the bundle's spectra of their best similarity
         to the candidate's references (ref_mean_q) and the mean over its references of their best similarity to the
-        bundle (ref_mean_r); all 0 for a candidate without usable references."""
+        bundle (ref_mean_r); and the quality of the match (MATCH_COLUMNS): the lowest of the bundle's spectra's best
+        similarities (ref_min_q: a true match holds at every collision energy, an isomer often at one), and for the
+        candidate's best (spectrum, reference) pair the number of matched peaks, the matched shares of the spectrum's
+        and of the reference's intensity (search view: weighted, summing to 1) and the reference's number of peaks,
+        which tell a complete match on a few peaks from a partial overlap of the same similarity. All 0 for a
+        candidate without usable references."""
         ids = np.asarray(ids, np.int64)
         order = np.argsort(ids, kind="stable")
         sorted_ids, n = ids[order], len(ids)
         best_same, best_cross, q_sum = np.zeros(n, np.float32), np.zeros(n, np.float32), np.zeros(n, np.float64)
-        n_spectra, parts = 0, []
+        q_min = np.full(n, np.inf, np.float32)
+        n_spectra, parts, used = 0, [], []
         for mass, sign, q_mz, q_in in spectra:
             if not np.isfinite(mass) or len(q_mz) == 0:
                 continue
@@ -148,6 +157,7 @@ class Ranker:
             rows = self.library.window(mass, self.window_ppm)
             rows = rows[self.keep[rows] & (self.lib_sign[rows] == sign)]
             if not len(rows):
+                q_min[:] = 0.0
                 continue
             sims = similarities_to_rows(q_mz, q_in, self.view_mz, self.view_in, self.view_off, rows, self.tolerance)
             cand = self.lib_pool[rows]
@@ -160,20 +170,32 @@ class Ranker:
             per_spectrum = np.zeros(n, np.float32)
             np.maximum.at(per_spectrum, pos, sims)
             q_sum += per_spectrum
-            parts.append((rows, sims, pos, same))
+            q_min = np.minimum(q_min, per_spectrum)
+            parts.append((rows, sims, pos, same, np.full(len(rows), len(used), np.int64)))
+            used.append((q_mz, q_in))
         n_same, n_cross, r_sum = np.zeros(n), np.zeros(n), np.zeros(n)
+        matched, q_share, r_share, peaks = np.zeros(n), np.zeros(n), np.zeros(n), np.zeros(n)
         if parts:
-            rows, sims, pos, same = (np.concatenate([p[k] for p in parts]) for k in range(4))
+            rows, sims, pos, same, spectrum = (np.concatenate([p[k] for p in parts]) for k in range(5))
             unique, first, inverse = np.unique(rows, return_index=True, return_inverse=True)
             row_best = np.zeros(len(unique), np.float32)
             np.maximum.at(row_best, inverse, sims)
             n_same = np.bincount(pos[first][same[first]], minlength=n).astype(np.float64)
             n_cross = np.bincount(pos[first][~same[first]], minlength=n).astype(np.float64)
             r_sum = np.bincount(pos[first], weights=row_best, minlength=n)
+            by_candidate = np.lexsort((rows, spectrum, -sims, pos))   # the best pair first; ties by spectrum, then library row
+            for k in by_candidate[np.r_[True, np.diff(pos[by_candidate]) > 0][:len(rows)]]:
+                lo, hi = self.view_off[rows[k]], self.view_off[rows[k] + 1]
+                q_mz, q_in = used[spectrum[k]]
+                matched[pos[k]], q_share[pos[k]], r_share[pos[k]] = match_statistics(q_mz, q_in, self.view_mz[lo:hi], self.view_in[lo:hi],
+                                                                                    self.tolerance)
+                peaks[pos[k]] = hi - lo
         values = {"ref_same": best_same, "ref_cross": best_cross, "ref_n_same": n_same, "ref_n_cross": n_cross,
-                  "ref_mean_q": q_sum / max(n_spectra, 1), "ref_mean_r": r_sum / np.maximum(n_same + n_cross, 1)}
+                  "ref_mean_q": q_sum / max(n_spectra, 1), "ref_mean_r": r_sum / np.maximum(n_same + n_cross, 1),
+                  "ref_min_q": np.where(np.isfinite(q_min), q_min, 0.0), "ref_matched": matched, "ref_q_share": q_share,
+                  "ref_r_share": r_share, "ref_peaks": peaks}
         out = {}
-        for name in REFERENCE_COLUMNS:
+        for name in EVIDENCE_COLUMNS:
             out[name] = np.zeros(n, np.float32)
             out[name][order] = values[name]
         return out

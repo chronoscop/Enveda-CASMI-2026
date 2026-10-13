@@ -14,7 +14,7 @@ import pandas as pd
 
 from ..retrieval.analog import bundle_analogs
 from ..retrieval.m1 import m2_candidate_scores
-from ..retrieval.rank import REFERENCE_COLUMNS
+from ..retrieval.rank import EVIDENCE_COLUMNS
 from .features import (SOURCE_FEATURES, add_consensus_features, add_forward_features, add_fragment_features, add_popularity_features,
                        add_reference_features, add_source_features, build_features)
 from .pubchem import extended_pool, merge_candidates, pubchem_rows, structures_from_records
@@ -24,7 +24,7 @@ def m3_tables(m1, bundles, analog_rows, analog_sims, bundle_logits, instruments,
     """bundles: list of bundle spectra lists; analog_rows/sims: per bundle [n_spectra, K] arrays;
     bundle_logits: per bundle mean M2 logits; instruments: per bundle instrument family (observation);
     excludes: per bundle pool ids to leave out of the window (the CV's B_pc twins) or None; reference: also give the
-    candidates their REFERENCE_COLUMNS (Ranker.reference_evidence; reference_candidate_evidence maps them to merged rows).
+    candidates their EVIDENCE_COLUMNS (Ranker.reference_evidence; reference_candidate_evidence maps them to merged rows).
     Returns (queries, candidates, analogs, m2 scores)."""
     if isinstance(instruments, str):
         instruments = [instruments] * len(bundles)
@@ -57,12 +57,12 @@ def m3_tables(m1, bundles, analog_rows, analog_sims, bundle_logits, instruments,
 
 
 def reference_candidate_evidence(pool_candidates, merged):
-    """REFERENCE_COLUMNS arrays aligned with merged's rows (the m3_orders candidates): the values of the pool candidates
+    """EVIDENCE_COLUMNS arrays aligned with merged's rows (the m3_orders candidates): the values of the pool candidates
     of m3_tables(reference=True), 0 for PubChem and generated rows (they have no reference spectra)."""
     key = lambda f: (f.qidx.to_numpy(np.int64) << 32) | f.pool_id.to_numpy(np.int64)   # noqa: E731
     pos = pd.Index(key(pool_candidates)).get_indexer(key(merged))
     return {name: np.where(pos >= 0, pool_candidates[name].to_numpy()[np.maximum(pos, 0)], 0.0) if len(pool_candidates)
-            else np.zeros(len(merged)) for name in REFERENCE_COLUMNS}
+            else np.zeros(len(merged)) for name in EVIDENCE_COLUMNS}
 
 
 def fragment_candidate_scores(candidates, molecule_rows, curated, adducts, smiles):

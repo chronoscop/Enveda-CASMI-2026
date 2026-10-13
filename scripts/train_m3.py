@@ -25,6 +25,7 @@ had them) and fixed-slot merges of the pool-only M1 list with the PubChem list i
 interleave_pool: the rule-based way to add a channel).
 """
 import argparse
+import gc
 import json
 from pathlib import Path
 import time
@@ -40,13 +41,13 @@ from casmi.chem.pool import load_pool
 from casmi.evaluation.views import SELECT_F1, SELECT_F2, SELECT_F3, attach_density, markdown, markdown_paired, paired, report
 from casmi.data.library import Library
 from casmi.ranker.features import (CONSENSUS_BASES, CONSENSUS_FEATURES, FEATURES, FORWARD_FEATURES, FRAGMENT_FEATURES,
-                                   GENERATED_FEATURES, POPULARITY_FEATURES, PUBCHEM_FEATURES, REFERENCE_FEATURES, SOURCE_FEATURES,
+                                   GENERATED_FEATURES, MATCH_FEATURES, POPULARITY_FEATURES, PUBCHEM_FEATURES, REFERENCE_FEATURES, SOURCE_FEATURES,
                                    add_consensus_features, add_forward_features, add_fragment_features, add_popularity_features,
                                    add_reference_features, add_source_features, build_features, forward_feature_names)
 from casmi.ranker.pubchem import (AX_OFFSET, GEN_TWIN_OFFSET, TWIN_OFFSET, class1_twins, extended_pool, merge_candidates,
                                   pubchem_rows, select_pubchem, view_tables)
 from casmi.retrieval.pubchem_channel import merged_rank
-from casmi.retrieval.rank import REFERENCE_COLUMNS, neutral_mass
+from casmi.retrieval.rank import EVIDENCE_COLUMNS, MATCH_COLUMNS, neutral_mass
 from casmi.utils import stable_hash
 
 FEATURE_VERSION = 2   # 2: q_mass from the observed precursor masses (1 used the answer's formula mass)
@@ -127,16 +128,30 @@ def top1_pool_ids(frame, scores):
     return pd.Series(f.pool_id.to_numpy()[first], index=f.qidx.to_numpy()[first])
 
 
-def lgb_dataset(frame, weights_by_q, used, reference=None):
-    f = frame.sort_values(["qidx"], kind="stable")
-    groups = f.groupby("qidx", sort=False).size().to_numpy()
-    return lgb.Dataset(f[used], label=f.is_answer.astype(int).to_numpy(), group=groups,
-                       weight=weights_by_q.reindex(f.qidx).to_numpy(), reference=reference, free_raw_data=False)
+def lgb_dataset(features, rows, weights_by_q, used, reference=None):
+    """LightGBM dataset of the rows (positions) of the feature table, grouped by query. The matrix is filled column by
+    column as float32 (every feature is float32 or a small integer, so the values are the table's) and handed over to
+    LightGBM: a boolean-indexed frame, its sorted copy and LightGBM's own float64 copy would each be as large again."""
+    rows = np.asarray(rows, np.int64)
+    qidx = features.qidx.to_numpy()[rows]
+    if (np.diff(qidx) < 0).any():
+        order = np.argsort(qidx, kind="stable")
+        rows, qidx = rows[order], qidx[order]
+    matrix = np.empty((len(rows), len(used)), np.float32)
+    for j, name in enumerate(used):
+        column = features[name].to_numpy()
+        if column.dtype == np.float64 or (column.dtype.kind in "iu" and len(column) and np.abs(column).max() >= 1 << 24):
+            raise SystemExit(f"feature {name} ({column.dtype}) is not exact in float32")
+        matrix[:, j] = column[rows]
+    starts = np.flatnonzero(np.r_[True, qidx[1:] != qidx[:-1]]) if len(qidx) else np.zeros(0, np.int64)
+    return lgb.Dataset(matrix, label=features.is_answer.to_numpy()[rows].astype(int), group=np.diff(np.r_[starts, len(qidx)]),
+                       weight=weights_by_q.reindex(qidx[starts]).to_numpy().repeat(np.diff(np.r_[starts, len(qidx)])),
+                       reference=reference, feature_name=list(used))
 
 
-def fit(train, dev, weights_by_q, rounds, used, log, overrides=None):
-    d_train = lgb_dataset(train, weights_by_q, used)
-    d_dev = lgb_dataset(dev, weights_by_q, used, reference=d_train)
+def fit(features, train_rows, dev_rows, weights_by_q, rounds, used, log, overrides=None):
+    d_train = lgb_dataset(features, train_rows, weights_by_q, used)
+    d_dev = lgb_dataset(features, dev_rows, weights_by_q, used, reference=d_train)
     params = dict(PARAMS, num_threads=available_cpus(), **(overrides or {}))
     model = lgb.train(params, d_train, num_boost_round=rounds, valid_sets=[d_dev], valid_names=["dev"],
                       callbacks=[lgb.early_stopping(100, verbose=False), lgb.log_evaluation(0)])
@@ -194,7 +209,8 @@ def gate_ranks(features, queries, used, weights_by_q, oof, has_answer, rounds, o
                          callbacks=[lgb.early_stopping(100, verbose=False), lgb.log_evaluation(0)])
         p = gate.predict(table, num_iteration=gate.best_iteration)
         a_rows = is_a_row & (row_fold != fold) & row_has
-        spec = fit(f[a_rows & ~row_dev], f[a_rows & row_dev], weights_by_q, rounds, used, lambda m: print(m, flush=True), overrides)
+        spec = fit(f, np.flatnonzero(a_rows & ~row_dev), np.flatnonzero(a_rows & row_dev), weights_by_q, rounds, used,
+                   lambda m: print(m, flush=True), overrides)
         a_scores = spec.predict(f[used], num_iteration=spec.best_iteration)
         dev_q = np.flatnonzero((q_fold != fold) & q_dev & q_has & tims)
         dev_rows = np.concatenate([np.arange(starts[i], starts[i + 1]) for i in dev_q])
@@ -254,6 +270,8 @@ def main():
     parser.add_argument("--ax-variant", default="all", help="which twins: all (the answer's real reference count) or k1 / k2 / k3")
     parser.add_argument("--ax-share", type=float, default=0.0, help="share of class 1's training weight on the A_x twins")
     parser.add_argument("--reference", help="reference-spectrum evidence run (scripts/reference_cv.py): adds REFERENCE_FEATURES")
+    parser.add_argument("--match-features", action="store_true", help="with --reference (a run that has retrieval.rank.MATCH_COLUMNS): "
+                        "adds MATCH_FEATURES, the weakest spectrum of the bundle and the quality of the best matching pair")
     parser.add_argument("--reference-predict", help="with --reference: a second evidence run whose REFERENCE_FEATURES replace the "
                         "first one's at prediction only (reference_cv.py --as-family timstof: every query read as a timsTOF "
                         "query, as in the test; counterfactual check)")
@@ -274,7 +292,8 @@ def main():
     args = parser.parse_args()
     dropped = [f for f in args.drop_features.split(",") if f]
     unknown = sorted(set(dropped) - set(FEATURES) - set(FORWARD_FEATURES) - set(forward_feature_names("gfwd")) - set(POPULARITY_FEATURES)
-                     - set(FRAGMENT_FEATURES) - set(REFERENCE_FEATURES) - set(CONSENSUS_FEATURES) - set(SOURCE_FEATURES))
+                     - set(FRAGMENT_FEATURES) - set(REFERENCE_FEATURES) - set(CONSENSUS_FEATURES) - set(SOURCE_FEATURES)
+                     - set(MATCH_FEATURES))
     if unknown:
         raise SystemExit(f"Unknown features: {unknown}")
     pi = args.pi if args.pubchem else 0.0
@@ -296,6 +315,10 @@ def main():
         used += [f for f in FRAGMENT_FEATURES if f not in dropped]
     if args.reference:
         used += [f for f in REFERENCE_FEATURES if f not in dropped]
+    if args.match_features:
+        if not args.reference:
+            raise SystemExit("--match-features needs --reference")
+        used += [f for f in MATCH_FEATURES if f not in dropped]
     if args.source_features:
         if len(forward_runs) < 2 or not args.fragments or not args.generated:
             raise SystemExit("--source-features needs two --forward runs, --fragments and --generated")
@@ -384,7 +407,7 @@ def main():
     queries = queries.sort_values("qidx").reset_index(drop=True)
     features = pd.read_parquet(cache) if cache.is_file() and not args.sample_queries else None
     late = (set(all_forward) | set(POPULARITY_FEATURES) | set(FRAGMENT_FEATURES) | set(REFERENCE_FEATURES) | set(CONSENSUS_FEATURES)
-            | set(SOURCE_FEATURES))   # these join after the cache
+            | set(SOURCE_FEATURES) | set(MATCH_FEATURES))   # these join after the cache
     cached_features = [f for f in used if f not in late]
     if features is not None and not set(cached_features) <= set(features.columns):
         log("Feature cache lacks", sorted(set(cached_features) - set(features.columns)), "- recomputing:", cache)
@@ -429,11 +452,16 @@ def main():
                 if (with_sim & ~found).any():
                     raise SystemExit(f"{run}: {int((with_sim & ~found).sum()):,} candidates with s_lib > 0 have no evidence row")
                 log(f"Reference evidence ({Path(run).name}) for {found.mean():.4f} of {len(features):,} rows")
-                return {name: np.where(found, ref[name].to_numpy()[np.maximum(pos, 0)], 0.0) for name in REFERENCE_COLUMNS}
+                if args.match_features and not set(MATCH_COLUMNS) <= set(ref.columns):
+                    raise SystemExit(f"{run}: no match-quality columns (rerun scripts/reference_cv.py)")
+                return {name: np.where(found, ref[name].to_numpy()[np.maximum(pos, 0)], 0.0) for name in EVIDENCE_COLUMNS if name in ref}
 
             evidence = evidence_of(args.reference)
             if ax is not None:
-                for name in REFERENCE_COLUMNS:
+                if args.match_features and not set(MATCH_COLUMNS) <= set(ax.columns):
+                    raise SystemExit(f"{args.class1_twins}: no match-quality columns (rerun scripts/class1_twins.py)")
+                evidence = {name: values for name, values in evidence.items() if name in ax.columns}
+                for name in evidence:
                     evidence[name][restored] = ax[name].reindex(base_q[restored]).to_numpy()
             add_reference_features(features, evidence)
             if args.reference_predict:
@@ -498,6 +526,27 @@ def main():
                 w[m] = w[m] * factor[m] * w[m].sum() / (w[m] * factor[m]).sum()
         weights_by_q = pd.Series(w, index=weights_by_q.index)
     has_answer &= weights_by_q.reindex(features.qidx).to_numpy() > 0      # weightless queries (E base instances) do not train
+    # What the report needs from the candidate tables is taken here and the tables are released before training: with
+    # generated candidates at full size they hold as much memory as the feature table (50 GB limit, docs/runpod.md).
+    covered, pc_answer_rank, ax_library_rank = None, None, None
+    n_structures = len(structures) if pc_run is not None else 0
+    if pc_run is not None:
+        covered = merged.groupby("qidx").is_answer.any()
+        listed = pc_rows.sort_values(["qidx", "list_rank"], kind="stable")
+        listed = listed.assign(position=listed.groupby("qidx").cumcount().to_numpy() + 1)
+        pc_answer_rank = listed[listed.is_answer.to_numpy(bool)].set_index("qidx").position
+        if ax is not None:   # A_x twins: library search ranks the answer by its restored similarity among the pool candidates
+            rows = pool_rows[pool_rows.qidx >= AX_OFFSET]
+            order = rows.iloc[np.lexsort((rows.pool_id.to_numpy(), rows.mass_ppm.to_numpy(), -rows.s_lib.to_numpy(), rows.qidx.to_numpy()))]
+            position = order.groupby("qidx", sort=False).cumcount().to_numpy() + 1
+            hit = order.is_answer.to_numpy(bool)
+            ax_library_rank = pd.Series(position[hit], index=order.qidx.to_numpy()[hit])
+        listed = rows = order = position = hit = None
+    candidates = pc = gen = pool_rows = pc_rows = gen_rows = analogs = merged = ext_pool = ext_ecfp = None
+    structures = gen_structures = pool = ecfp = meta = cv_rows = precursor = adduct = None
+    counts = ext_keys = row_component = hidden = base_q = source = local = ext = scores = ll = cos = pos = found = None   # row-sized temporaries
+    frag = component = key_component = by_q = evidence = restored = inverse = ids = m2_frame = components = pool_component = gen_key = None
+    gc.collect()
     ranks = pd.Series(0, index=queries.qidx.to_numpy(), dtype=np.int64)
     top1 = pd.Series(-1, index=queries.qidx.to_numpy(), dtype=np.int64)
     importance, best_iterations, above = [], {}, []
@@ -513,7 +562,7 @@ def main():
                 raise SystemExit(f"--reuse-m3 fold {fold}: the model's features differ from this run's")
             model.best_iteration = model.current_iteration()
         else:
-            model = fit(features[train_mask & ~features.dev.to_numpy()], features[train_mask & features.dev.to_numpy()],
+            model = fit(features, np.flatnonzero(train_mask & ~features.dev.to_numpy()), np.flatnonzero(train_mask & features.dev.to_numpy()),
                         weights_by_q, args.rounds, used, lambda m: print(m, flush=True), overrides)
         model.save_model(str(out / f"fold_{fold}.txt"), num_iteration=model.best_iteration)
         best_iterations[int(fold)] = int(model.best_iteration)
@@ -538,7 +587,7 @@ def main():
     ranks_gate = gate_ranks(features, queries, used, weights_by_q, oof, has_answer, args.rounds, overrides, f3) if args.gate else None
     if args.final:
         print("[final]", flush=True)
-        model = fit(features[has_answer & ~features.dev.to_numpy()], features[has_answer & features.dev.to_numpy()],
+        model = fit(features, np.flatnonzero(has_answer & ~features.dev.to_numpy()), np.flatnonzero(has_answer & features.dev.to_numpy()),
                     weights_by_q, args.rounds, used, lambda m: print(m, flush=True), overrides)
         model.save_model(str(out / "final.txt"), num_iteration=model.best_iteration)
         best_iterations["final"] = int(model.best_iteration)
@@ -551,7 +600,6 @@ def main():
         base["rank_m3_prev"] = prev.reindex(base.qidx).fillna(0).astype(np.int64).to_numpy()
     base["qidx_base"] = base.qidx.to_numpy()
     if pc_run is not None:   # B_pc and C_gen twins: no pool-only method can find their answer
-        covered = merged.groupby("qidx").is_answer.any()
         parts = [base]
         for view, offset in (("B_pc", TWIN_OFFSET),) + ((("C_gen", GEN_TWIN_OFFSET),) if gen_run is not None else ()):
             twins = base[base.view.eq("B")].copy()
@@ -567,11 +615,7 @@ def main():
             twins["qidx"] = twins.qidx.to_numpy() + AX_OFFSET
             twins["view"] = "A_x"
             twins[rank_columns] = 0
-            rows = pool_rows[pool_rows.qidx >= AX_OFFSET]
-            order = rows.iloc[np.lexsort((rows.pool_id.to_numpy(), rows.mass_ppm.to_numpy(), -rows.s_lib.to_numpy(), rows.qidx.to_numpy()))]
-            position = order.groupby("qidx", sort=False).cumcount().to_numpy() + 1
-            hit = order.is_answer.to_numpy(bool)
-            twins["rank_library"] = pd.Series(position[hit], index=order.qidx.to_numpy()[hit]).reindex(twins.qidx).fillna(0).astype(np.int64).to_numpy()
+            twins["rank_library"] = ax_library_rank.reindex(twins.qidx).fillna(0).astype(np.int64).to_numpy()
             if prev is not None:
                 twins["rank_m3_prev"] = prev.reindex(twins.qidx).fillna(0).astype(np.int64).to_numpy()
             twins["pool_covered"] = True
@@ -586,17 +630,14 @@ def main():
         results["rank_m3_gate"] = ranks_gate.reindex(results.qidx).fillna(0).astype(np.int64).to_numpy()
     methods = ["mass", "library", "m1", "oracle"] + (["m3_prev"] if args.baseline_m3 else [])
     if pc_run is not None:   # rule-based merges of the previous list with the PubChem list (M2 order)
-        listed = pc_rows.sort_values(["qidx", "list_rank"], kind="stable")
-        listed = listed.assign(position=listed.groupby("qidx").cumcount().to_numpy() + 1)
-        pc_rank = listed[listed.is_answer.to_numpy(bool)].set_index("qidx").position
-        pc_rank = pc_rank.reindex(results.qidx).fillna(0).astype(np.int64).to_numpy()
+        pc_rank = pc_answer_rank.reindex(results.qidx).fillna(0).astype(np.int64).to_numpy()
         old_rank = results.rank_m1.to_numpy()   # the pool-only rule list (0 on twins), whatever the baseline M3 had
         for rule in ("slots3", "interleave_pool"):
             results[f"rank_{rule}"] = merged_rank(pc_rank, old_rank, rule)
             methods.append(rule)
         top = top1.reindex(results.qidx).to_numpy()
-        results["top1_pubchem"] = (top >= n_pool) & (top < n_pool + len(structures))
-        results["top1_generated"] = top >= n_pool + len(structures)
+        results["top1_pubchem"] = (top >= n_pool) & (top < n_pool + n_structures)
+        results["top1_generated"] = top >= n_pool + n_structures
     methods.append("m3")
     if ranks_gate is not None:
         methods.append("m3_gate")
@@ -640,7 +681,7 @@ def main():
                                             "weights": {"f1": SELECT_F1, "f2": SELECT_F2, "pi": pi, "density": bool(args.density_weights),
                                                         "a_np_share": args.a_np_share, "e_share": args.e_share,
                                                         "popularity_weights": bool(args.popularity_weights)},
-                                            "generated": ({"run": str(gen_run), "f3": f3, "n_pc": int(len(structures))}
+                                            "generated": ({"run": str(gen_run), "f3": f3, "n_pc": int(n_structures)}
                                                           if gen_run is not None else None),
                                             "pubchem": ({"run": str(pc_run), "k_m2": args.pc_k_m2, "k_g": args.pc_k_g, "k_f": pc_k_f, "k_p": pc_k_p,
                                                          "n_pool": n_pool}
@@ -648,7 +689,8 @@ def main():
                                             "forward": ({"run": forward_runs[0], **({"run2": forward_runs[1]} if len(forward_runs) > 1 else {})}
                                                         if forward_runs else None),
                                             "popularity": args.popularity, "fragments": args.fragments, "reference": args.reference,
-                                            "reference_predict": args.reference_predict, "consensus": bool(args.consensus), "source_features": bool(args.source_features),
+                                            "reference_predict": args.reference_predict, "match_features": bool(args.match_features),
+                                            "consensus": bool(args.consensus), "source_features": bool(args.source_features),
                                             "class1_twins": args.class1_twins, "ax_variant": args.ax_variant, "ax_share": args.ax_share,
                                             "baseline_m3": args.baseline_m3,
                                             **run_cv.git_state()})
