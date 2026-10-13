@@ -17,7 +17,7 @@ S2=$(grep -m1 "Run directory" runs/logs/seed2_v12_cv.log | awk '{print $3}')
 F2=$(grep -m1 "Run directory" runs/logs/v12_gfwd.log | awk '{print $3}')
 python scripts/average_forward_scores.py $F2 $S2 > runs/logs/seed2_v12_avg.log 2>&1 || { log "averaging failed"; exit 1; }
 AVG=$(tail -n 1 runs/logs/seed2_v12_avg.log)
-while screen -ls | grep -q "[.]v12full[[:space:]]\|[.]fwdablate[[:space:]]\|[.]ablate2[[:space:]]\|[.]gnnrate[[:space:]]"; do sleep 60; done
+while screen -ls | grep -q "[.]v12full[[:space:]]\|[.]fwdablate[[:space:]]\|[.]ablate2[[:space:]]\|[.]matchfull[[:space:]]\|[.]gnnrate[[:space:]]"; do sleep 60; done
 M3=$(cat runs/logs/v12_m3.txt 2>/dev/null)
 [ -f "$M3/results.parquet" ] || { log "no v12 ranker to pair with"; exit 1; }
 SHARE=$(python -c "import json; print(json.load(open('$M3/config.json'))['ax_share'])")
