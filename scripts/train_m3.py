@@ -41,13 +41,13 @@ from casmi.chem.pool import load_pool
 from casmi.evaluation.views import SELECT_F1, SELECT_F2, SELECT_F3, attach_density, markdown, markdown_paired, paired, report
 from casmi.data.library import Library
 from casmi.ranker.features import (CONSENSUS_BASES, CONSENSUS_FEATURES, FEATURES, FORWARD_FEATURES, FRAGMENT_FEATURES,
-                                   GENERATED_FEATURES, MATCH_FEATURES, POPULARITY_FEATURES, PUBCHEM_FEATURES, REFERENCE_FEATURES, SOURCE_FEATURES,
+                                   GENERATED_FEATURES, MATCH_FEATURES, POPULARITY_FEATURES, PUBCHEM_FEATURES, REFERENCE_FEATURES, SOURCE_FEATURES, X3_DROPPED,
                                    add_consensus_features, add_forward_features, add_fragment_features, add_popularity_features,
-                                   add_reference_features, add_source_features, build_features, forward_feature_names)
+                                   add_reference_features, add_source_features, apply_x3, build_features, forward_feature_names)
 from casmi.ranker.pubchem import (AX_OFFSET, GEN_TWIN_OFFSET, TWIN_OFFSET, class1_twins, extended_pool, merge_candidates,
                                   pubchem_rows, select_pubchem, view_tables)
 from casmi.retrieval.pubchem_channel import merged_rank
-from casmi.retrieval.rank import EVIDENCE_COLUMNS, MATCH_COLUMNS, neutral_mass
+from casmi.retrieval.rank import EVIDENCE_COLUMNS, MATCH_COLUMNS, UNKNOWN_FAMILIES, neutral_mass
 from casmi.utils import stable_hash
 
 FEATURE_VERSION = 2   # 2: q_mass from the observed precursor masses (1 used the answer's formula mass)
@@ -272,6 +272,9 @@ def main():
     parser.add_argument("--reference", help="reference-spectrum evidence run (scripts/reference_cv.py): adds REFERENCE_FEATURES")
     parser.add_argument("--match-features", action="store_true", help="with --reference (a run that has retrieval.rank.MATCH_COLUMNS): "
                         "adds MATCH_FEATURES, the weakest spectrum of the bundle and the quality of the best matching pair")
+    parser.add_argument("--x3", action="store_true", help="with --reference: identity evidence (s_lib, in_lib, lib_gap, lib_rank, "
+                        "q_s_star) from references of other instrument families only, without X3_DROPPED; class-2/3 queries of an "
+                        "unknown instrument family do not train (cross-family is undefined for them)")
     parser.add_argument("--reference-predict", help="with --reference: a second evidence run whose REFERENCE_FEATURES replace the "
                         "first one's at prediction only (reference_cv.py --as-family timstof: every query read as a timsTOF "
                         "query, as in the test; counterfactual check)")
@@ -315,6 +318,10 @@ def main():
         used += [f for f in FRAGMENT_FEATURES if f not in dropped]
     if args.reference:
         used += [f for f in REFERENCE_FEATURES if f not in dropped]
+    if args.x3:
+        if not args.reference:
+            raise SystemExit("--x3 needs --reference")
+        used = [f for f in used if f not in X3_DROPPED]
     if args.match_features:
         if not args.reference:
             raise SystemExit("--match-features needs --reference")
@@ -464,6 +471,8 @@ def main():
                 for name in evidence:
                     evidence[name][restored] = ax[name].reindex(base_q[restored]).to_numpy()
             add_reference_features(features, evidence)
+            if args.x3:
+                apply_x3(features, evidence)
             if args.reference_predict:
                 reference_alt = add_reference_features(features[["qidx"]].copy(), evidence_of(args.reference_predict))[REFERENCE_FEATURES]
         for run, prefix in zip(forward_runs, forward_prefixes):
@@ -525,6 +534,12 @@ def main():
             if m.any() and (w[m] * factor[m]).sum() > 0:
                 w[m] = w[m] * factor[m] * w[m].sum() / (w[m] * factor[m]).sum()
         weights_by_q = pd.Series(w, index=weights_by_q.index)
+    if args.x3:   # an unknown query family has no "other family": such class-2/3 instances do not train
+        unknown = queries.query_instrument.astype(str).isin(UNKNOWN_FAMILIES).to_numpy() & queries.view.isin(["B", "B_pc", "C_gen", "A_x"]).to_numpy()
+        w = weights_by_q.to_numpy().copy()
+        w[unknown] = 0.0
+        weights_by_q = pd.Series(w, index=weights_by_q.index)
+        log(f"X3: {int(unknown.sum()):,} view instances of unknown instrument family left out of training")
     has_answer &= weights_by_q.reindex(features.qidx).to_numpy() > 0      # weightless queries (E base instances) do not train
     # What the report needs from the candidate tables is taken here and the tables are released before training: with
     # generated candidates at full size they hold as much memory as the feature table (50 GB limit, docs/runpod.md).
@@ -689,7 +704,7 @@ def main():
                                             "forward": ({"run": forward_runs[0], **({"run2": forward_runs[1]} if len(forward_runs) > 1 else {})}
                                                         if forward_runs else None),
                                             "popularity": args.popularity, "fragments": args.fragments, "reference": args.reference,
-                                            "reference_predict": args.reference_predict, "match_features": bool(args.match_features),
+                                            "reference_predict": args.reference_predict, "match_features": bool(args.match_features), "x3": bool(args.x3),
                                             "consensus": bool(args.consensus), "source_features": bool(args.source_features),
                                             "class1_twins": args.class1_twins, "ax_variant": args.ax_variant, "ax_share": args.ax_share,
                                             "baseline_m3": args.baseline_m3,

@@ -38,6 +38,7 @@ from casmi import paths
 from casmi.assets import read_json, write_json_atomic
 from casmi.chem.decompose import pack
 from casmi.cv.design import library_mask
+from casmi.utils import stable_hash
 from casmi.models.fingerprint import unpack_fingerprints
 from casmi.models.forward import (ForwardFragGNN, ForwardGNN, ForwardMLP, Vocabulary, masked_log_softmax, match_peaks, matched_cosine,
                                   peak_marginal_ll, peak_marginal_nll, valid_entries)
@@ -145,6 +146,9 @@ def main():
     parser.add_argument("--tau", type=float, default=1.0, help="temperature of the ranking softmax over log-likelihoods")
     parser.add_argument("--dev-decoys", type=int, default=49)
     parser.add_argument("--resume", help="continue runs/fwd_<UTC> from its last.pt (its saved settings)")
+    parser.add_argument("--stage2-share", type=float, default=0.0, help="two-stage fine-tuning (external review round 9): this share "
+                        "of the training structures (by a stable hash of the pool id) stays out of the generative stage, so that "
+                        "the ranking stage can fine-tune on structures the model has not memorised")
     parser.add_argument("--save-epochs", action="store_true", help="also keep every epoch's weights (epoch_<k>.pt, half precision)")
     parser.add_argument("--lib-shares", default="", help="sample training spectra with replacement by w = w_lib * n_structure^-0.5 so "
                         "that libraries get these shares, e.g. enveda-180=0.40,pluskal_ms2=0.11,rest=0.49 (rest: the other libraries)")
@@ -204,6 +208,12 @@ def main():
     usable = allowed[rows] & (lib_pool[rows] >= 0) & (spec.explained.to_numpy() >= args.min_explained) & (ion_code >= 0)
     spec_of_ann = np.repeat(np.repeat(np.arange(len(spec)), spec.n_peaks.to_numpy()), np.diff(peaks["ann_start"]))
     train_spec = usable & ~dev_flag[rows]
+    if args.stage2_share > 0:
+        structure = lib_pool[rows]
+        ids = np.unique(structure[train_spec])
+        held = ids[[stable_hash(f"stage2|{i}", 20261013) % 10000 < args.stage2_share * 10000 for i in ids]]
+        train_spec &= ~np.isin(structure, held)
+        print(f"Stage 2 keeps {len(held):,} of {len(ids):,} training structures out of this (generative) stage", flush=True)
     in_train = train_spec[spec_of_ann]
     weight = peaks["intensity"][np.repeat(np.arange(len(peaks["intensity"])), np.diff(peaks["ann_start"]))]
     loss_codes = ion_code[spec_of_ann] - product

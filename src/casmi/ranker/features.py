@@ -88,6 +88,28 @@ def add_reference_features(f, evidence):
     return f
 
 
+# X3 (train_m3.py --x3; external review rounds 6-7): the candidate's own reference spectra count as identity evidence only when
+# they were measured on another instrument family than the query. In the CV an answer never has a same-family reference
+# (its whole source group is held out) while decoys do, so the ranker reads same-family evidence as a decoy's signature
+# and ranks an exact same-instrument copy far down (placeholder test: MRR 0.05-0.11). Same-family spectra still act
+# through the analog score G, which leaves the candidate's own spectra out.
+X3_DROPPED = ["ref_same", "ref_n_same", "ref_same_gap", "ref_mean_q", "ref_mean_r", "self_hybrid"]
+
+
+def apply_x3(f, evidence):
+    """Rewrite the identity-evidence features of a table that has REFERENCE_FEATURES: s_lib, in_lib, lib_gap, lib_rank and
+    q_s_star from the other-family references alone (evidence: the raw retrieval.rank.REFERENCE_COLUMNS arrays). The
+    features of X3_DROPPED mix or expose same-family evidence and must not be used with it."""
+    f["s_lib"] = np.asarray(evidence["ref_cross"], np.float32)
+    f["in_lib"] = (np.asarray(evidence["ref_n_cross"]) > 0).astype(np.int8)
+    grouped = f.groupby("qidx", sort=False).s_lib
+    best = grouped.transform("max").astype(np.float32)
+    f["lib_gap"] = (best - f.s_lib).astype(np.float32)
+    f["lib_rank"] = grouped.rank(ascending=False, method="min").astype(np.float32)
+    f["q_s_star"] = best
+    return f
+
+
 # With candidate consensus (train_m3.py --consensus): the mean ECFP4 Tanimoto of a candidate to the query's CONSENSUS_K
 # best other candidates by a base score (the forward models' ll, the M2 score) and the gap of the first to the query's
 # best. The consensus re-ranking of CASMI-era in-silico fragmenters: a structure close to the other well-scoring
