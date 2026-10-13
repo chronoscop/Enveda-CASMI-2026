@@ -1,0 +1,25 @@
+- [Project state](project-state-2026-10-09.md) — lean current state + next actions; read first, then docs/handoff.md §0
+- [Experiment ledger](experiment-ledger.md) — docs/experiment_ledger.md lists every experiment and its verdict: read before proposing an experiment, add a row after each one
+- [Key gains and lessons](key-gains-and-lessons.md) — what moved the LB (forward model = the big jump), what is open, lessons (leaks, list vs ranker level); keep across compactions
+- [Competition facts](competition-facts.md) — deadline 2026-12-14; placeholder test file; official classes and scenario shares; LB noise; NIST disqualifies
+- [Lean memory](lean-memory.md) — bullets only; keep gains and lessons, forget superseded details; user prefers compaction; short replies, link files instead of pasting
+- [Goal: do best, not chase score](goal-do-best-not-chase-score.md) — no score target; plan top-down (purpose, method, done-criteria, stop rule) and discuss before implementing
+- [No flattery, push back](no-flattery-push-back.md) — say plainly where the user's idea is wrong, with evidence
+- [No public-LB tuning](no-public-lb-tuning.md) — never pick parameters from the public LB, no submissions to measure test composition either; decide on the scenario table
+- [User ML philosophy](user-ml-philosophy.md) — scaling > cleverness; fast wins first; private LB is the only goal
+- [Single model first, ensemble last](single-model-first-ensemble-last.md) — gold on the private LB via own methods; ensemble at the end; decide with evidence, push back when needed
+- [Sequential resources, quality focus](sequential-resources-quality-focus.md) — queue heavy jobs one at a time; fewer, better experiments; an idle GPU is fine when only low-value work is left
+- [Periodic result reports](periodic-result-reports.md) — report after each experiment (numbers, CIs, adopted?) and discuss problems together
+- [User timezone: Arizona](user-timezone-arizona.md) — ALL times in reports in Arizona time (UTC−7), never UTC
+- [Git commit/push policy](git-commit-push-policy.md) — few, large local commits; git push is the user's; Kaggle submissions: standing OK (submit when worthwhile, then inform)
+- [No Claude trailer in commits](commit-no-claude-trailer.md) — never add Co-Authored-By / Claude attribution
+- [Sleep authority rule](sleep-authority-rule.md) — user says sleep / out → full authority until they wake and ask; plan both outcomes
+- [Run commands when the user is away](run-commands-when-user-away.md) — no reply to a command = user away: run it myself; push still theirs
+- [User runs commands](user-runs-commands.md) — original workflow: give copy-paste commands; in practice I run jobs, they review
+- [Session heartbeat and reminders](session-heartbeat-and-reminders.md) — re-arm a 30-min Monitor on every expiry
+- [Polling cadence](polling-cadence.md) — rely on timed monitors / background waits, not frequent manual checks
+- [Fable questions file](fable-questions-file.md) — open decisions go to a prompt file for Fable 5.1; read its answers from docs/fable_review_2026-10-12.md
+- [External data allowed](external-data-allowed.md) — host-approved list (MassSpecGym-trained models, GNPS, MassBank, ...); NIST banned
+- [Prefer top solutions over public notebooks](prefer-top-solutions-over-public-notebooks.md) — cite winners / papers; notebook constants are [待验]
+- [Pod layout: no /workspace](pod-layout-no-workspace.md) — repo in /root/Enveda-CASMI-2026; 7.65 CPUs / 50 GB RAM (cgroup); Kaggle OAuth in ~/.kaggle
+- [Work rhythm](work-rhythm.md) — after compaction: say hello + what I am doing; one step at a time, at most one ahead; considered technical calls: do and report
