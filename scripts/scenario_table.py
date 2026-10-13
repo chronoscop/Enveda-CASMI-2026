@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Scenario table of an M3 run against a baseline: the one yardstick for adoption decisions (docs/plan.md §0, 2026-10-12).
 
-    python scripts/scenario_table.py runs/m3_<new> runs/m3_<base>
+    python scripts/scenario_table.py runs/m3_<new>[,runs/m3_<new seed 2>,...] runs/m3_<base>[,...]
 
 The test's class shares and the density of its class-2 / class-3 answers are unknown and must not be measured with
 leaderboard submissions, so a change has to hold over a grid (external review rounds 6-7):
@@ -52,7 +52,8 @@ def main():
     parser.add_argument("base")
     parser.add_argument("--reps", type=int, default=2000)
     args = parser.parse_args()
-    new, base = Path(args.new), Path(args.base)
+    new_runs, base_runs = [Path(x) for x in args.new.split(",")], [Path(x) for x in args.base.split(",")]
+    new, base = new_runs[0], base_runs[0]   # several runs per side (ranker seeds): reciprocal ranks are averaged over them
     m1_run = Path(read_json(new / "config.json")["m1_run"])
     columns = ["qidx", "qidx_base", "view", "is_np", "pc_only", "component_id", "query_instrument", "pool_covered", "rank_m3"]
     a, b = pd.read_parquet(new / "results.parquet"), pd.read_parquet(base / "results.parquet", columns=columns)
@@ -67,6 +68,13 @@ def main():
         raise SystemExit("the baseline does not rank every query of the new run (train both on the same queries)")
     f = a.assign(rr_new=reciprocal(a.rank_m3), rr_base=reciprocal(b.rank_m3.to_numpy()), covered_base=b.pool_covered.to_numpy(bool),
                  covered_new=a.pool_covered.to_numpy(bool))
+    for column, runs in (("rr_new", new_runs), ("rr_base", base_runs)):
+        for run in runs[1:]:
+            other = pd.read_parquet(run / "results.parquet", columns=["qidx", "rank_m3"]).set_index("qidx").rank_m3.reindex(a.qidx)
+            if other.isna().any():
+                raise SystemExit(f"{run} does not rank every query of {new}")
+            f[column] = f[column] + reciprocal(other.to_numpy())
+        f[column] = f[column] / len(runs)
     density = pd.read_parquet(m1_run / "answer_density.parquet").set_index("qidx")
     popularity_table = pd.read_parquet(m1_run / "answer_popularity.parquet").set_index("qidx")
     popularity = popularity_table.w_pop
@@ -115,7 +123,7 @@ def main():
             w = weights[w_name] if name in VIEWS else ones
             for column in ("rr_new", "rr_base", "covered_new", "covered_base"):
                 stat[(name, w_name, column)] = ratio(f[column].to_numpy(np.float64), mask, w)
-    lines = [f"# Scenario table — {new.name} against {base.name}", "",
+    lines = [f"# Scenario table — {' + '.join(r.name for r in new_runs)} against {' + '.join(r.name for r in base_runs)}", "",
              f"{len(f):,} view instances; A_np {int(masks['A_np'].sum())}, B {int(masks['B'].sum())} (and as many B_pc / C_gen twins), "
              f"E twins {int(monitors['E_pc'].sum())}. Differences are new − base, paired, with component-bootstrap 95% CIs.", "",
              "## Composite difference by class shares (rows) and weighting (columns)", "",
