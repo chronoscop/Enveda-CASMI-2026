@@ -129,6 +129,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--per-band", type=int, default=300)
     parser.add_argument("--workers", type=int, default=0)
+    parser.add_argument("--tag", default="", help="suffix for the outputs (e.g. a sample used to train the parent ranker)")
     parser.add_argument("--novel", action="store_true", help="all B queries whose answer has no PubChem deposit record (the class-3 "
                         "yardstick of 2026-10-13) instead of the per-band sample; writes generation_reach_novel.*")
     parser.add_argument("--gen", default=GEN, help="generation run whose list recall is reported next to the ceilings")
@@ -139,7 +140,7 @@ def main():
     from casmi.chem.edits import EDIT_SETS, edits_for
     edit_set, edit_list = args.edit_set, EDIT_SETS[args.edit_set]
     deltas, first_set = {e.name: e.delta for e in edit_list}, {e.name for e in EDIT_SETS[1]}
-    suffix = ("_novel" if args.novel else "") + (f"_set{edit_set}" if edit_set != 1 else "")
+    suffix = ("_novel" if args.novel else "") + (f"_set{edit_set}" if edit_set != 1 else "") + (f"_{args.tag}" if args.tag else "")
     gen_config = read_json(Path(args.gen) / "config.json")
     for key, expected in (("m1_run", M1_RUN), ("pubchem_run", PCX)):
         if Path(gen_config[key]).resolve() != Path(expected).resolve():

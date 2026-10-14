@@ -215,6 +215,9 @@ def posthoc():
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--sample", type=int, default=0, help="draw this many novel queries proportionally per maxT band (0 = all)")
+    parser.add_argument("--audit", default=str(AUDIT), help="the generation_reach parquet whose queries are scored (default: the novel "
+                        "queries); another sample (e.g. generation_reach_<tag>.parquet) gives training labels for the parent ranker")
+    parser.add_argument("--tag", default="", help="suffix for the outputs")
     parser.add_argument("--max-queries", type=int, default=0, help="smoke test: the first N queries per fold; outputs get _smoke")
     parser.add_argument("--workers", type=int, default=12)
     parser.add_argument("--group", type=int, default=4, help="queries (adjacent in mass) embedded together")
@@ -257,8 +260,8 @@ def main():
     q["band"] = pd.cut(q.maxT, R.BANDS, right=False, labels=R.LABELS).astype(str)
     proxy = q.groupby("band").w.sum() / q.w.sum()
     n_sid = pd.read_parquet(Path(R.M1_RUN) / "answer_popularity.parquet").set_index("qidx").n_sid
-    sample = q[n_sid.reindex(q.qidx).to_numpy() == 0].copy()
-    audit = pd.read_parquet(AUDIT).set_index("qidx")
+    audit = pd.read_parquet(args.audit).set_index("qidx")
+    sample = (q[n_sid.reindex(q.qidx).to_numpy() == 0].copy() if Path(args.audit) == AUDIT else q[q.qidx.isin(audit.index)].copy())
     if set(sample.qidx) != set(audit.index):
         raise SystemExit(f"novel queries ({len(sample)}) differ from the audit's ({len(audit)})")
     if args.sample:
@@ -266,7 +269,7 @@ def main():
         sample = pd.concat([g.sample(max(1, round(frac * len(g))), random_state=0) for _, g in sample.groupby("band")])
     if args.max_queries:
         sample = sample.groupby("fold", group_keys=False)[sample.columns].apply(lambda g: g.head(args.max_queries))
-    suffix = "_smoke" if args.max_queries else ""
+    suffix = ("_smoke" if args.max_queries else "") + (f"_{args.tag}" if args.tag else "")
     verified_of = {}
     for qidx, pairs in audit.fwd_pairs.items():
         verified_of[int(qidx)] = np.unique(np.array([int(p.split(":")[0]) for p in pairs.split(";")], np.int64)) if pairs else \

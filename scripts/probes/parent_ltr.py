@@ -4,8 +4,12 @@
 one-edit parent of the answer. Reports the share of answers whose verified parent ranks in the top K (misses count
 against, as in parent_rank.md), dm-weighted and unweighted, against the single scores. Gate: top 100 dm >= 0.35.
 
-    python scripts/probes/parent_ltr.py
+    python scripts/probes/parent_ltr.py [--extra ltr]
+
+--extra <tag>: the window parents of another query sample (parent_rank.py --audit ... --tag <tag>) join the training
+folds (never the evaluated novel queries; samples' queries already among the novel ones are dropped).
 """
+import argparse
 from pathlib import Path
 
 import lightgbm as lgb
@@ -16,8 +20,19 @@ SCORES = ["m2", "g", "ff_plain", "ff_shift", "fm_shift", "gain", "mf_shift", "mf
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--extra", default="")
+    args = parser.parse_args()
     s = pd.read_parquet("runs/probes/parent_rank_scores.parquet")
     q = pd.read_parquet("runs/probes/parent_rank.parquet", columns=["qidx", "w", "fold", "band"]).set_index("qidx")
+    s["evaluated"] = True
+    fold_of = q.fold
+    if args.extra:
+        e = pd.read_parquet(f"runs/probes/parent_rank_scores_{args.extra}.parquet")
+        eq = pd.read_parquet(f"runs/probes/parent_rank_{args.extra}.parquet", columns=["qidx", "fold"]).set_index("qidx")
+        e = e[~e.qidx.isin(q.index)].assign(evaluated=False)
+        s = pd.concat([s, e[s.columns]], ignore_index=True)
+        fold_of = pd.concat([fold_of, eq.fold[~eq.index.isin(q.index)]])
     s = s.sort_values(["qidx", "pool_id"], kind="stable").reset_index(drop=True)
     g = s.groupby("qidx", sort=False)
     feats = []
@@ -29,17 +44,19 @@ def main():
     s["abs_delta"] = s.delta.abs()
     s["window"] = g.pool_id.transform("size")
     feats += ["delta", "abs_delta", "window"]
-    s["fold"] = q.fold.reindex(s.qidx).to_numpy()
+    s["fold"] = fold_of.reindex(s.qidx).to_numpy()
     s["score"] = np.nan
     params = {"objective": "lambdarank", "metric": "ndcg", "ndcg_eval_at": [100], "learning_rate": 0.05, "num_leaves": 31,
               "min_data_in_leaf": 50, "feature_fraction": 0.8, "bagging_fraction": 0.8, "bagging_freq": 1, "lambdarank_truncation_level": 300,
               "num_threads": 2, "verbosity": -1, "seed": 0}
     for fold in sorted(s.fold.dropna().unique()):
-        tr, te = s[s.fold != fold], s[s.fold == fold]
+        tr, te = s[s.fold != fold], s[(s.fold == fold) & s.evaluated]
         tr = tr[tr.groupby("qidx").verified.transform("any")]
         ds = lgb.Dataset(tr[feats].to_numpy(np.float32), tr.verified.astype(int).to_numpy(), group=tr.groupby("qidx", sort=False).size().to_numpy())
         model = lgb.train(params, ds, num_boost_round=300)
         s.loc[te.index, "score"] = model.predict(te[feats].to_numpy(np.float32))
+    s = s[s.evaluated].reset_index(drop=True)
+
     def topk_share(col, ascending=False):
         r = s[col].groupby(s.qidx).rank(ascending=ascending, method="first")
         best = r[s.verified.astype(bool)].groupby(s.qidx[s.verified.astype(bool)]).min().reindex(q.index)
@@ -50,7 +67,7 @@ def main():
         return out
     rows = {"LTR (all features)": topk_share("score"), "ff_shift": topk_share("ff_shift"), "G": topk_share("g"), "M2": topk_share("m2")}
     rows["current M2+G (mix_rank)"] = topk_share("mix_rank", ascending=True)
-    lines = ["# Parent ranker: learning to rank over the window parents (novel queries, CV by fold)", "",
+    lines = [f"# Parent ranker: learning to rank over the window parents (novel queries, CV by fold{'; extra training sample ' + args.extra if args.extra else ''})", "",
              f"{s.qidx.nunique():,} queries, {len(s):,} window parents; features: {', '.join(feats)}. Shares of answers with the verified parent in the top K (dm-weighted / unweighted; misses count against). Gate: top 100 dm >= 0.35.", "",
              "| ranking | top 20 | top 50 | top 100 | top 300 |", "|---|---|---|---|---|"]
     for name, v in rows.items():
@@ -67,7 +84,7 @@ def main():
     boot_d = ((ltr - cur)[pick] * w[pick]).sum(1) / w[pick].sum(1)
     lines += ["", f"LTR top 100 (dm): {np.average(ltr, weights=w):.3f} (95% CI {np.quantile(boot_l, 0.025):.3f}..{np.quantile(boot_l, 0.975):.3f}); "
               f"minus the current order: {np.average(ltr - cur, weights=w):+.3f} ({np.quantile(boot_d, 0.025):+.3f}..{np.quantile(boot_d, 0.975):+.3f})."]
-    Path("runs/probes/parent_ltr.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    Path(f"runs/probes/parent_ltr{'_' + args.extra if args.extra else ''}.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
 
 
