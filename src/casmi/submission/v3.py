@@ -169,9 +169,12 @@ def m2_logits(bundle, m2_config, test, curated):
 
 
 def _forward_scorer(bundle, forward_config):
-    """ForwardScorer of the bundle's final forward model on compute_device()."""
+    """ForwardScorer of the bundle's final forward model on compute_device() (FragForwardScorer for the fragment-level model)."""
     from ..models.forward import ForwardScorer, load_forward
     device = compute_device()
+    if forward_config.get("kind") == "fragfwd":
+        from ..models.fragforward import FragForwardScorer, load_fragforward
+        return FragForwardScorer(load_fragforward(bundle, device, forward_config["weights"]), device, **forward_config.get("scorer", {}))
     if "weights" in forward_config:   # flat bundle files (Kaggle dataset uploads skip subdirectories)
         model, vocab = load_forward(bundle, device, forward_config["weights"], forward_config["vocab"])
     else:
@@ -371,6 +374,12 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                 forward2 = forward_candidate_scores(_forward_scorer(bundle, config["forward2"]), merged, molecule_rows, curated,
                                                     *_forward_inputs(test), pool, extra, fingerprints)
                 timings["forward2_seconds"] = round(time.monotonic() - t_fwd, 1)
+            forward3 = None
+            if "forward3" in config:  # the fragment-level forward model (FragForward): ffwd_* features
+                t_fwd = time.monotonic()
+                forward3 = forward_candidate_scores(_forward_scorer(bundle, config["forward3"]), merged, molecule_rows, curated,
+                                                    *_forward_inputs(test), pool, extra, fingerprints, workers=threads or available_cpus())
+                timings["forward3_seconds"] = round(time.monotonic() - t_fwd, 1)
             popularity = None
             if "popularity" in config:   # PubChem popularity of every candidate (POPULARITY_FEATURES)
                 t_pop = time.monotonic()
@@ -387,7 +396,8 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                 timings["fragments_seconds"] = round(time.monotonic() - t_frag, 1)
             orders, _ = m3_orders(booster, config["m3"]["features"], queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, forward,
                                   forward2, popularity, fragments,
-                                  reference_candidate_evidence(tables[1], merged) if use_reference else None, x3=config["m3"].get("x3", False))
+                                  reference_candidate_evidence(tables[1], merged) if use_reference else None, x3=config["m3"].get("x3", False),
+                                  forward3=forward3)
             gen_count = len(generated) if generated is not None else None
             smiles = np.concatenate([smiles] + [e.output_smiles.to_numpy() for e in extra])
             keys = np.concatenate([keys] + [e.official_key.to_numpy() for e in extra])

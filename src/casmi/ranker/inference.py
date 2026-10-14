@@ -88,17 +88,20 @@ def fragment_candidate_scores(candidates, molecule_rows, curated, adducts, smile
 
 
 def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward=None, forward2=None, popularity=None,
-              fragments=None, reference=None, x3=False):
+              fragments=None, reference=None, x3=False, forward3=None):
     """Ranked pool ids per query (list aligned with queries.qidx) and the feature table. forward / forward2: (ll, cosine)
     arrays aligned with candidates (models/forward.py ForwardScorer) when the ranker uses FORWARD_FEATURES (fwd_*) /
     the second forward model's gfwd_* features; popularity: [len(candidates), 3] PubChem counts (POPULARITY_FEATURES);
     reference: reference_candidate_evidence arrays (REFERENCE_FEATURES); x3: the ranker was trained with train_m3.py --x3
-    (identity evidence from other-instrument references only, features.apply_x3)."""
+    (identity evidence from other-instrument references only, features.apply_x3); forward3: (ll, matched probability) of the
+    fragment-level model (models/fragforward.FragForwardScorer) for its ffwd_* features."""
     features = build_features(queries, candidates, analogs, pool, ecfp, m2, log=lambda *a, **k: None)
     if forward is not None:
         add_forward_features(features, *forward)
     if forward2 is not None:
         add_forward_features(features, *forward2, prefix="gfwd")
+    if forward3 is not None:
+        add_forward_features(features, *forward3, prefix="ffwd")
     if popularity is not None:
         add_popularity_features(features, popularity)
     if fragments is not None:
@@ -154,28 +157,46 @@ def add_pubchem(tables, lists, pool, ecfp, gen_lists=None):
     return queries, merged, analogs, merged.m2.to_numpy(), ext_pool, ext_ecfp, structures, generated
 
 
-def forward_candidate_scores(scorer, candidates, molecule_rows, curated, adducts, cond, pool, extra, fingerprints, group=16):
+def _structure_input(task):
+    """(featurized graph, fragment set) or the graph alone of a SMILES (module level: worker processes pickle it by name)."""
+    from ..chem.fragments import fragment_sets
+    from ..models.graph import featurize
+    smiles, frag = task
+    return (featurize(smiles), fragment_sets(smiles)) if frag else featurize(smiles)
+
+
+def forward_candidate_scores(scorer, candidates, molecule_rows, curated, adducts, cond, pool, extra, fingerprints, group=16, workers=0):
     """Forward-model (ll, cosine) of every candidate row against its query's spectra (models/forward.ForwardScorer),
     shared by the submission and the CV equivalence check. candidates: rows sorted by qidx (query position) with
     pool_id = extended id (pool, then each table of extra in order: PubChem, generated structures with formula /
     ecfp / maccs); molecule_rows: per query, its spectra's positions in curated (mz, intensity, offsets, precursor),
-    adducts and cond; fingerprints: the pool's packed ecfp / maccs."""
+    adducts and cond; fingerprints: the pool's packed ecfp / maccs. Graph encoders: workers > 1 featurizes every candidate
+    structure once in that many processes first (enumerating the pieces dominates a FragForward run)."""
     import torch
     from ..models.fingerprint import unpack_fingerprints
     mz, intensity, offsets, precursor = curated
     starts = np.cumsum([0, len(pool)] + [len(e) for e in extra])
     formulas = [pool.formula.to_numpy()] + [e.formula.to_numpy() for e in extra]
     kind = getattr(scorer.model, "encoder_kind", "mlp")
-    gnn = kind in ("gnn", "gnnfrag")
-    if gnn:   # graph encoder: structures from their SMILES (with their fragment sets for the fragment route)
-        from ..chem.fragments import fragment_sets
-        from ..models.graph import featurize
+    gnn = kind in ("gnn", "gnnfrag", "fragfwd")
+    if gnn:   # graph encoder: structures from their SMILES (with their fragment sets for the fragment route / FragForward)
+        frag = kind in ("gnnfrag", "fragfwd")
         smiles = [pool.output_smiles.to_numpy()] + [e.output_smiles.to_numpy() for e in extra]
         graphs = {}
+        if workers > 1 and len(candidates):
+            import concurrent.futures
+            import multiprocessing
+            from ..chem.structures import limit_child_threads
+            ids = candidates.pool_id.to_numpy(np.int64)
+            src = np.searchsorted(starts, ids, side="right") - 1
+            wanted = sorted({smiles[s][j - starts[s]] for s, j in zip(src.tolist(), ids.tolist())})
+            limit_child_threads()
+            with concurrent.futures.ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as ex:
+                graphs.update(zip(wanted, ex.map(_structure_input, [(s, frag) for s in wanted], chunksize=256)))
 
         def graph_of(s):
             if s not in graphs:
-                graphs[s] = (featurize(s), fragment_sets(s)) if kind == "gnnfrag" else featurize(s)
+                graphs[s] = _structure_input((s, frag))
             return graphs[s]
 
     def bits_of(ids):

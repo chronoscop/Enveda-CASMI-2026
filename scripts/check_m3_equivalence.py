@@ -109,7 +109,7 @@ def main():
             from casmi.retrieval.generation import GenerationChannel
             gen_channel = GenerationChannel(**read_json(Path(generated["run"]) / "config.json")["channel"])
             pool_smiles, pool_mass = pool.output_smiles.to_numpy(), pool.exact_mass.to_numpy()
-    forward_models, forward_models2, fwd_inputs = {}, {}, None
+    forward_models, forward_models2, forward_models3, fwd_inputs = {}, {}, {}, None
     if not pubchem:
         pass1_models = {}
     if m3_config.get("forward"):   # the fold's forward model scores the live candidates (as forward_cv.py did)
@@ -117,6 +117,8 @@ def main():
         forward_models = {int(k): v for k, v in read_json(Path(m3_config["forward"]["run"]) / "config.json")["models"].items()}
         if m3_config["forward"].get("run2"):   # the second forward model (gfwd_*)
             forward_models2 = {int(k): v for k, v in read_json(Path(m3_config["forward"]["run2"]) / "config.json")["models"].items()}
+        if m3_config["forward"].get("run3"):   # the fragment-level forward model (ffwd_*)
+            forward_models3 = {int(k): v for k, v in read_json(Path(m3_config["forward"]["run3"]) / "config.json")["models"].items()}
         binned = read_json(Path(next(iter(forward_models.values()))) / "config.json")["binned_dir"]
         fwd_inputs = ((np.load(dirs["library"] / "mz.npy", mmap_mode="r"), np.load(dirs["library"] / "intensity.npy", mmap_mode="r"),
                        np.load(dirs["library"] / "offsets.npy", mmap_mode="r"), meta.precursor_mz.to_numpy()),
@@ -140,6 +142,10 @@ def main():
             scorer = ForwardScorer(*load_forward(forward_models[int(fold)], device), device)
         if forward_models2:
             scorer2 = ForwardScorer(*load_forward(forward_models2[int(fold)], device), device)
+        scorer3 = None
+        if forward_models3:
+            from casmi.models.fragforward import FragForwardScorer, load_fragforward
+            scorer3 = FragForwardScorer(load_fragforward(forward_models3[int(fold)], device), device)
         pass1_scorer = None
         if pass1_models:
             from casmi.models.forward import ForwardScorer as _Scorer, load_forward as _load
@@ -182,6 +188,8 @@ def main():
             extra = [pc_structures] + ([gen_structures] if gen_structures is not None else [])
             forward, forward2 = ((forward_candidate_scores(s, merged, rows, fwd_inputs[0], fwd_inputs[1], fwd_inputs[2], pool, extra, fps)
                                   if s is not None else None) for s in (scorer, scorer2))
+            forward3 = (forward_candidate_scores(scorer3, merged, rows, fwd_inputs[0], fwd_inputs[1], fwd_inputs[2], pool, extra, fps,
+                                                 workers=available_cpus()) if scorer3 is not None else None)
             ext_keys = np.concatenate([pool.official_key.to_numpy(), pc_structures.official_key.to_numpy()]
                                       + ([gen_structures.official_key.to_numpy()] if gen_structures is not None else []))
             popularity = pop_counts(merged, ext_keys) if pop_table is not None else None
@@ -191,7 +199,8 @@ def main():
                                             + ([gen_structures.output_smiles.to_numpy(dtype=object)] if gen_structures is not None else []))
                 fragments = fragment_candidate_scores(merged, rows, fwd_inputs[0], fwd_inputs[1], ext_smiles)
             orders, features = m3_orders(booster, used, queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, forward, forward2,
-                                         popularity, fragments, reference_candidate_evidence(tables[1], merged) if use_reference else None, x3=bool(m3_config.get("x3", False)))
+                                         popularity, fragments, reference_candidate_evidence(tables[1], merged) if use_reference else None, x3=bool(m3_config.get("x3", False)),
+                                         forward3=forward3)
             n_pc = len(pc_structures)
         else:
             forward = (forward_candidate_scores(scorer, tables[1], rows, fwd_inputs[0], fwd_inputs[1], fwd_inputs[2], pool, [], fps)

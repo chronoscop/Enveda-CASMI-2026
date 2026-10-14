@@ -86,6 +86,8 @@ def main():
     parser.add_argument("--log-steps", type=int, default=500)
     parser.add_argument("--workers", type=int, default=max(1, available_cpus() - 2), help="processes that enumerate the pieces")
     parser.add_argument("--resume", help="continue runs/ffwd_<UTC> from its last.pt (its saved settings)")
+    parser.add_argument("--all-structures", action="store_true", help="with --fold -1: the dev rows train too (external review round "
+                        "14: the final model on 100% of the structures); every epoch is saved as best.pt, so the last one ships")
     args = parser.parse_args()
     started = time.monotonic()
     device = torch.device("cuda")
@@ -147,6 +149,10 @@ def main():
     has_pieces[library] = lib_flat[0] > 0
     usable &= has_pieces[np.maximum(structure, 0)]
     train_idx = np.flatnonzero(usable & ~dev_flag[rows])
+    if args.all_structures:
+        if args.fold != -1:
+            parser.error("--all-structures is for the final model (--fold -1)")
+        train_idx = np.flatnonzero(usable)   # the dev rows below are then in training: their numbers only monitor the run
     dev_idx = np.flatnonzero(usable & dev_flag[rows])
     dev_idx = np.sort(np.random.default_rng(0).permutation(dev_idx)[:args.dev_max])
     print(f"{len(spec):,} annotated spectra; train {len(train_idx):,} ({len(np.unique(structure[train_idx])):,} structures), dev "
@@ -280,7 +286,7 @@ def main():
                 break
         record = {"epoch": epoch, "train_nll": run_loss / max(n_batches, 1), **evaluate(), "seconds": round(time.monotonic() - t, 1)}
         history.append(record)
-        improved = record["dev_mrr"] > best
+        improved = record["dev_mrr"] > best or args.all_structures
         if improved:
             best = record["dev_mrr"]
             torch.save({"model": model.state_dict(), "epoch": epoch, "encoder": "fragfwd", **settings}, out / "best.pt")

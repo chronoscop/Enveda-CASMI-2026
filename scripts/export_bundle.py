@@ -59,6 +59,8 @@ def main():
     parser.add_argument("--forward-final", help="forward model trained on all data (train_forward.py --fold -1) when the M3 run "
                                                 "uses forward features (train_m3.py --forward)")
     parser.add_argument("--forward2-final", help="the second forward model's all-data run when the M3 run used two (gfwd_*)")
+    parser.add_argument("--forward3-final", help="the fragment-level forward model's all-data run (train_fragforward.py --fold -1) "
+                        "when the M3 run used a third forward family (ffwd_*)")
     args = parser.parse_args()
     cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
     s_spec = B.structures_spec(cfg)
@@ -167,6 +169,16 @@ def main():
                         shutil.copyfile(fwd2 / name, out / f"forward2_{name}")
                     m1["forward2"] = {"weights": "forward2_best.pt", "vocab": "forward2_vocab.npz", "config": "forward2_config.json",
                                       "run": str(fwd2), "cv_run": m3_config["forward"]["run2"], "scorer": {}}
+                if m3_config["forward"].get("run3"):
+                    if not args.forward3_final:
+                        raise SystemExit("The M3 run uses the fragment-level forward model: pass --forward3-final runs/ffwd_<UTC>")
+                    fwd3 = Path(args.forward3_final)
+                    if int(json.loads((fwd3 / "config.json").read_text(encoding="utf-8"))["fold"]) != -1:
+                        raise SystemExit(f"{fwd3} was not trained on all data")
+                    for name in ("best.pt", "config.json"):
+                        shutil.copyfile(fwd3 / name, out / f"forward3_{name}")
+                    m1["forward3"] = {"weights": "forward3_best.pt", "config": "forward3_config.json", "kind": "fragfwd", "run": str(fwd3),
+                                      "cv_run": m3_config["forward"]["run3"], "scorer": {}}
     commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, cwd=paths.repo_root()).stdout.strip()
     dirty = bool(subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True, cwd=paths.repo_root()).stdout.strip())
     config = {"format": "casmi-v3", "method": args.method, "search_params": v_spec["params"],
