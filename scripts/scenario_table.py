@@ -46,11 +46,19 @@ def reciprocal(rank):
     return np.where((rank > 0) & (rank <= 25), 1.0 / np.maximum(rank, 1), 0.0)
 
 
+# One run's main-cell SD across ranker seeds, pooled over the three-seed sets of 2026-10-13/14 (full data: v12, X3, ax-share 0,
+# f3 0.15, df 8; subset: the FragForward base and new sides and the second edit set, df 6); by data scale, since the subset
+# averages over fewer queries.
+SEED_SD = {"full": {"S1": 0.0011, "S3": 0.0009}, "subset": {"S1": 0.0018, "S3": 0.0016}}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("new")
     parser.add_argument("base")
     parser.add_argument("--reps", type=int, default=2000)
+    parser.add_argument("--seed-sd", type=float, default=None, help="ranker seed noise of one run's main cell (SD); default: the "
+                        "pooled constant of the ledger for this scale (SEED_SD), or the spread within the two sides if they have it")
     args = parser.parse_args()
     new_runs, base_runs = [Path(x) for x in args.new.split(",")], [Path(x) for x in args.base.split(",")]
     new, base = new_runs[0], base_runs[0]   # several runs per side (ranker seeds): reciprocal ranks are averaged over them
@@ -68,12 +76,14 @@ def main():
         raise SystemExit("the baseline does not rank every query of the new run (train both on the same queries)")
     f = a.assign(rr_new=reciprocal(a.rank_m3), rr_base=reciprocal(b.rank_m3.to_numpy()), covered_base=b.pool_covered.to_numpy(bool),
                  covered_new=a.pool_covered.to_numpy(bool))
+    per_run = {"rr_new": [f.rr_new.to_numpy(np.float64)], "rr_base": [f.rr_base.to_numpy(np.float64)]}   # each run's own ranks
     for column, runs in (("rr_new", new_runs), ("rr_base", base_runs)):
         for run in runs[1:]:
             other = pd.read_parquet(run / "results.parquet", columns=["qidx", "rank_m3"]).set_index("qidx").rank_m3.reindex(a.qidx)
             if other.isna().any():
                 raise SystemExit(f"{run} does not rank every query of {new}")
-            f[column] = f[column] + reciprocal(other.to_numpy())
+            per_run[column].append(reciprocal(other.to_numpy()).astype(np.float64))
+            f[column] = f[column] + per_run[column][-1]
         f[column] = f[column] / len(runs)
     density = pd.read_parquet(m1_run / "answer_density.parquet").set_index("qidx")
     popularity_table = pd.read_parquet(m1_run / "answer_popularity.parquet").set_index("qidx")
@@ -187,6 +197,41 @@ def main():
         lo, hi = interval(boot)
         main_cells[s_name] = (point, lo, hi)
         lines.append(f"| {s_name} {' / '.join(f'{x:.2f}' for x in SHARES[s_name])} | {point:+.4f} ({lo:+.4f}..{hi:+.4f}) |")
+    # Ranker seed noise (2026-10-13: a seed change alone moved the main cell by 0.003, outside the component CI): each run's own
+    # main-cell level, the spread within each side, and intervals widened by sigma_seed^2 (1/k_new + 1/k_base) (review round 14).
+    def level(rr, shares):
+        f1, f2a, f2b, f3 = shares
+        total = 0.0
+        for coefficient, name, weighting in ((f1, "A_np", "raw"), (f2a, "B", "dpm"), (f2b, "B_pc", "dpm"), (f3, "C_gen_novel", "dm")):
+            mask = masks[name] if name in masks else novel[name]
+            w = ones if weighting == "raw" else weights[weighting]
+            total += coefficient * float((rr * w)[mask].sum() / max(w[mask].sum(), 1e-12))
+        return total
+    spread, levels = {}, {}
+    for s_name in ("S1", "S3"):
+        levels[s_name] = {side: [level(rr, SHARES[s_name]) for rr in per_run[side]] for side in ("rr_new", "rr_base")}
+        ss = sum(float(np.var(v, ddof=1)) * (len(v) - 1) for v in levels[s_name].values() if len(v) > 1)
+        df = sum(len(v) - 1 for v in levels[s_name].values())
+        spread[s_name] = (np.sqrt(ss / df) if df else None, df)
+    n_b = int(masks["B"].sum())
+    scale = "full" if n_b >= 15000 else "subset"
+    k_new, k_base = len(new_runs), len(base_runs)
+    lines += ["", f"## Ranker seed noise (main cells; {k_new} run(s) against {k_base}; {scale} data, {n_b:,} B queries)", "",
+              "| main cell | each new run | each base run | SD within the sides (df) | seed SD used | difference, CI with seed noise |", "|---|---|---|---|---|---|"]
+    seed_adjusted = {}
+    for s_name in ("S1", "S3"):
+        point, lo, hi = main_cells[s_name]
+        own_sd, df = spread[s_name]
+        sd = args.seed_sd if args.seed_sd is not None else SEED_SD.get(scale, {}).get(s_name, own_sd if df >= 2 else None)
+        if sd is None:
+            seed_adjusted[s_name] = None
+            text = "— (no seed noise estimate)"
+        else:
+            half = 1.96 * np.sqrt(((hi - lo) / 3.92) ** 2 + sd ** 2 * (1 / k_new + 1 / k_base))
+            seed_adjusted[s_name] = (point - half, point + half)
+            text = f"{point:+.4f} ({point - half:+.4f}..{point + half:+.4f})"
+        lines.append(f"| {s_name} | {' / '.join(f'{x:.4f}' for x in levels[s_name]['rr_new'])} | {' / '.join(f'{x:.4f}' for x in levels[s_name]['rr_base'])} | "
+                     f"{'—' if own_sd is None else f'{own_sd:.4f}'} ({df}) | {'—' if sd is None else f'{sd:.4f}'} | {text} |")
     if len(twins):
         twins = twins.assign(rr_new=reciprocal(twins.rank_m3), rr_lib=reciprocal(twins.rank_library),
                              rr_base=np.where(twin_base.notna().to_numpy(), reciprocal(twin_base.fillna(0).to_numpy()), np.nan),
@@ -215,6 +260,9 @@ def main():
                   f"{worst_ax[0][0]} × {worst_ax[0][1]} (needs ≥ −0.003)", worst_ax[1][1] >= -0.003)] if cells_ax else []),
               (f"A_np: CI lower bound {a_lo:+.4f} (needs ≥ −0.01)", a_lo >= -0.01),
               (f"leak flag: C_gen in-list MRR {in_list[('C_gen', 'dm')]:.3f} vs B_pc {in_list[('B_pc', 'dm')]:.3f} (dm; C_gen above B_pc means a leak)", not leak)]
+    if seed_adjusted.get("S1") is not None:
+        checks.append((f"main cell S1 with 0-record class 3, CI with seed noise: lower bound {seed_adjusted['S1'][0]:+.4f} (needs > 0; "
+                       f"S3: {seed_adjusted['S3'][0]:+.4f}, reported)", seed_adjusted["S1"][0] > 0))
     lines += ["", "## Adoption checks", ""] + [f"- {'PASS' if ok else 'FAIL'} — {text}" for text, ok in checks]
     lines += ["", "**" + ("All checks pass." if all(ok for _, ok in checks) else "Not all checks pass.") + "**"]
     out = new / f"scenario_vs_{base.name}.md"
