@@ -58,6 +58,8 @@ def main():
     parser.add_argument("--m3-run", help="M3 run (runs/m3_<UTC>) whose final ranker the bundle uses (needs --m1-run, --m2-run)")
     parser.add_argument("--forward-final", help="forward model trained on all data (train_forward.py --fold -1) when the M3 run "
                                                 "uses forward features (train_m3.py --forward)")
+    parser.add_argument("--m3-extra", help="more final rankers of the same configuration (other seeds), comma separated: the "
+                        "submission averages the rankers' scores")
     parser.add_argument("--forward2-final", help="the second forward model's all-data run when the M3 run used two (gfwd_*)")
     parser.add_argument("--forward3-final", help="the fragment-level forward model's all-data run (train_fragforward.py --fold -1) "
                         "when the M3 run used a third forward family (ffwd_*)")
@@ -116,7 +118,15 @@ def main():
             if not (m3_run / "final.txt").is_file():
                 raise SystemExit(f"No final ranker in {m3_run} (train_m3.py --final)")
             shutil.copyfile(m3_run / "final.txt", out / "m3_model.txt")
-            m1.update({"method": "m3", "m3": {"model": "m3_model.txt", "features": m3_config["features"], "x3": bool(m3_config.get("x3", False)), "run": str(m3_run),
+            models, extra_runs = ["m3_model.txt"], [Path(r) for r in (args.m3_extra or "").split(",") if r]
+            for k, run in enumerate(extra_runs, 1):   # more seeds of the same configuration: the submission averages their scores
+                other = json.loads((run / "config.json").read_text(encoding="utf-8"))
+                if other["features"] != m3_config["features"] or not (run / "final.txt").is_file():
+                    raise SystemExit(f"{run}: not a final ranker with the same features as {m3_run}")
+                shutil.copyfile(run / "final.txt", out / f"m3_model_{k}.txt")
+                models.append(f"m3_model_{k}.txt")
+            m1.update({"method": "m3", "m3": {"model": "m3_model.txt", **({"models": models, "runs": [str(m3_run)] + [str(r) for r in extra_runs]} if extra_runs else {}),
+                                             "features": m3_config["features"], "x3": bool(m3_config.get("x3", False)), "run": str(m3_run),
                                              "best_iterations": m3_report.get("best_iterations")}})
             m1["cv_reference"].update({"m3_lb_hat": m3_report["m3"]["composite"]["lb_hat"],
                                        "m3_lb_hat_range": m3_report["m3"]["composite"]["range"],

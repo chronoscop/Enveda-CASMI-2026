@@ -116,7 +116,8 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward
         add_source_features(features)
     if any(name.startswith("cons_") for name in used):   # candidate consensus (CONSENSUS_FEATURES), from the tables at hand
         add_consensus_features(features, np.asarray(ecfp))
-    scores = model.predict(features[used]) if len(features) else np.zeros(0)
+    models = model if isinstance(model, (list, tuple)) else [model]   # several rankers (seeds): their mean score
+    scores = np.mean([m.predict(features[used]) for m in models], axis=0) if len(features) else np.zeros(0)
     order = np.lexsort((features.pool_id.to_numpy(), features.mass_ppm.to_numpy(), -scores, features.qidx.to_numpy()))
     ordered = features.iloc[order]
     lists = {q: g.pool_id.to_numpy() for q, g in ordered.groupby("qidx", sort=False)}
