@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Probe: why does the class-3 generator recover so few answers (recall 0.08)? Reachability of the answers by edits.
 
-    python scripts/probes/generation_reach.py [--per-band 300] [--workers 6]
+    python scripts/probes/generation_reach.py [--per-band 300] [--workers 6] [--novel] [--gen runs/gen_<UTC>] [--edit-set 2]
 
 The generator (retrieval/generation.py) applies one edit of chem/edits.py to each of the query's 20 most similar analog
 structures. For B queries of the generation CV run (the C_gen twins' base queries; sampled per maxT band), working
@@ -14,10 +14,20 @@ For each answer: is there such a parent anywhere in the pool (the ceiling with a
 the query's 300 analog structures of the M1 stage-1 run, and among its top 20 (what the generator edits); and what the
 generation run actually listed. Reported per band and weighted by the test-proxy density weights.
 Parent retrieval without spectra: every pool structure whose mass is the answer's minus an edit's mass change (±10 ppm,
-all 16 edits) is a possible parent; they are ranked by the M2 score (the query's fold-model logits . the structure's
-bits), by the analog score G (max over the spectral analogs of similarity x Tanimoto) and by the sum of the two ranks,
-and the best rank of a verified one-edit parent is reported (the generator could edit the top K of that list instead
-of the top 20 spectral analogs). Writes runs/probes/generation_reach.{parquet,md}.
+all edits of the set) is a possible parent; they are ranked by the M2 score (the query's fold-model logits . the
+structure's bits), by the analog score G (max over the spectral analogs of similarity x Tanimoto) and by the sum of the
+two ranks, and the best rank of a verified one-edit parent is reported (the generator could edit the top K of that list
+instead of the top 20 spectral analogs). Writes runs/probes/generation_reach[_novel][_set2].{parquet,md}.
+
+--edit-set 2 (2026-10-14): the second edit set (chem/edits.EDIT_SETS[2], 32 edits) everywhere: the inverse edits (the
+pairs of EXTRA_PAIRS), the forward checks and the mass-compatible structures.
+Listing audit (2026-10-14): for every answer the generation run's own parents are reproduced (its top_analogs most
+similar spectral analogs and its top_parents mass parents: retrieval/generation.mass_parents on the query's observed
+neutral masses with the run's logits, analogs, hidden component and edit set), and every structure of the
+mass-compatible window (the same function with the edit set of --edit-set, all ranks) is edited forwards with the edits
+its mass difference selects, as GenerationChannel.query does; a product counts when its stereo-free canonical SMILES is
+the answer's or one of its tautomers'. Per answer (fwd_*): such parents, the best rank of one in the window's rank-sum
+order, and whether the run edited one (top analogs / top mass parents), next to whether the run listed the answer.
 """
 import argparse
 import concurrent.futures
@@ -41,6 +51,10 @@ EXTRA_INVERSE = {"deoxyhexosylation": ("[O:1]-[CH1]1-O-[CH1](-[CH3])-[CH1](-O)-[
                  "sulfation": ("[O:1]-S(=O)(=O)-[OH1]>>[O:1]",)}
 PAIRS = {"methylation": "demethylation", "hydroxylation": "deoxygenation", "hydrogenation": "dehydrogenation",
          "acetylation": "deacetylation", "hexosylation": "dehexosylation", "hydration": "dehydration"}
+# The second edit set (chem/edits.EXTRA_EDITS) comes in forward / inverse pairs.
+EXTRA_PAIRS = {"methoxylation": "demethoxylation", "carbonyl_from_methylene": "methylene_from_carbonyl",
+               "carbonyl_reduction": "alcohol_oxidation", "formylation": "deformylation", "ethylation": "deethylation",
+               "chain_extension": "chain_shortening", "chlorination": "dechlorination", "carboxylation": "decarboxylation"}
 _W = {}
 
 
@@ -54,41 +68,61 @@ def _canonical(smiles):
     return out
 
 
-def _init(lookup):
+def _init(lookup, edit_set=1):
     from rdkit import RDLogger
-    from casmi.chem.edits import EDITS, Edit
+    from casmi.chem.edits import EDIT_SETS, Edit
     RDLogger.DisableLog("rdApp.*")
-    by_name = {e.name: e for e in EDITS}
-    inverse = {a: by_name[b] for a, b in PAIRS.items()}
-    inverse.update({b: by_name[a] for a, b in PAIRS.items()})
+    by_name = {e.name: e for e in EDIT_SETS[edit_set]}
+    pairs = {**PAIRS, **(EXTRA_PAIRS if edit_set == 2 else {})}
+    inverse = {a: by_name[b] for a, b in pairs.items()}
+    inverse.update({b: by_name[a] for a, b in pairs.items()})
     inverse.update({name: Edit("un" + name, -by_name[name].delta, templates) for name, templates in EXTRA_INVERSE.items()})
+    if set(inverse) != set(by_name):
+        raise ValueError(f"edits without an inverse: {sorted(set(by_name) - set(inverse))}")
     _W.update(lookup=lookup, edits=by_name, inverse=inverse)
 
 
+def _tautomers(smiles):
+    """Stereo-free canonical SMILES of a structure and of its tautomers (the official identity merges tautomers)."""
+    from rdkit import Chem
+    from rdkit.Chem.MolStandardize import rdMolStandardize
+    out = {smiles}
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is not None:
+        try:
+            out.update(Chem.MolToSmiles(t, isomericSmiles=False) for t in rdMolStandardize.TautomerEnumerator().Enumerate(mol))
+        except (RuntimeError, ValueError):
+            pass
+    return out
+
+
 def _reach(task):
-    """One answer: pool parents one and two edits away. Returns (qidx, [(pool id, edit)], verified one-edit ids,
-    [(pool id, edit1, edit2)], number of intermediates)."""
+    """One answer: pool parents one and two edits away (backwards) and the forward check of its mass window. Returns
+    (qidx, [(pool id, edit)], verified one-edit [(pool id, edit)], [(pool id, edit1, edit2)], number of intermediates,
+    forward-verified [(pool id, edit)] of the window)."""
     from casmi.chem.edits import apply
-    qidx, answer, banned = task
+    qidx, answer, banned, window = task
     lookup, edits, inverse = _W["lookup"], _W["edits"], _W["inverse"]
     if answer is None:
-        return qidx, [], [], [], 0
-    one, verified, two, level1 = [], set(), {}, {}
+        return qidx, [], [], [], 0, []
+    one, verified, two, level1 = [], [], {}, {}
     for name, inv in inverse.items():                       # answer = edit_name(parent)  <=>  parent in inverse(answer)
         for parent in apply(answer, inv):
             level1.setdefault(parent, name)
             pid = lookup.get(parent)
             if pid is not None and pid not in banned:
                 one.append((pid, name))
-                if pid not in verified and answer in apply(parent, edits[name]):
-                    verified.add(pid)
+                if answer in apply(parent, edits[name]):
+                    verified.append((pid, name))
     for intermediate, second in list(level1.items())[:400]:   # answer = second(intermediate), intermediate = first(parent)
         for name, inv in inverse.items():
             for parent in apply(intermediate, inv, max_products=200):
                 pid = lookup.get(parent)
                 if pid is not None and pid not in banned and parent != answer:
                     two.setdefault(pid, (name, second))
-    return qidx, one, sorted(verified), [(pid, a, b) for pid, (a, b) in two.items()], len(level1)
+    targets = _tautomers(answer)
+    forward = [(pid, name) for pid, smiles, names in window for name in names if not targets.isdisjoint(apply(smiles, edits[name]))]
+    return qidx, one, verified, [(pid, a, b) for pid, (a, b) in two.items()], len(level1), forward
 
 
 def main():
@@ -98,8 +132,22 @@ def main():
     parser.add_argument("--novel", action="store_true", help="all B queries whose answer has no PubChem deposit record (the class-3 "
                         "yardstick of 2026-10-13) instead of the per-band sample; writes generation_reach_novel.*")
     parser.add_argument("--gen", default=GEN, help="generation run whose list recall is reported next to the ceilings")
+    parser.add_argument("--edit-set", type=int, choices=(1, 2), default=1, help="chem/edits.EDIT_SETS: 1 = the 16 edits, 2 = with the "
+                        "16 additions of 2026-10-13 (their inverses: EXTRA_PAIRS); outputs get the suffix _set2")
     args = parser.parse_args()
     started = time.monotonic()
+    from casmi.chem.edits import EDIT_SETS, edits_for
+    edit_set, edit_list = args.edit_set, EDIT_SETS[args.edit_set]
+    deltas, first_set = {e.name: e.delta for e in edit_list}, {e.name for e in EDIT_SETS[1]}
+    suffix = ("_novel" if args.novel else "") + (f"_set{edit_set}" if edit_set != 1 else "")
+    gen_config = read_json(Path(args.gen) / "config.json")
+    for key, expected in (("m1_run", M1_RUN), ("pubchem_run", PCX)):
+        if Path(gen_config[key]).resolve() != Path(expected).resolve():
+            raise SystemExit(f"{args.gen} used {key} {gen_config[key]}; this probe reads {expected}")
+    channel = gen_config["channel"]
+    run_set, top_analogs, top_parents = int(channel.get("edit_set", 1)), int(channel["top_analogs"]), int(channel.get("top_parents", 0))
+    print(f"edit set {edit_set} ({len(edit_list)} edits); {args.gen}: top {top_analogs} analogs, top {top_parents} mass parents, "
+          f"edit set {run_set}", flush=True)
     workers = args.workers or max(1, available_cpus() - 2)
     dirs = {k: Path(v) for k, v in read_json(Path(M1_RUN) / "stage1.json")["dirs"].items()}
     pool = pd.read_parquet(dirs["pool"] / "pool.parquet", columns=["official_key", "output_smiles"])
@@ -130,32 +178,33 @@ def main():
     members = structures.groupby("component_id").official_key.apply(set)
     pool_id_of = pd.Series(np.arange(len(pool)), index=pool.official_key.to_numpy())
     pool_id_of = pool_id_of[~pool_id_of.index.duplicated()]
-    tasks = []
+    banned_of, hidden_of = {}, {}
     for r in sample.itertuples(index=False):
         keys = members.get(component.get(r.official_key), {r.official_key}) | {r.official_key}
-        banned = frozenset(pool_id_of.reindex(list(keys)).dropna().astype(np.int64).tolist())
-        tasks.append((int(r.qidx), canonical[int(r.answer_pool_id)], banned))
+        banned_of[int(r.qidx)] = frozenset(pool_id_of.reindex(list(keys)).dropna().astype(np.int64).tolist())
+        run_keys = members.get(r.component_id, {r.official_key})   # the generation run's hidden component (generation_cv.py)
+        hidden_of[int(r.qidx)] = pool_id_of.reindex(list(run_keys)).dropna().astype(np.int64).to_numpy()
     analogs = pd.read_parquet(Path(M1_RUN) / "analogs.parquet", columns=["qidx", "pool_id", "sim"])
     analogs = analogs[analogs.qidx.isin(sample.qidx)]
     analog_rank = {}
     for k, g in analogs.groupby("qidx"):
         order = np.argsort(-g.sim.to_numpy(), kind="stable")
         analog_rank[k] = dict(zip(g.pool_id.to_numpy()[order].tolist(), range(1, len(g) + 1)))
-    from casmi.chem.edits import EDITS
     from casmi.ranker.features import analog_features
+    from casmi.retrieval.generation import mass_parents
     from casmi.retrieval.m1 import m2_candidate_scores
+    from casmi.retrieval.rank import neutral_mass
     mass = pd.read_parquet(dirs["pool"] / "pool.parquet", columns=["exact_mass"]).exact_mass.to_numpy()
     ecfp, maccs = np.load(dirs["pool"] / "ecfp4_2048.npy", mmap_mode="r"), np.load(dirs["pool"] / "maccs167.npy", mmap_mode="r")
     logits = np.load(Path(PCX) / "logits.npy", mmap_mode="r")
     analog_of = {k: (g.pool_id.to_numpy(np.int64), g.sim.to_numpy(np.float32)) for k, g in analogs.groupby("qidx")}
     answer_mass = dict(zip(sample.qidx.astype(int), mass[sample.answer_pool_id.to_numpy(np.int64)]))
-    banned_of = {t[0]: t[2] for t in tasks}
 
     def parent_ranks(qidx, verified):
         """(number of mass-compatible pool structures, best rank of a verified parent by M2, by G, by the rank sum)."""
         m = answer_mass[qidx]
         ids = np.unique(np.concatenate([np.arange(np.searchsorted(mass, (m - e.delta) * (1 - 1e-5), "left"),
-                                                  np.searchsorted(mass, (m - e.delta) * (1 + 1e-5), "right")) for e in EDITS]))
+                                                  np.searchsorted(mass, (m - e.delta) * (1 + 1e-5), "right")) for e in edit_list]))
         ids = ids[~np.isin(ids, list(banned_of[qidx]))]
         if not len(ids) or not verified:
             return len(ids), 0, 0, 0
@@ -168,26 +217,71 @@ def main():
         hit = np.isin(ids, verified)
         return len(ids), int(r_m2[hit].min()), int(r_g[hit].min()), int(r_mix[hit].min())
 
+    # Listing audit: the run's own parents and the forward window, from the query's observed neutral masses (generation_cv.py).
+    spectra = pd.read_parquet(dirs["library"] / "spectra.parquet", columns=["precursor_mz", "adduct"])
+    precursor, adduct = spectra.precursor_mz.to_numpy(), spectra.adduct.to_numpy()
+    cv_rows = pd.read_parquet(dirs["cv"] / "queries.parquet", columns=["query_id", "row_ids"]).set_index("query_id").row_ids
+    empty = (np.empty(0, np.int64), np.empty(0, np.float32))
+    tasks, audit = [], {}
+    for r in sample.itertuples(index=False):
+        qidx = int(r.qidx)
+        masses = np.asarray([neutral_mass(precursor[i], adduct[i])[0] for i in np.asarray(cv_rows[r.query_id], np.int64)], np.float64)
+        bundle = masses[np.isfinite(masses) & (masses > 0)]
+        a_ids, a_sim = analog_of.get(qidx, empty)
+        row_logits = np.asarray(logits[qidx], np.float32)
+        order = mass_parents(bundle, row_logits, a_ids, a_sim, mass, ecfp, maccs, len(mass), 10.0, hidden_of[qidx], edit_set)[0]
+        run_mass = order[:top_parents] if run_set == edit_set else \
+            mass_parents(bundle, row_logits, a_ids, a_sim, mass, ecfp, maccs, top_parents, 10.0, hidden_of[qidx], run_set)[0]
+        top_a = a_ids[np.argsort(-a_sim.astype(np.float64), kind="stable")[:top_analogs]]
+        window = []
+        for pid in order.tolist():
+            names = sorted({e.name for m in bundle for e in edits_for(m - mass[pid], m * 1e-5, edit_set)})
+            if names and canonical[pid] is not None:
+                window.append((pid, canonical[pid], tuple(names)))
+        ppm = float((np.abs(answer_mass[qidx] - bundle) / bundle * 1e6).min()) if len(bundle) else float("inf")
+        audit[qidx] = (dict(zip(order.tolist(), range(1, len(order) + 1))), set(top_a.tolist()), set(run_mass.tolist()), ppm,
+                       len(set(hidden_of[qidx].tolist()) ^ set(banned_of[qidx])))
+        tasks.append((qidx, canonical[int(r.answer_pool_id)], banned_of[qidx], window))
+    print(f"windows: median {np.median([len(t[3]) for t in tasks]):.0f} structures; {(time.monotonic() - started) / 60:.1f} min", flush=True)
+
     rows = []
-    with concurrent.futures.ProcessPoolExecutor(workers, mp_context=context, initializer=_init, initargs=(lookup,)) as ex:
-        for k, (qidx, one, verified, two, n_level1) in enumerate(ex.map(_reach, tasks, chunksize=8), 1):
+    with concurrent.futures.ProcessPoolExecutor(workers, mp_context=context, initializer=_init, initargs=(lookup, edit_set)) as ex:
+        for k, (qidx, one, verified, two, n_level1, forward) in enumerate(ex.map(_reach, tasks, chunksize=4), 1):
             rank = analog_rank.get(qidx, {})
+            verified_ids = sorted({pid for pid, _ in verified})
             one_ids, two_ids = {pid for pid, _ in one}, {pid for pid, _, _ in two}
-            best1 = min((rank.get(pid, 10 ** 6) for pid in verified), default=0)
+            best1 = min((rank.get(pid, 10 ** 6) for pid in verified_ids), default=0)
             best2 = min((rank.get(pid, 10 ** 6) for pid in two_ids), default=0)
-            neutral = [pid for pid, a, b in two if PAIRS.get(a) == b or PAIRS.get(b) == a]
-            n_window, rank_m2, rank_g, rank_mix = parent_ranks(qidx, verified)
+            neutral = [pid for pid, a, b in two if abs(deltas[a] + deltas[b]) < 1e-3]
+            n_window, rank_m2, rank_g, rank_mix = parent_ranks(qidx, verified_ids)
+            window_rank, top_a, run_mass, ppm, hidden_diff = audit[qidx]
+            fwd_ids, fwd_names = {pid for pid, _ in forward}, {name for _, name in forward}
             rows.append({"qidx": qidx, "level1": n_level1, "parent_window": n_window, "parent_rank_m2": rank_m2, "parent_rank_g": rank_g,
-                         "parent_rank_mix": rank_mix, "one_pool": len(one_ids), "one_verified": len(verified), "one_best_analog_rank": best1,
+                         "parent_rank_mix": rank_mix, "one_pool": len(one_ids), "one_verified": len(verified_ids), "one_best_analog_rank": best1,
                          "two_pool": len(two_ids), "two_best_analog_rank": best2, "two_neutral": len(set(neutral)),
-                         "one_edits": ",".join(sorted({name for pid, name in one if pid in verified}))})
-            if k % 200 == 0 or k == len(tasks):
+                         "one_edits": ",".join(sorted({name for _, name in verified})), "one_parent_ids": ",".join(map(str, verified_ids)),
+                         "answer_ppm": ppm, "hidden_diff": hidden_diff, "fwd_window": len(window_rank), "fwd_parents": len(fwd_ids),
+                         "fwd_first_set": bool(fwd_names & first_set), "fwd_rank": min((window_rank[p] for p in fwd_ids), default=0),
+                         "fwd_top_analogs": bool(fwd_ids & top_a), "fwd_top_parents": bool(fwd_ids & run_mass),
+                         "fwd_edits": ",".join(sorted(fwd_names)),
+                         "fwd_pairs": ";".join(f"{p}:{n}:{window_rank[p]}{':A' if p in top_a else ''}{':M' if p in run_mass else ''}"
+                                               for p, n in sorted(forward))})
+            if k % 50 == 0 or k == len(tasks):
                 print(f"{k}/{len(tasks)} answers; {(time.monotonic() - started) / 60:.1f} min", flush=True)
     res = sample[["qidx", "band", "maxT", "w", "gen_listed", "answer_list_rank"]].merge(pd.DataFrame(rows), on="qidx")
     probes = Path("runs/probes")
     probes.mkdir(parents=True, exist_ok=True)
-    res.to_parquet(probes / f"generation_reach{'_novel' if args.novel else ''}.parquet", index=False)
-    columns = {"listed by the run (1 edit, top 20 analogs)": res.answer_list_rank > 0,
+    res.to_parquet(probes / f"generation_reach{suffix}.parquet", index=False)
+
+    def cells(flag):
+        shares = [float(flag[res.band == b].mean()) for b in LABELS]
+        weighted = float(np.average(flag, weights=res.w)) if res.w.sum() > 0 else float("nan")
+        return " | ".join(f"{s:.3f}" for s in shares) + f" | {float(flag.mean()):.3f} ({int(flag.sum())}) | {weighted:.3f} | " \
+            f"**{sum(proxy.get(b, 0.0) * s for b, s in zip(LABELS, shares)):.3f}** |"
+
+    head = " | ".join(LABELS) + " | all (n) | density-weighted | test-proxy weighted |"
+    listed = res.answer_list_rank > 0
+    columns = {"listed by the run": listed,
                "1 edit: parent in top 20 analogs": (res.one_best_analog_rank > 0) & (res.one_best_analog_rank <= 20),
                "1 edit: parent in the 300 analogs": (res.one_best_analog_rank > 0) & (res.one_best_analog_rank <= 300),
                "1 edit: parent anywhere in the pool": res.one_verified > 0,
@@ -196,27 +290,46 @@ def main():
                "2 edits: parent anywhere in the pool": res.two_pool > 0,
                "of which a moved substituent (mass-neutral pair)": res.two_neutral > 0,
                "1 or 2 edits, anywhere in the pool": (res.one_verified > 0) | (res.two_pool > 0)}
+    what = "whose answer has no PubChem deposit record" if args.novel else "sampled per maxT band (the C_gen twins' base queries)"
     lines = ["# Class-3 generator: reachability of the answers by edits of pool structures", "",
-             f"{len(res):,} B queries of {GEN} sampled per maxT band (the C_gen twins' base queries). Share of answers with a parent "
+             f"{len(res):,} B queries of {args.gen} {what}; edit set {edit_set} ({len(edit_list)} edits). Share of answers with a parent "
              "structure one / two edits away (chem/edits.py and the inverses of its edits), by where the parent is. One-edit hits are "
              "verified forwards with the generator's apply(); two-edit hits are found backwards only (an upper bound). The answer's "
-             "leakage component is excluded from the parents.", "",
-             "| | " + " | ".join(LABELS) + " | test-proxy weighted |", "|---|" + "---:|" * (len(LABELS) + 1)]
-    for name, flag in columns.items():
-        shares = [float(flag[res.band == b].mean()) for b in LABELS]
-        lines.append(f"| {name} | " + " | ".join(f"{s:.3f}" for s in shares) + f" | **{sum(proxy.get(b, 0.0) * s for b, s in zip(LABELS, shares)):.3f}** |")
+             "leakage component is excluded from the parents. Density-weighted: the answers' analog-density weights (w_B_all).", "",
+             "| | " + head, "|---|" + "---:|" * (len(LABELS) + 3)]
+    lines += [f"| {name} | " + cells(flag) for name, flag in columns.items()]
+    fwd, edited = res.fwd_parents > 0, res.fwd_top_analogs | res.fwd_top_parents
+    audit_rows = {"listed by the run": listed, "1 edit, forwards: parent in the mass window": fwd}
+    if edit_set != 1:
+        audit_rows.update({"... by an edit of the first set": res.fwd_first_set, "... by the second set only": fwd & ~res.fwd_first_set})
+    audit_rows.update({f"parent among the run's top {top_analogs} analogs": res.fwd_top_analogs,
+                       f"parent among the run's top {top_parents} mass parents": res.fwd_top_parents,
+                       "parent edited by the run": edited, "parent edited, answer not listed": edited & ~listed,
+                       "parent in the window, not edited": fwd & ~edited, "listed, no forward parent (check)": listed & ~fwd})
+    lines += ["", f"## Listing audit: the run's own parents (top {top_analogs} analogs, top {top_parents} mass parents of edit set {run_set})", "",
+              "Forwards: every pool structure of the mass window (observed neutral masses ±10 ppm minus an edit's mass change) edited "
+              "with the edits its mass difference selects; a hit is the answer or one of its tautomers (stereo-free canonical SMILES). "
+              f"Answers whose observed masses are all more than 10 ppm from the answer's: {int((res.answer_ppm > 10).sum())}; "
+              f"hidden-component mismatches with the probe's exclusion: {int((res.hidden_diff > 0).sum())}.", "",
+              "| | " + head, "|---|" + "---:|" * (len(LABELS) + 3)]
+    lines += [f"| {name} | " + cells(flag) for name, flag in audit_rows.items()]
+    missed = res[fwd & ~listed]
+    lines += ["", f"Not listed with a parent in the window: {len(missed)}; best rank of the parent in the window's order <= 100 / 300 / "
+              f"1000: {int((missed.fwd_rank <= 100).sum())} / {int((missed.fwd_rank <= 300).sum())} / {int((missed.fwd_rank <= 1000).sum())}."]
     lines += ["", f"## One-edit parents among all mass-compatible pool structures (median {res.parent_window.median():.0f} per answer)", "",
-              "Share of answers whose best verified one-edit parent ranks within the top K of the mass-compatible pool structures.", "",
-              "| ranking of the possible parents | K | " + " | ".join(LABELS) + " | test-proxy weighted |", "|---|---:|" + "---:|" * (len(LABELS) + 1)]
-    for name, column in (("M2 score", "parent_rank_m2"), ("analog score G", "parent_rank_g"), ("rank sum of M2 and G", "parent_rank_mix")):
-        for k in (20, 50, 100, 300):
-            flag = (res[column] > 0) & (res[column] <= k)
-            shares = [float(flag[res.band == b].mean()) for b in LABELS]
-            lines.append(f"| {name} | {k} | " + " | ".join(f"{x:.3f}" for x in shares) + f" | **{sum(proxy.get(b, 0.0) * x for b, x in zip(LABELS, shares)):.3f}** |")
+              "Share of answers whose best verified one-edit parent ranks within the top K of the mass-compatible pool structures "
+              "(the last ranking: the forward parents in the run's own order, observed masses).", "",
+              "| ranking of the possible parents | K | " + head, "|---|---:|" + "---:|" * (len(LABELS) + 3)]
+    for name, column in (("M2 score", "parent_rank_m2"), ("analog score G", "parent_rank_g"), ("rank sum of M2 and G", "parent_rank_mix"),
+                         ("mass_parents order (forwards)", "fwd_rank")):
+        for k in (20, 50, 100, 300, 1000):
+            lines.append(f"| {name} | {k} | " + cells((res[column] > 0) & (res[column] <= k)))
     edits = res.one_edits[res.one_edits != ""].str.split(",").explode().value_counts()
-    lines += ["", "One-edit hits by edit (answers): " + ", ".join(f"{k} {v}" for k, v in edits.items()), "",
+    forward_edits = res.fwd_edits[res.fwd_edits != ""].str.split(",").explode().value_counts()
+    lines += ["", "One-edit hits by edit (answers, backwards): " + ", ".join(f"{k} {v}" for k, v in edits.items()), "",
+              "One-edit hits by edit (answers, forwards): " + ", ".join(f"{k} {v}" for k, v in forward_edits.items()), "",
               f"Median number of distinct one-step precursors of an answer: {res.level1.median():.0f}. Total {(time.monotonic() - started) / 60:.1f} min."]
-    (probes / f"generation_reach{'_novel' if args.novel else ''}.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (probes / f"generation_reach{suffix}.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines), flush=True)
 
 
