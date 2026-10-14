@@ -85,12 +85,19 @@ def main():
                                             "generated_queries": args.generated_queries,
                                             "m1_run": str(m1_run), "max_queries": args.max_queries, "base": args.base,
                                             **run_cv.git_state()})
+    append_mode, copy_generated = False, False
     if args.base:
         base_config = read_json(Path(args.base) / "config.json")
         same = lambda x, y: Path(x).resolve() == Path(y).resolve()  # noqa: E731
-        if ({int(k) for k in base_config["models"]} != set(models) or not all(same(base_config["models"][str(k)], v) for k, v in models.items())
-                or not same(base_config["pubchem_run"], pc_run) or not args.generated_run):
-            raise SystemExit("--base needs --generated-run and a run of the same fold models and PubChem run")
+        if {int(k) for k in base_config["models"]} != set(models) or not all(same(base_config["models"][str(k)], v) for k, v in models.items()):
+            raise SystemExit("--base needs a run of the same fold models")
+        if pc_config.get("append_to") and same(base_config["pubchem_run"], pc_config["append_to"]):
+            # the PubChem run appends popularity picks to the base's (pubchem_cv.py --append-to): the base's rows are copied
+            # (old pc_ids are unchanged), the appended rows are scored; generated rows too unless the generation run is the same
+            append_mode = True
+            copy_generated = bool(args.generated_run) and bool(base_config.get("generated_run")) and same(base_config["generated_run"], args.generated_run)
+        elif not same(base_config["pubchem_run"], pc_run) or not args.generated_run:
+            raise SystemExit("--base needs --generated-run and a run of the same PubChem run (or the run an --append-to run extends)")
     dirs = {k: Path(v) for k, v in read_json(m1_run / "stage1.json")["dirs"].items()}
     queries = pd.read_parquet(m1_run / "queries.parquet", columns=["qidx", "query_id", "fold", "view"])
     queries = queries[queries.fold.isin(list(models))]
@@ -118,13 +125,28 @@ def main():
     pool_bits = None if gnn or args.base else unpack_fingerprints(np.load(dirs["pool"] / "ecfp4_2048.npy"), np.load(dirs["pool"] / "maccs167.npy"))   # host memory
     pool_formula, pool_smiles = pool.formula.to_numpy(), pool.output_smiles.to_numpy()
     sources = []
+    if append_mode:
+        base_scores = pd.read_parquet(Path(args.base) / "scores.parquet")
+        old_struct = pd.read_parquet(Path(pc_config["append_to"]) / "structures.parquet", columns=["pc_id", "official_key"]).sort_values("pc_id")
+        pc_struct = pd.read_parquet(pc_run / "structures.parquet", columns=["pc_id", "formula", "ecfp", "maccs", "output_smiles", "official_key"]).sort_values("pc_id")
+        if not (pc_struct.official_key.to_numpy()[:len(old_struct)] == old_struct.official_key.to_numpy()).all():
+            raise SystemExit("append: the base PubChem run's structure ids changed")
+        pc = pd.read_parquet(pc_run / "candidates.parquet", columns=["qidx", "pc_id"]).rename(columns={"pc_id": "id"})
+        pc_key = pc.qidx.to_numpy(np.int64) * (1 << 32) + pc.id.to_numpy(np.int64)
+        old = base_scores[base_scores.source == 1]
+        old_key = old.qidx.to_numpy(np.int64) * (1 << 32) + old.id.to_numpy(np.int64)
+        if not np.isin(old_key[np.isin(old.qidx, queries.qidx)], pc_key).all():
+            raise SystemExit("append: rows of the base's PubChem scores are missing from the appended candidate table")
+        new_pc = pc[~np.isin(pc_key, old_key)]
+        print(f"append mode: {len(new_pc):,} new PubChem rows to score; {len(old):,} copied", flush=True)
+        sources.append((1, new_pc, None if gnn else _bits(pc_struct), pc_struct.formula.to_numpy(), pc_struct.output_smiles.to_numpy()))
     if not args.base:
         cand = pd.read_parquet(m1_run / "candidates.parquet", columns=["qidx", "pool_id"])
         sources.append((0, cand.rename(columns={"pool_id": "id"}), None, None, None))
         pc = pd.read_parquet(pc_run / "candidates.parquet", columns=["qidx", "pc_id"]).rename(columns={"pc_id": "id"})
         pc_struct = pd.read_parquet(pc_run / "structures.parquet", columns=["pc_id", "formula", "ecfp", "maccs", "output_smiles"]).sort_values("pc_id")
         sources.append((1, pc, None if gnn else _bits(pc_struct), pc_struct.formula.to_numpy(), pc_struct.output_smiles.to_numpy()))
-    if args.generated_run:
+    if args.generated_run and not copy_generated:
         gen_run = Path(args.generated_run)
         gen = pd.read_parquet(gen_run / "candidates.parquet", columns=["qidx", "gen_id"]).rename(columns={"gen_id": "id"})
         gen_struct = pd.read_parquet(gen_run / "structures.parquet", columns=["gen_id", "formula", "ecfp", "maccs", "output_smiles"]).sort_values("gen_id")
@@ -212,7 +234,12 @@ def main():
             if done % 1000 < args.group or done == len(fold_q):
                 print(f"fold {fold}: {done:,}/{len(fold_q):,} queries; {(time.monotonic() - t) / 60:.1f} min", flush=True)
     scores = pd.concat(results, ignore_index=True)
-    if args.base:
+    if append_mode:
+        keep = base_scores.source.isin([0, 1, 2] if copy_generated else [0, 1])
+        scores = pd.concat([base_scores[keep & base_scores.qidx.isin(queries.qidx)], scores], ignore_index=True)
+        if scores.duplicated(["qidx", "source", "id"]).any():
+            raise SystemExit("append: duplicated score rows")
+    elif args.base:
         base = pd.read_parquet(Path(args.base) / "scores.parquet")
         scores = pd.concat([base[base.source != 2], scores], ignore_index=True)
     scores.to_parquet(out / "scores.parquet", index=False)
