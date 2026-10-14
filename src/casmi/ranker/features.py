@@ -36,6 +36,10 @@ from ..retrieval.fusion import tanimoto_packed
 PUBCHEM_FEATURES = ["pubchem", "g_gap_src", "g_rank_src", "m2_gap_src", "m2_rank_src"]
 # With generated candidates only (train_m3.py --generated): their source feature and edit features (0 for other rows).
 GENERATED_FEATURES = ["generated", "gen_sim", "gen_rank", "gen_edit"]
+# Multiplicity (train_m3.py --gen-parents): how many distinct parents yield the generated product (0 for other rows). A class-3
+# answer's relatives in the pool each reach it by one edit, a wrong-site product usually comes from one parent: 68% of the
+# subset's generated B answers have more than one parent against 2.9% of all products (2026-10-14).
+GEN_PARENT_FEATURES = ["gen_parents"]
 # With forward-model scores (train_m3.py --forward; models/forward.py ForwardScorer): the bundle's peak-marginal
 # log-likelihood under the candidate's predicted spectrum and the matched cosine, with ranks / gaps within the
 # query and within the candidate's source. They score the candidate's own structure and formula, so they apply

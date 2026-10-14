@@ -26,6 +26,8 @@ GEN_TWIN_OFFSET = 20_000_000
 AX_OFFSET = 30_000_000
 POOL_ROW_COLUMNS = ["qidx", "pool_id", "s_lib", "mass_ppm", "in_lib", "is_answer", "m2"]
 GEN_ROW_COLUMNS = ["gen_sim", "gen_rank", "gen_edit"]
+# Carried when the generation run has them (newer runs): gen_parents = distinct parents that yield the product.
+GEN_EXTRA_COLUMNS = ["gen_parents"]
 
 
 def _packed(structures):
@@ -51,7 +53,7 @@ def pubchem_rows(pc, n_pool, id_column="pc_id"):
                          "s_lib": np.zeros(len(pc), np.float32), "mass_ppm": pc.mass_ppm.to_numpy(np.float64),
                          "in_lib": np.zeros(len(pc), bool), "is_answer": pc.is_answer.to_numpy(bool),
                          "m2": pc.m2.to_numpy(np.float32)})
-    for column in GEN_ROW_COLUMNS:
+    for column in GEN_ROW_COLUMNS + GEN_EXTRA_COLUMNS:
         if column in pc:
             rows[column] = pc[column].to_numpy(np.float32)
     return rows
@@ -62,11 +64,12 @@ def merge_candidates(pool_rows, pc_rows, gen_rows=None):
     frames = [pool_rows[POOL_ROW_COLUMNS].astype({"qidx": np.int64, "pool_id": np.int64})]
     if len(pc_rows):
         frames.append(pc_rows[POOL_ROW_COLUMNS])
+    extra = [c for c in GEN_EXTRA_COLUMNS if gen_rows is not None and c in gen_rows]
     if gen_rows is not None and len(gen_rows):
-        frames.append(gen_rows[POOL_ROW_COLUMNS + GEN_ROW_COLUMNS])
+        frames.append(gen_rows[POOL_ROW_COLUMNS + GEN_ROW_COLUMNS + extra])
     merged = pd.concat(frames, ignore_index=True).sort_values("qidx", kind="stable").reset_index(drop=True)
     if gen_rows is not None:
-        merged[GEN_ROW_COLUMNS] = merged.reindex(columns=GEN_ROW_COLUMNS).fillna(0.0).astype(np.float32)
+        merged[GEN_ROW_COLUMNS + extra] = merged.reindex(columns=GEN_ROW_COLUMNS + extra).fillna(0.0).astype(np.float32)
     return merged
 
 

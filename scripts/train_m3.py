@@ -41,7 +41,7 @@ from casmi.chem.pool import load_pool
 from casmi.evaluation.views import SELECT_F1, SELECT_F2, SELECT_F3, attach_density, markdown, markdown_paired, paired, report
 from casmi.data.library import Library
 from casmi.ranker.features import (CONSENSUS_BASES, CONSENSUS_FEATURES, FEATURES, FORWARD_FEATURES, FRAGMENT_FEATURES,
-                                   GENERATED_FEATURES, MATCH_FEATURES, POPULARITY_FEATURES, PUBCHEM_FEATURES, REFERENCE_FEATURES, SOURCE_FEATURES, X3_DROPPED,
+                                   GENERATED_FEATURES, GEN_PARENT_FEATURES, MATCH_FEATURES, POPULARITY_FEATURES, PUBCHEM_FEATURES, REFERENCE_FEATURES, SOURCE_FEATURES, X3_DROPPED,
                                    add_consensus_features, add_forward_features, add_fragment_features, add_popularity_features,
                                    add_reference_features, add_source_features, apply_x3, build_features, forward_feature_names)
 from casmi.ranker.pubchem import (AX_OFFSET, GEN_TWIN_OFFSET, TWIN_OFFSET, class1_twins, extended_pool, merge_candidates,
@@ -268,6 +268,8 @@ def main():
     parser.add_argument("--source-features", action="store_true", help="adds SOURCE_FEATURES: forward / fragment scores relative to the "
                         "best known (pool, PubChem) candidate and among candidates without library spectra, sibling products "
                         "(needs two --forward runs, --fragments and --generated)")
+    parser.add_argument("--gen-parents", action="store_true", help="adds GEN_PARENT_FEATURES: the number of distinct parents that "
+                        "yield a generated product (needs --generated with a run that records gen_parents)")
     parser.add_argument("--consensus", action="store_true", help="adds CONSENSUS_FEATURES: mean Tanimoto to the query's best other "
                         "candidates by the forward scores and the M2 score")
     parser.add_argument("--class1-twins", help="scripts/class1_twins.py run: view A_x, class-1 twins of the B queries whose answer has "
@@ -335,6 +337,10 @@ def main():
         if len(forward_runs) < 2 or not args.fragments or not args.generated:
             raise SystemExit("--source-features needs two --forward runs, --fragments and --generated")
         used += [f for f in SOURCE_FEATURES if f not in dropped]
+    if args.gen_parents:
+        if not args.generated:
+            raise SystemExit("--gen-parents needs --generated")
+        used += [f for f in GEN_PARENT_FEATURES if f not in dropped]
     if args.consensus:   # only the bases this run has (cons_gfwd needs a second forward run, cons_m2 an M2 run)
         have = set(all_forward) | ({"m2"} if args.m2_run else set())
         available = [name for name, column in CONSENSUS_BASES if column in have] + (["cons_gfwd_gap"] if "gfwd_ll" in have else [])
@@ -419,7 +425,7 @@ def main():
     queries = queries.sort_values("qidx").reset_index(drop=True)
     features = pd.read_parquet(cache) if cache.is_file() and not args.sample_queries else None
     late = (set(all_forward) | set(POPULARITY_FEATURES) | set(FRAGMENT_FEATURES) | set(REFERENCE_FEATURES) | set(CONSENSUS_FEATURES)
-            | set(SOURCE_FEATURES) | set(MATCH_FEATURES))   # these join after the cache
+            | set(SOURCE_FEATURES) | set(MATCH_FEATURES) | set(GEN_PARENT_FEATURES))   # these join after the cache
     cached_features = [f for f in used if f not in late]
     if features is not None and not set(cached_features) <= set(features.columns):
         log("Feature cache lacks", sorted(set(cached_features) - set(features.columns)), "- recomputing:", cache)
@@ -434,6 +440,10 @@ def main():
             features.to_parquet(cache, index=False)
         log(f"Features: {len(features):,} rows in {(time.monotonic() - started) / 60:.1f} min")
     features["is_answer"] = merged.is_answer.to_numpy()
+    if args.gen_parents:
+        if "gen_parents" not in merged:
+            raise SystemExit(f"--gen-parents: the generation run {gen_run} does not record gen_parents")
+        features["gen_parents"] = merged.gen_parents.to_numpy(np.float32)
     reference_alt = None
     if args.reference_predict and not args.reference:
         raise SystemExit("--reference-predict needs --reference")
