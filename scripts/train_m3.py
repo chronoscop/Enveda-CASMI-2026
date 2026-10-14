@@ -41,7 +41,7 @@ from casmi.chem.pool import load_pool
 from casmi.evaluation.views import SELECT_F1, SELECT_F2, SELECT_F3, attach_density, markdown, markdown_paired, paired, report
 from casmi.data.library import Library
 from casmi.ranker.features import (CONSENSUS_BASES, CONSENSUS_FEATURES, FEATURES, FORWARD_FEATURES, FRAGMENT_FEATURES,
-                                   GENERATED_FEATURES, GEN_PARENT_FEATURES, MATCH_FEATURES, POPULARITY_FEATURES, PUBCHEM_FEATURES, REFERENCE_FEATURES, SOURCE_FEATURES, X3_DROPPED,
+                                   FAMILY_FEATURES, GENERATED_FEATURES, GEN_PARENT_FEATURES, MATCH_FEATURES, POPULARITY_FEATURES, PUBCHEM_FEATURES, REFERENCE_FEATURES, SOURCE_FEATURES, X3_DROPPED,
                                    add_consensus_features, add_forward_features, add_fragment_features, add_popularity_features,
                                    add_reference_features, add_source_features, apply_x3, build_features, forward_feature_names)
 from casmi.ranker.pubchem import (AX_OFFSET, GEN_TWIN_OFFSET, TWIN_OFFSET, class1_twins, extended_pool, merge_candidates,
@@ -230,6 +230,43 @@ def gate_ranks(features, queries, used, weights_by_q, oof, has_answer, rounds, o
     return ranks
 
 
+def add_family_features(features, queries, fam_run, gen_run, pool_key, pc_key, gen_key, log):
+    """FAMILY_FEATURES from a generation run made with --count-known (same arguments as the --generated run): per row, the
+    distinct parents of its base query's generator that yield its official key (generated rows: candidates.parquet,
+    known pool structures: known.parquet; PubChem rows take the count of their generated duplicate), 0 otherwise."""
+    fam_config, gen_config = read_json(fam_run / "config.json"), read_json(gen_run / "config.json")
+    if not fam_config.get("count_known") or any(fam_config.get(k) != gen_config.get(k)
+                                                for k in ("channel", "parents", "b_share", "max_queries", "pubchem_run")):
+        raise SystemExit(f"--family: {fam_run} must be made with --count-known and the arguments of {gen_run}")
+    fam = pd.read_parquet(fam_run / "candidates.parquet", columns=["qidx", "gen_id", "gen_parents"])
+    fam_key = pd.read_parquet(fam_run / "structures.parquet", columns=["gen_id", "official_key"]).sort_values("gen_id").official_key.to_numpy(dtype=object)
+    known = pd.read_parquet(fam_run / "known.parquet")
+    count_q = np.concatenate([fam.qidx.to_numpy(np.int64), known.qidx.to_numpy(np.int64)])
+    count_k = np.concatenate([fam_key[fam.gen_id.to_numpy(np.int64)], known.official_key.to_numpy(dtype=object)])
+    count_n = np.concatenate([fam.gen_parents.to_numpy(np.float32), known.n_parents.to_numpy(np.float32)])
+    ext = features.pool_id.to_numpy(np.int64)
+    n_pool, n_pc = len(pool_key), len(pc_key)
+    keys = np.empty(len(features), dtype=object)
+    for mask, table, offset in ((ext < n_pool, pool_key, 0), ((ext >= n_pool) & (ext < n_pool + n_pc), pc_key, n_pool),
+                                (ext >= n_pool + n_pc, gen_key, n_pool + n_pc)):
+        keys[mask] = table[ext[mask] - offset]
+    codes = pd.Index(pd.unique(np.concatenate([count_k, keys])))
+    combine = lambda q, k: (np.asarray(q, np.int64) << 32) | codes.get_indexer(k).astype(np.int64)  # noqa: E731
+    base_q = queries.set_index("qidx").qidx_base.reindex(features.qidx).to_numpy(np.int64)
+    pos = pd.Index(combine(count_q, count_k)).get_indexer(combine(base_q, keys))
+    n = np.where(pos >= 0, count_n[np.maximum(pos, 0)], 0.0).astype(np.float32)
+    generated = ext >= n_pool + n_pc
+    if "gen_parents" in features and generated.any():
+        same = float(np.mean(features.gen_parents.to_numpy()[generated] == n[generated]))
+        log(f"Family counts equal gen_parents on {same:.4f} of the generated rows")
+    features["fam_parents"] = n
+    grouped = features.groupby("qidx", sort=False).fam_parents
+    features["fam_rank"] = grouped.rank(ascending=False, method="min").astype(np.float32).to_numpy()
+    features["fam_gap"] = (grouped.transform("max") - features.fam_parents).astype(np.float32).to_numpy()
+    by_source = pd.Series(n > 0).groupby(np.where(ext < n_pool, 0, np.where(generated, 2, 1))).mean()
+    log(f"Family counts: rows with a count > 0 by source (pool / PubChem / generated) {by_source.round(4).to_dict()}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--m1-run", required=True)
@@ -270,6 +307,8 @@ def main():
                         "(needs two --forward runs, --fragments and --generated)")
     parser.add_argument("--gen-parents", action="store_true", help="adds GEN_PARENT_FEATURES: the number of distinct parents that "
                         "yield a generated product (needs --generated with a run that records gen_parents)")
+    parser.add_argument("--family", help="a generation run made with --count-known and the --generated run's arguments: adds "
+                        "FAMILY_FEATURES (distinct parents that yield each candidate, generated or known; rank and gap within the query)")
     parser.add_argument("--consensus", action="store_true", help="adds CONSENSUS_FEATURES: mean Tanimoto to the query's best other "
                         "candidates by the forward scores and the M2 score")
     parser.add_argument("--class1-twins", help="scripts/class1_twins.py run: view A_x, class-1 twins of the B queries whose answer has "
@@ -341,6 +380,10 @@ def main():
         if not args.generated:
             raise SystemExit("--gen-parents needs --generated")
         used += [f for f in GEN_PARENT_FEATURES if f not in dropped]
+    if args.family:
+        if not args.generated:
+            raise SystemExit("--family needs --generated")
+        used += [f for f in FAMILY_FEATURES if f not in dropped]
     if args.consensus:   # only the bases this run has (cons_gfwd needs a second forward run, cons_m2 an M2 run)
         have = set(all_forward) | ({"m2"} if args.m2_run else set())
         available = [name for name, column in CONSENSUS_BASES if column in have] + (["cons_gfwd_gap"] if "gfwd_ll" in have else [])
@@ -425,7 +468,7 @@ def main():
     queries = queries.sort_values("qidx").reset_index(drop=True)
     features = pd.read_parquet(cache) if cache.is_file() and not args.sample_queries else None
     late = (set(all_forward) | set(POPULARITY_FEATURES) | set(FRAGMENT_FEATURES) | set(REFERENCE_FEATURES) | set(CONSENSUS_FEATURES)
-            | set(SOURCE_FEATURES) | set(MATCH_FEATURES) | set(GEN_PARENT_FEATURES))   # these join after the cache
+            | set(SOURCE_FEATURES) | set(MATCH_FEATURES) | set(GEN_PARENT_FEATURES) | set(FAMILY_FEATURES))   # these join after the cache
     cached_features = [f for f in used if f not in late]
     if features is not None and not set(cached_features) <= set(features.columns):
         log("Feature cache lacks", sorted(set(cached_features) - set(features.columns)), "- recomputing:", cache)
@@ -444,6 +487,9 @@ def main():
         if "gen_parents" not in merged:
             raise SystemExit(f"--gen-parents: the generation run {gen_run} does not record gen_parents")
         features["gen_parents"] = merged.gen_parents.to_numpy(np.float32)
+    if args.family:
+        add_family_features(features, queries, Path(args.family), gen_run, pool.official_key.to_numpy(dtype=object),
+                            structures.official_key.to_numpy(dtype=object), gen_structures.official_key.to_numpy(dtype=object), log)
     reference_alt = None
     if args.reference_predict and not args.reference:
         raise SystemExit("--reference-predict needs --reference")

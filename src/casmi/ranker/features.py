@@ -40,6 +40,11 @@ GENERATED_FEATURES = ["generated", "gen_sim", "gen_rank", "gen_edit"]
 # answer's relatives in the pool each reach it by one edit, a wrong-site product usually comes from one parent: 68% of the
 # subset's generated B answers have more than one parent against 2.9% of all products (2026-10-14).
 GEN_PARENT_FEATURES = ["gen_parents"]
+# Family consensus for every source (train_m3.py --family; review section 26): the number of distinct parents of the query's
+# generator that yield the candidate, whether it is generated or known (a pool or PubChem structure the parents reach), its
+# rank within the query and its gap to the query's highest count. Symmetric across sources: with gen_parents alone a pool
+# answer has 0 while its generated wrong-site siblings may have more.
+FAMILY_FEATURES = ["fam_parents", "fam_rank", "fam_gap"]
 # With forward-model scores (train_m3.py --forward; models/forward.py ForwardScorer): the bundle's peak-marginal
 # log-likelihood under the candidate's predicted spectrum and the matched cosine, with ranks / gaps within the
 # query and within the candidate's source. They score the candidate's own structure and formula, so they apply

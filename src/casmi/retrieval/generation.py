@@ -96,18 +96,21 @@ class GenerationChannel:
                               exclude_ids, self.edit_set)
         return [pool_smiles[i] for i in ids.tolist()], np.asarray(pool_mass)[ids], g
 
-    def query(self, masses, logits, analog_sims, analog_smiles, analog_masses, exclude_keys=frozenset(), extra_parents=None):
+    def query(self, masses, logits, analog_sims, analog_smiles, analog_masses, exclude_keys=frozenset(), extra_parents=None,
+              count_known=False):
         """Generated candidates of one bundle, best M2 score first: dicts with the structure record fields, m2,
-        mass_ppm, gen_edit (EDIT_CODES), gen_rank (1 = the most similar analog) and gen_sim. analog_*: the bundle's
-        analog structures (any order; the top_analogs most similar are edited); extra_parents (parents_by_mass):
-        structures edited after them, in the given order."""
+        mass_ppm, gen_edit (EDIT_CODES), gen_rank (1 = the most similar analog), gen_sim and gen_parents (distinct parents
+        that yield it). analog_*: the bundle's analog structures (any order; the top_analogs most similar are edited);
+        extra_parents (parents_by_mass): structures edited after them, in the given order. count_known: the diagnostics
+        also map every excluded key (a known structure: pool) that the parents yield inside the mass window to its number
+        of distinct parents ("known"), so known candidates get the same family-consensus count as generated ones."""
         bundle = np.asarray([m for m in np.atleast_1d(masses) if np.isfinite(m) and m > 0], dtype=np.float64)
         order = np.argsort(-np.asarray(analog_sims, np.float64), kind="stable")[:self.top_analogs]
         parents = [(analog_smiles[j], float(analog_masses[j]), float(analog_sims[j])) for j in order.tolist()]
         if extra_parents is not None:
             seen = {p[0] for p in parents}
             parents += [(s, float(m), float(g)) for s, m, g in zip(*extra_parents) if s not in seen]
-        best, makers, n_products = {}, {}, 0   # makers: the parents (by position) that yield each listed product
+        best, makers, known, n_products = {}, {}, {}, 0   # makers: the parents (by position) that yield each listed product
         for rank, (smiles, parent_mass, sim) in enumerate(parents, 1):
             edits = {}
             for mass in bundle:
@@ -118,7 +121,11 @@ class GenerationChannel:
                 for product in apply(editable, edit):
                     n_products += 1
                     rec = self.record(product)
-                    if rec["status"] != "ok" or rec["official_key"] in exclude_keys:
+                    if rec["status"] != "ok":
+                        continue
+                    if rec["official_key"] in exclude_keys:
+                        if count_known and len(bundle) and float((np.abs(rec["exact_mass"] - bundle) / bundle * 1e6).min()) <= self.ppm:
+                            known.setdefault(rec["official_key"], set()).add(rank)
                         continue
                     if rec["official_key"] in best:
                         makers[rec["official_key"]].add(rank)
@@ -131,7 +138,10 @@ class GenerationChannel:
         out = [{**{k: rec[k] for k in RECORD_FIELDS[1:]}, "m2": m2_score(rec, logits), "mass_ppm": ppm, "gen_edit": code,
                 "gen_rank": rank, "gen_sim": sim, "gen_parents": len(makers[rec["official_key"]])} for rec, ppm, code, rank, sim in best.values()]
         out.sort(key=lambda r: (-r["m2"], r["gen_rank"], r["official_key"]))
-        return out, {"analogs": int(len(order)), "parents": len(parents), "products": int(n_products), "listed": len(out)}
+        diagnostics = {"analogs": int(len(order)), "parents": len(parents), "products": int(n_products), "listed": len(out)}
+        if count_known:
+            diagnostics["known"] = {key: len(ranks) for key, ranks in known.items()}
+        return out, diagnostics
 
 
 _RUN = {}

@@ -37,11 +37,12 @@ GEN_COLUMNS = ["qidx", "official_key", "m2", "mass_ppm", "gen_edit", "gen_rank",
                "is_answer", "list_rank"]
 
 
-def _init(pool_dir, channel_config, parents_path=None):
+def _init(pool_dir, channel_config, parents_path=None, count_known=False):
     from casmi.retrieval.generation import GenerationChannel
     from casmi.retrieval.pubchem_channel import init_worker
     init_worker()
     _W["channel"] = GenerationChannel(**channel_config)
+    _W["count_known"] = bool(count_known)
     pool = pd.read_parquet(Path(pool_dir) / "pool.parquet", columns=["official_key", "output_smiles", "exact_mass"])
     _W["keys"] = frozenset(pool.official_key)
     _W["smiles"], _W["mass"] = pool.output_smiles.to_numpy(), pool.exact_mass.to_numpy()
@@ -57,7 +58,7 @@ def _init(pool_dir, channel_config, parents_path=None):
 
 def _chunk(task):
     chunk_id, items = task
-    cand, qrows = [], []
+    cand, qrows, known = [], [], []
     for qidx, masses, logits, analog_ids, analog_sims, allowed, answer_key in items:
         started = time.monotonic()
         ids = np.asarray(analog_ids, np.int64)
@@ -69,7 +70,8 @@ def _chunk(task):
             hidden = [_W["id_of"][k] for k in allowed if k in _W["id_of"]]
             extra = channel.parents_by_mass(masses, logits, ids, analog_sims, _W["smiles"], _W["mass"], _W["ecfp"], _W["maccs"], hidden)
         out, diag = channel.query(masses, logits, analog_sims, _W["smiles"][ids], _W["mass"][ids],
-                                  _Exclude(_W["keys"], frozenset(allowed)), extra)
+                                  _Exclude(_W["keys"], frozenset(allowed)), extra, count_known=_W["count_known"])
+        known += [(qidx, key, n) for key, n in diag.get("known", {}).items()]
         listed = 0
         for position, rec in enumerate(out, 1):
             is_answer = rec["official_key"] == answer_key
@@ -78,7 +80,7 @@ def _chunk(task):
                          "in_answer_component": rec["official_key"] in allowed, "is_answer": is_answer, "list_rank": position})
         qrows.append({"qidx": qidx, "gen_products": diag["products"], "gen_listed": diag["listed"], "answer_list_rank": listed,
                       "seconds": round(time.monotonic() - started, 3)})
-    return chunk_id, cand, qrows
+    return chunk_id, cand, qrows, known
 
 
 def report(out, qres, candidates, structures, density):
@@ -119,6 +121,9 @@ def main():
     parser.add_argument("--parents", help="a scripts/parent_lists.py run: the queries it covers edit the learned ranker's top "
                         "--top-parents parents instead of the M2 + G order (the others keep it)")
     parser.add_argument("--stereo-free", action="store_true", help="edit the parents' stereo-free SMILES (GenerationChannel stereo_free)")
+    parser.add_argument("--count-known", action="store_true", help="also write known.parquet (qidx, official_key, n_parents): the pool "
+                        "structures the parents yield, with their number of distinct parents (family consensus for known candidates; "
+                        "the generated candidates are unchanged)")
     parser.add_argument("--top-parents", type=int, default=0, help="also edit this many mass-compatible pool structures ranked by "
                         "the M2 score and the analog score (retrieval/generation.mass_parents; 0: spectral analogs only)")
     parser.add_argument("--max-queries", type=int, default=0, help="random subset of queries (smoke tests)")
@@ -148,7 +153,7 @@ def main():
     (out / "chunks").mkdir(exist_ok=True)
     write_json_atomic(out / "config.json", {"pubchem_run": str(pc_run), "m1_run": pc_config["m1_run"], "m2_run": pc_config["m2_run"],
                                             "channel": channel_config, "max_queries": args.max_queries, "b_share": args.b_share, "chunk_size": args.chunk_size,
-                                            "parents": args.parents,
+                                            "parents": args.parents, "count_known": args.count_known,
                                             **run_cv.git_state()})
     m1_run = Path(pc_config["m1_run"])
     dirs = {k: Path(v) for k, v in read_json(m1_run / "stage1.json")["dirs"].items()}
@@ -182,24 +187,27 @@ def main():
     print(f"{len(items):,} queries in {len(chunks)} chunks", flush=True)
     workers = args.workers or available_cpus()
     limit_child_threads()
-    cand, qrows = [], []
+    cand, qrows, known = [], [], []
     with concurrent.futures.ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"),
                                                 initializer=_init, initargs=(str(dirs["pool"]), channel_config,
-                                                                             str(Path(args.parents) / "parents.parquet") if args.parents else None)) as ex:
+                                                                             str(Path(args.parents) / "parents.parquet") if args.parents else None,
+                                                                             args.count_known)) as ex:
         done = {int(f.stem) for f in (out / "chunks").glob("*.pkl")}
         for k in sorted(done):
-            c, q = pickle.loads((out / "chunks" / f"{k}.pkl").read_bytes())
+            c, q, *kn = pickle.loads((out / "chunks" / f"{k}.pkl").read_bytes())
             cand += c
             qrows += q
+            known += kn[0] if kn else []
         if done:
             print(f"{len(done)} chunks from the interrupted run", flush=True)
         futures = [ex.submit(_chunk, (k, chunk)) for k, chunk in enumerate(chunks) if k not in done]
         for n, future in enumerate(concurrent.futures.as_completed(futures), len(done) + 1):
-            k, c, q = future.result()
-            (out / "chunks" / f"{k}.tmp").write_bytes(pickle.dumps((c, q), protocol=4))
+            k, c, q, kn = future.result()
+            (out / "chunks" / f"{k}.tmp").write_bytes(pickle.dumps((c, q, kn), protocol=4))
             (out / "chunks" / f"{k}.tmp").rename(out / "chunks" / f"{k}.pkl")
             cand += c
             qrows += q
+            known += kn
             if n % 20 == 0 or n == len(chunks):
                 print(f"chunk {n}/{len(chunks)} done; {(time.monotonic() - started) / 60:.1f} min", flush=True)
     cand = pd.DataFrame(cand, columns=[*GEN_COLUMNS[:2], *STRUCTURE_COLUMNS[1:], *GEN_COLUMNS[2:]]) if cand else \
@@ -215,6 +223,9 @@ def main():
                  "answer_pool_id"]
     qres = queries[meta_cols].merge(pd.DataFrame(qrows), on="qidx").sort_values("qidx").reset_index(drop=True)
     _write_parquet(qres, out / "queries.parquet")
+    if args.count_known:
+        _write_parquet(pd.DataFrame(known, columns=["qidx", "official_key", "n_parents"]).sort_values(["qidx", "official_key"])
+                       .reset_index(drop=True), out / "known.parquet")
     density = pd.read_parquet(m1_run / "answer_density.parquet", columns=["qidx", "w_B_all"]).set_index("qidx").w_B_all
     report(out, qres, candidates, structures, density)
     for f in (out / "chunks").glob("*.pkl"):   # the tables are written: the chunk checkpoints are no longer needed
