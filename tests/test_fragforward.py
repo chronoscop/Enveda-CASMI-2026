@@ -55,3 +55,31 @@ def test_log_likelihood_matches_a_loop():
     assert float(expected[0]) < 0 and torch.isfinite(ll).all()
     ll.sum().backward()   # gradients reach the encoder through the pieces
     assert model.encoder.gate.weight.grad is not None and torch.isfinite(model.encoder.gate.weight.grad).all()
+
+
+def test_detail_many_matches_score_many():
+    from rdkit import Chem
+    from rdkit.Chem.rdMolDescriptors import CalcMolFormula
+    from casmi.models.fragforward import FragForwardScorer
+    torch.manual_seed(0)
+    model = FragForward(n_extra=15 + 3, dim=32, layers=2, frag_dim=16, hidden=32).eval()
+    scorer = FragForwardScorer(model, torch.device("cpu"), batch_pieces=60)   # several chunks
+    smiles = SMILES[:2]
+    structs = [(featurize(s), fragment_sets(s)) for s in smiles]
+    formulas = [CalcMolFormula(Chem.MolFromSmiles(s)) for s in smiles]
+    rng = np.random.default_rng(0)
+    benzoyl = 105.0335   # C7H5O+ of ethyl benzoate: the piece left by cutting the ester's C(=O)-O bond, one hydrogen less
+    spectra = [(np.sort(np.append(rng.uniform(40, 140, 11), benzoyl)), rng.uniform(5, 100, 12), 200.0, "[M+H]+", rng.normal(size=3))
+               for _ in range(2)]
+    empty = (np.array([]), np.array([]), 200.0, "[M+H]+", np.zeros(3))
+    items = [(structs, formulas, spectra), (structs[::-1], formulas[::-1], [spectra[0], empty])]
+    scores, details = scorer.score_many(items), scorer.detail_many(items)
+    assert [len(d) for d in details] == [2, 1]   # the empty spectrum is not usable
+    for (ll, _), records in zip(scores, details):
+        per_spectrum = np.stack([(w * log_q).sum(axis=1) for w, log_q, _, _, _ in records])
+        assert np.allclose(per_spectrum.mean(axis=0), ll, atol=1e-5)
+        for w, log_q, explained, support, bad in records:
+            assert np.isclose(w.sum(), 1.0) and not bad.any() and ((explained > 0) <= support).all()
+    w, _, _, support, _ = details[0][0]
+    peak = int(np.argmin(np.abs(np.sort(spectra[0][0]) - benzoyl)))
+    assert support[0, peak] and not support[1, peak]

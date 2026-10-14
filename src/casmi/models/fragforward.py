@@ -103,11 +103,12 @@ class FragForward(nn.Module):
         lse = top + torch.log(total)
         return row, piece, s - lse[row][:, None], null - lse
 
-    def log_likelihood(self, emb, ion, cond, carrier, peak_row, peak_mz, peak_weight):
+    def log_likelihood(self, emb, ion, cond, carrier, peak_row, peak_mz, peak_weight, detail=False):
         """([R] sum over a row's peaks of weight x log probability, [R] the null's share, [R] the pieces' probability
         within the tolerance of an observed peak). carrier [R] float64: the m/z of a piece's ion minus the piece's mass,
         before the hydrogen shift (carrier_offsets); the peaks' weights sum to 1 within a row; a row without pieces is
-        explained by the null alone."""
+        explained by the null alone. detail: also, per peak, its log probability, the pieces' probability within its
+        tolerance and the number of piece entries there."""
         rows = len(emb)
         row, piece, logp, log_null = self.log_probs(emb, ion, cond)
         with torch.autocast(logp.device.type, enabled=False):
@@ -122,8 +123,8 @@ class FragForward(nn.Module):
             peak_mz = peak_mz.double()
             tolerance = (peak_mz * self.ppm * 1e-6).clamp_min(self.tol_abs)
             base = peak_row.double() * KEY_STEP + peak_mz
-            explained = (cumulative[torch.searchsorted(key, base + tolerance, right=True)]
-                         - cumulative[torch.searchsorted(key, base - tolerance)]).float()
+            hi, lo = torch.searchsorted(key, base + tolerance, right=True), torch.searchsorted(key, base - tolerance)
+            explained = (cumulative[hi] - cumulative[lo]).float()
             # the null's distribution over the row's peaks: softmax of -intensity / tau
             score = -peak_weight.float() / self.null_tau
             top = torch.full((rows,), float("-inf"), device=score.device).scatter_reduce(0, peak_row, score, reduce="amax")
@@ -132,8 +133,11 @@ class FragForward(nn.Module):
             p_null = torch.exp(log_null)
             explained = explained.clamp_min(0.0)
             q = explained + p_null[peak_row] * share
-            ll = torch.zeros(rows, device=q.device).index_add_(0, peak_row, peak_weight.float() * torch.log(q.clamp_min(1e-12)))
+            log_q = torch.log(q.clamp_min(1e-12))
+            ll = torch.zeros(rows, device=q.device).index_add_(0, peak_row, peak_weight.float() * log_q)
             matched = torch.zeros(rows, device=q.device).index_add_(0, peak_row, explained)
+        if detail:
+            return ll, p_null, matched, log_q, explained, hi - lo
         return ll, p_null, matched
 
 
@@ -182,31 +186,36 @@ class FragForwardScorer:
             mz, y = mz[sel], y[sel]
         return mz, y / y.sum()
 
-    @torch.no_grad()
-    def score_many(self, items):
-        """items: list of (structures: list of (featurized graph, fragment set) pairs, n formulas, spectra: list of
-        (mz, intensity, precursor_mz, adduct, cond vector)). Returns a list of (ll, matched probability) numpy arrays."""
+    def _rows(self, items):
+        """Every structure of items embedded once, whatever its spectra, and the rows to score: (embeddings, rows (item,
+        candidate, peaks index, parsed ion, adduct, cond), curated peaks, the structure of each row, usable spectra per
+        item, pieces per structure)."""
         from .graph import FragmentStore, GraphStore
         structs = [pair for it in items for pair in it[0]]
         gstore, fstore = GraphStore([g for g, _ in structs], self.device), FragmentStore([f for _, f in structs], self.device)
         offsets = np.concatenate(([0], np.cumsum([len(it[1]) for it in items])))
         n_pieces = fstore.n_frag.cpu().numpy()
-        with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=self.bf16):   # every structure once, whatever its spectra
+        with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=self.bf16):
             all_emb = FragEmb.cat([self.model.embed(gstore, fstore, torch.arange(a, b, device=self.device))
                                    for a, b in self._slices(n_pieces)]) if structs else None
-        rows, peaks, results = [], [], []   # rows: (item, candidate, peaks index, parsed ion, adduct, cond)
+        rows, peaks, used = [], [], []
         for k, (_, formulas, spectra) in enumerate(items):
-            n = len(formulas)
-            results.append([np.zeros(n), np.zeros(n), np.zeros(n, bool), 0])
+            used.append(0)
             for mz, intensity, precursor, adduct, cond in spectra:
                 pk = self._peaks(mz, intensity, precursor)
                 if pk is None:
                     continue
                 peaks.append(pk)
-                results[k][3] += 1
+                used[k] += 1
                 cond = np.asarray(cond, np.float32)
                 rows += [(k, i, len(peaks) - 1, self._ion(f, adduct), adduct, cond) for i, f in enumerate(formulas)]
-        for a, b in self._slices(n_pieces[[offsets[r[0]] + r[1] for r in rows]] if rows else []):
+        struct = np.asarray([offsets[r[0]] + r[1] for r in rows], np.int64)
+        return all_emb, rows, peaks, struct, used, n_pieces
+
+    def _evaluate(self, prepared, detail=False):
+        """(rows, whether their ion formula could be formed, FragForward.log_likelihood outputs as numpy) per chunk of _rows."""
+        all_emb, rows, peaks, struct, _, n_pieces = prepared
+        for a, b in self._slices(n_pieces[struct] if rows else []):
             chunk = rows[a:b]
             ok = np.array([r[3] is not None for r in chunk])
             ion = torch.as_tensor(np.stack([r[3][0] if r[3] is not None else np.zeros(len(MASSES), np.int64) for r in chunk]),
@@ -218,22 +227,53 @@ class FragForwardScorer:
             peak_row = torch.as_tensor(np.repeat(np.arange(len(chunk)), count), device=self.device)
             peak_mz = torch.as_tensor(np.concatenate([peaks[r[2]][0] for r in chunk]), device=self.device)
             peak_y = torch.as_tensor(np.concatenate([peaks[r[2]][1] for r in chunk]), device=self.device).float()
-            emb = all_emb[torch.as_tensor([offsets[r[0]] + r[1] for r in chunk], device=self.device)]
+            emb = all_emb[torch.as_tensor(struct[a:b], device=self.device)]
             with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=self.bf16):
-                ll, _, matched = self.model.log_likelihood(emb, ion, cond, carrier, peak_row, peak_mz, peak_y)
-            ll, matched = ll.cpu().numpy(), matched.cpu().numpy()
+                out = self.model.log_likelihood(emb, ion, cond, carrier, peak_row, peak_mz, peak_y, detail=detail)
+            yield chunk, ok, [x.cpu().numpy() for x in out]
+
+    @torch.no_grad()
+    def score_many(self, items):
+        """items: list of (structures: list of (featurized graph, fragment set) pairs, n formulas, spectra: list of
+        (mz, intensity, precursor_mz, adduct, cond vector)). Returns a list of (ll, matched probability) numpy arrays."""
+        prepared = self._rows(items)
+        results = [[np.zeros(len(it[1])), np.zeros(len(it[1])), np.zeros(len(it[1]), bool)] for it in items]
+        for chunk, ok, (ll, _, matched) in self._evaluate(prepared):
             for j, r in enumerate(chunk):
                 res = results[r[0]]
                 res[0][r[1]] += ll[j]
                 res[1][r[1]] += matched[j]
                 res[2][r[1]] |= not ok[j]
         out = []
-        for ll_sum, matched_sum, bad, used in results:
+        for (ll_sum, matched_sum, bad), used in zip(results, prepared[4]):
             if not used:
                 out.append((np.zeros(len(ll_sum)), np.zeros(len(ll_sum))))   # no usable spectrum: as ForwardScorer
                 continue
             out.append((np.where(bad, -np.inf, ll_sum / used), np.where(bad, 0.0, matched_sum / used)))
         return out
+
+    @torch.no_grad()
+    def detail_many(self, items):
+        """The per-peak evidence behind score_many (the second stage's diagnostic peaks): per item, one record per usable
+        spectrum, in order: (peak weights [P], log probability of each peak [n, P], the pieces' probability within its
+        tolerance [n, P], whether a piece entry lies within its tolerance [n, P], candidates whose ion formula cannot be
+        formed under the spectrum's adduct [n]). A record's ll of a candidate is weights . log probabilities."""
+        prepared = self._rows(items)
+        peaks = prepared[2]
+        out = [{} for _ in items]
+        for chunk, ok, (_, _, _, log_q, explained, support) in self._evaluate(prepared, detail=True):
+            start = 0
+            for j, (k, i, p, *_rest) in enumerate(chunk):
+                n_peaks = len(peaks[p][0])
+                if p not in out[k]:
+                    m = len(items[k][1])
+                    out[k][p] = (peaks[p][1].astype(np.float32), np.zeros((m, n_peaks), np.float32), np.zeros((m, n_peaks), np.float32),
+                                 np.zeros((m, n_peaks), bool), np.zeros(m, bool))
+                rec = out[k][p]
+                rec[1][i], rec[2][i] = log_q[start:start + n_peaks], explained[start:start + n_peaks]
+                rec[3][i], rec[4][i] = support[start:start + n_peaks] > 0, not ok[j]
+                start += n_peaks
+        return [[spectra[p] for p in sorted(spectra)] for spectra in out]
 
 
 def load_fragforward(run_dir, device, weights="best.pt"):
