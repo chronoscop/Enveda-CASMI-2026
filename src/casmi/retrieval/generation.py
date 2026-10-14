@@ -62,13 +62,30 @@ def mass_parents(masses, logits, analog_ids, analog_sims, pool_mass, pool_ecfp, 
 
 
 class GenerationChannel:
-    def __init__(self, top_analogs=20, ppm=10.0, record_cache=50000, top_parents=0, edit_set=1):
+    def __init__(self, top_analogs=20, ppm=10.0, record_cache=50000, top_parents=0, edit_set=1, stereo_free=False):
+        """stereo_free: edit the parents' stereo-free SMILES (2026-10-14 listing audit: on the stereo SMILES a bracketed
+        stereocentre keeps its hydrogen count, so dehydrogenation / dehydration / alcohol oxidation there fail sanitization
+        and the product is silently dropped; the official identity removes stereo anyway)."""
         self.top_analogs, self.ppm, self.top_parents, self.edit_set = int(top_analogs), float(ppm), int(top_parents), int(edit_set)
+        self.stereo_free = bool(stereo_free)
         self.record = RecordCache(record_cache)
+        self._flat = {}
 
     def config(self):
         return {"top_analogs": self.top_analogs, "ppm": self.ppm, "top_parents": self.top_parents,
-                **({"edit_set": self.edit_set} if self.edit_set != 1 else {})}
+                **({"edit_set": self.edit_set} if self.edit_set != 1 else {}), **({"stereo_free": True} if self.stereo_free else {})}
+
+    def _editable(self, smiles):
+        """The SMILES the edits act on: as stored, or stereo-free (cached)."""
+        if not self.stereo_free or "@" not in smiles and "/" not in smiles and "\\" not in smiles:
+            return smiles
+        if smiles not in self._flat:
+            if len(self._flat) > 200000:
+                self._flat.clear()
+            from rdkit import Chem
+            mol = Chem.MolFromSmiles(smiles)
+            self._flat[smiles] = Chem.MolToSmiles(mol, isomericSmiles=False) if mol is not None else smiles
+        return self._flat[smiles]
 
     def parents_by_mass(self, masses, logits, analog_ids, analog_sims, pool_smiles, pool_mass, pool_ecfp, pool_maccs, exclude_ids=None):
         """query()'s extra_parents: (SMILES, masses, analog scores) of the top_parents mass-compatible pool structures
@@ -96,8 +113,9 @@ class GenerationChannel:
             for mass in bundle:
                 for edit in edits_for(mass - parent_mass, mass * self.ppm * 1e-6, self.edit_set):
                     edits[edit.name] = edit
+            editable = self._editable(smiles)
             for edit in edits.values():
-                for product in apply(smiles, edit):
+                for product in apply(editable, edit):
                     n_products += 1
                     rec = self.record(product)
                     if rec["status"] != "ok" or rec["official_key"] in exclude_keys or rec["official_key"] in best:
