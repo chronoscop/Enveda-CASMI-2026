@@ -3,11 +3,10 @@
 # --count-known (pool structures the parents reach, with their number of distinct parents; generated candidates
 # unchanged, checked against the earlier run), then the prank_gen configuration + --family (fam_parents / fam_rank /
 # fam_gap for pool, PubChem and generated rows), three seeds, against the prank_gen seeds and the old-generator seeds.
-# Starts when the gen_parents chain ends.
+# The generation starts at once (CPU only, independent of pending results); the M3 seeds wait for the k_p and gen_parents chains.
 cd /root/Enveda-CASMI-2026 || exit 1
 source .venv/bin/activate
 log() { echo "[$(TZ=America/Phoenix date +%H:%M:%S)] $*"; }
-while screen -ls | grep -q "[.]gpar[[:space:]]"; do sleep 60; done
 PCX=runs/pcx_20261011T154602Z
 PL=$(grep -m1 "Run directory" runs/logs/prank_lists.log | awk '{print $3}')
 GEN=$(grep -m1 "Run directory" runs/logs/prank_gen_cv.log | awk '{print $3}')
@@ -26,6 +25,8 @@ same = len(a) == len(b) and (a.values == b.values).all()
 print(f"rows {len(a):,} / {len(b):,}; identical (qidx, key, gen_parents, gen_rank, gen_edit): {same}")
 sys.exit(0 if same else 1)
 PY
+log "waiting for the k_p and gen_parents chains (one ranker job at a time)"
+while screen -ls | grep -qE "[.](kpfull|gpar)[[:space:]]"; do sleep 60; done
 FR=$(grep -m1 "Run directory" runs/logs/prank_frag.log | awk '{print $3}')
 F1=$(grep -m1 "Run directory" runs/logs/prank_fwd.log | awk '{print $3}'); F2=$(grep -m1 "Run directory" runs/logs/prank_gfwd.log | awk '{print $3}'); F3=$(grep -m1 "Run directory" runs/logs/prank_ffwd.log | awk '{print $3}')
 AX=$(grep -m1 "Run directory" runs/logs/c1twin_match.log | awk '{print $3}')
