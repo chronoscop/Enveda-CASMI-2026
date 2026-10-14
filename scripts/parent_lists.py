@@ -1,6 +1,7 @@
 #!/usr/bin/env python
-"""Parent lists for the class-3 generator from the learned parent ranker (review sections 20-21; scripts/probes/parent_ltr.py
-measured it: verified parent in the top 100 for 0.357 of the novel answers, density-weighted, against 0.221).
+"""Parent lists for the class-3 generator from the learned parent ranker (review sections 20-23; scripts/probes/parent_ltr.py
+--feasibility measured it: verified parent in the top 100 for 0.373 of the novel answers, density-weighted, against 0.221).
+Features: the shift-aware FragForward scores and the others of parent_rank.py, plus parent_feasibility.py's counts.
 
     python scripts/parent_lists.py --rank subset [--train novel,ltr,subset] [--top 300]
 
@@ -28,6 +29,10 @@ PARAMS = {"objective": "lambdarank", "metric": "ndcg", "ndcg_eval_at": [100], "l
 def load(tag):
     suffix = f"_{tag}" if tag != "novel" else ""
     s = pd.read_parquet(f"runs/probes/parent_rank_scores{suffix}.parquet")
+    feas = pd.read_parquet(f"runs/probes/parent_feasibility{suffix}.parquet")   # scripts/probes/parent_feasibility.py
+    s = s.merge(feas.drop_duplicates(["qidx", "pool_id"]), on=["qidx", "pool_id"], how="left")
+    s["feasible"] = (s.n_products.fillna(0) > 0).astype(float)
+    s["log_products"] = np.log1p(s.n_products.fillna(0))
     q = pd.read_parquet(f"runs/probes/parent_rank{suffix}.parquet", columns=["qidx", "fold", "w"])
     return s, q
 
@@ -42,8 +47,8 @@ def features(s):
         s[c + "_z"] = (v - g[c].transform("mean")) / (g[c].transform("std") + 1e-9)
         s[c + "_r"] = v.groupby(s.qidx).rank(ascending=False, method="min") / g[c].transform("size")
         cols += [c, c + "_z", c + "_r"]
-    s["abs_delta"], s["window"] = s.delta.abs(), g.pool_id.transform("size")
-    return s, cols + ["delta", "abs_delta", "window"]
+    s["abs_delta"], s["window"], s["n_feasible"] = s.delta.abs(), g.pool_id.transform("size"), g.feasible.transform("sum")
+    return s, cols + ["delta", "abs_delta", "window", "n_edits", "log_products", "feasible", "n_feasible"]
 
 
 def main():

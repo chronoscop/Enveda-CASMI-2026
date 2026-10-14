@@ -24,6 +24,7 @@ top --forward-max structures by s_m2 with the forward model of the query's fold 
 worker holds the fold models on the GPU) and the top K by s_f join the list, as the submission does with the final model.
 """
 import argparse
+import shutil
 import concurrent.futures
 import json
 import multiprocessing
@@ -152,6 +153,58 @@ def merge(out, queries, pool_dir, m2_run, old_run=None):
     report(out, qres, candidates, structures, pool_dir, m2_run, int(differs.sum()), old_run)
 
 
+def merge_append(out, base, queries):
+    """Append mode: the base run's tables plus the popularity picks it lacks, as one run with k_p. A pick whose official key is
+    already on the query's base list is that list's row (pass 2 keeps one row per key, and both carry the same M2 score); the
+    rest are appended, new structures get the next pc_ids, and the list order is pass 2's: M2 score, then the pass-1 position
+    (the base picks come before the popularity picks)."""
+    chunks = sorted((out / "chunks").glob("cand_*.parquet"))
+    picks = pd.concat([pd.read_parquet(p) for p in chunks], ignore_index=True)
+    qres = pd.concat([pd.read_parquet(p) for p in sorted((out / "chunks").glob("q_*.parquet"))], ignore_index=True)
+    b_struct = pd.read_parquet(base / "structures.parquet")
+    b_cand = pd.read_parquet(base / "candidates.parquet")
+    b_cand = b_cand[b_cand.qidx.isin(queries.qidx)]   # all of them, unless a smoke test samples queries
+    key_of = pd.Series(b_struct.official_key.to_numpy(), index=b_struct.pc_id.to_numpy())
+    b_cand["official_key"] = key_of.reindex(b_cand.pc_id).to_numpy()
+    on_list = set(zip(b_cand.qidx.to_numpy(), b_cand.official_key.to_numpy()))
+    new = picks[[(q, k) not in on_list for q, k in zip(picks.qidx.to_numpy(), picks.official_key.to_numpy())]].copy()
+    fresh = new.drop_duplicates("official_key")
+    fresh = fresh[~fresh.official_key.isin(b_struct.official_key)]
+    new_struct = fresh[STRUCTURE_COLUMNS].assign(pc_id=np.arange(len(b_struct), len(b_struct) + len(fresh), dtype=np.int64),
+                                                 cid=fresh.cid.to_numpy())
+    structures = pd.concat([b_struct, new_struct[b_struct.columns]], ignore_index=True)
+    pc_id = pd.Series(structures.pc_id.to_numpy(), index=structures.official_key.to_numpy())
+    new["pc_id"] = pc_id.reindex(new.official_key).to_numpy()
+    new["_after"] = 1
+    candidates = pd.concat([b_cand.assign(_after=0), new[CANDIDATE_COLUMNS + ["pc_id", "_after"]]], ignore_index=True)
+    candidates = candidates.sort_values(["qidx", "m2", "_after", "list_rank"], ascending=[True, False, True, True], kind="stable")
+    candidates["list_rank"] = candidates.groupby("qidx").cumcount().to_numpy() + 1
+    candidates = candidates.drop(columns="_after").reset_index(drop=True)
+    # the base rows must come through unchanged (ids and keys), one per (query, key)
+    check = candidates.merge(b_cand[["qidx", "pc_id", "official_key"]], on=["qidx", "pc_id"], how="inner")
+    if len(check) != len(b_cand) or not (check.official_key_x.to_numpy() == check.official_key_y.to_numpy()).all() \
+            or candidates.duplicated(["qidx", "official_key"]).any():
+        raise SystemExit("append: the base rows did not carry over one to one")
+    _write_parquet(structures, out / "structures.parquet")
+    _write_parquet(candidates.drop(columns=["official_key"])[[c for c in b_cand.columns if c != "official_key"]], out / "candidates.parquet")
+    b_q = pd.read_parquet(base / "queries.parquet")
+    b_q = b_q[b_q.qidx.isin(queries.qidx)].reset_index(drop=True)
+    listed = candidates[candidates.is_answer.astype(bool)].groupby("qidx").list_rank.min()
+    b_q["answer_list_rank"] = listed.reindex(b_q.qidx).fillna(0).astype(np.int64).to_numpy()
+    b_q["answer_rank_p"] = qres.set_index("qidx").answer_rank_p.reindex(b_q.qidx).fillna(0).astype(np.int64).to_numpy()
+    b_q["pc_listed"] = candidates.groupby("qidx").size().reindex(b_q.qidx).fillna(0).astype(np.int64).to_numpy()
+    _write_parquet(b_q, out / "queries.parquet")
+    b = b_q[b_q.view.eq("B")]
+    before = pd.read_parquet(base / "queries.parquet")
+    before = before[before.view.eq("B") & before.qidx.isin(queries.qidx)]
+    lines = [f"# PubChem channel, append mode — {out.name} = {base.name} + the top {read_json(out / 'config.json')['channel']['k_p']} "
+             f"by popularity", "", f"{len(new):,} rows appended ({len(new_struct):,} new structures); {len(candidates):,} candidate rows.", "",
+             f"B queries with the answer listed: {(before.answer_list_rank > 0).mean():.4f} -> {(b.answer_list_rank > 0).mean():.4f} "
+             f"(n {len(b):,}); newly listed answers: {int(((b.answer_list_rank > 0).to_numpy() & ~(before.set_index('qidx').answer_list_rank.reindex(b.qidx).to_numpy() > 0)).sum()):,}."]
+    (out / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("\n".join(lines), flush=True)
+
+
 def report(out, qres, candidates, structures, pool_dir, m2_run, ecfp_differs, old_run):
     config = read_json(out / "config.json")
     k_m2, k_g, k_f = config["channel"]["k_m2"], config["channel"]["k_g"], config["channel"].get("k_f", 0)
@@ -240,6 +293,9 @@ def main():
     parser.add_argument("--forward-models", default="", help="MLP forward model per CV fold: 0=runs/fwd_<UTC>,1=...")
     parser.add_argument("--k-p", type=int, default=0, help="pass 1 also keeps the top k by PubChem popularity (needs --index-popularity)")
     parser.add_argument("--index-popularity", default="", help="per-row popularity counts (scripts/build_index_popularity.py)")
+    parser.add_argument("--append-to", help="an existing PubChem CV run: only the --k-p popularity picks are computed and appended "
+                        "(pass 2 keeps every pass-1 pick, so this equals a run with the base settings plus k_p); the base's candidate "
+                        "and structure ids stay, the new structures get the next pc_ids, so scores keyed by them carry over")
     parser.add_argument("--chunk-size", type=int, default=150)
     parser.add_argument("--max-queries", type=int, default=0, help="random subset of queries (smoke tests)")
     parser.add_argument("--workers", type=int, default=0)
@@ -251,8 +307,8 @@ def main():
         out = Path(args.resume)
         config = read_json(out / "config.json")
     else:
-        if not (args.m1_run and args.m2_run):
-            raise SystemExit("--m1-run and --m2-run are required (or --resume)")
+        if not (args.m1_run and args.m2_run) and not args.append_to:
+            raise SystemExit("--m1-run and --m2-run are required (or --resume / --append-to)")
         import build_assets as B
         cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
         index_dir = asset_dir("pubchem_blocks", B.pubchem_blocks_spec(cfg))
@@ -264,6 +320,18 @@ def main():
         if args.k_p and not args.index_popularity:
             raise SystemExit("--k-p needs --index-popularity")
         out = paths.new_run_dir("pcx")
+        if args.append_to:   # base settings + k_p; the pass that runs here keeps the popularity picks only
+            if not args.k_p:
+                raise SystemExit("--append-to needs --k-p")
+            base_config = read_json(Path(args.append_to) / "config.json")
+            config = {**{k: v for k, v in base_config.items() if k not in ("git_commit", "git_dirty")},
+                      "channel": {**base_config["channel"], "k_p": args.k_p}, "index_popularity": args.index_popularity,
+                      "append_to": args.append_to, "max_queries": args.max_queries, **run_cv.git_state()}
+            write_json_atomic(out / "config.json", config)
+            shutil.copyfile(Path(args.append_to) / "logits.npy", out / "logits.npy")
+        else:
+            config = None
+    if not args.resume and config is None:
         config = {"m1_run": args.m1_run, "m2_run": args.m2_run, "index_dir": str(index_dir),
                   "channel": {"k_m2": args.k_m2, "k_g": args.k_g, "ppm": 10.0, "max_window": 50000,
                               **({"k_f": args.k_f, "forward_max": args.forward_max} if args.k_f else {}),
@@ -300,7 +368,7 @@ def main():
     empty = (np.empty(0, np.int64), np.empty(0, np.float32))
     forward_models = config.get("forward_models") or {}
     spectra = [None] * len(queries)
-    if config["channel"].get("k_f", 0) > 0:   # the bundle spectra as the forward model scores them (forward_cv.py)
+    if config["channel"].get("k_f", 0) > 0 and not config.get("append_to"):   # the bundle spectra as the forward model scores them
         lib = {k: np.load(dirs["library"] / f"{k}.npy", mmap_mode="r") for k in ("mz", "intensity", "offsets")}
         cond_all = np.load(Path(read_json(Path(next(iter(forward_models.values()))) / "config.json")["binned_dir"]) / "cond.npy",
                            mmap_mode="r")
@@ -324,8 +392,12 @@ def main():
     workers = args.workers or available_cpus()
     limit_child_threads()
     done = len(chunks) - len(todo)
+    pass_channel = config["channel"]
+    if config.get("append_to"):   # only the popularity picks: the base run holds the others
+        pass_channel = {**config["channel"], "k_m2": 0, "k_g": 0, "k_f": 0}
+        forward_models = {}
     with concurrent.futures.ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"),
-                                                initializer=_init, initargs=(config["index_dir"], str(dirs["pool"]), config["channel"],
+                                                initializer=_init, initargs=(config["index_dir"], str(dirs["pool"]), pass_channel,
                                                                              forward_models, config.get("index_popularity", ""))) as ex:
         futures = [ex.submit(_chunk, (int(k), [items[i] for i in chunks[k]])) for k in todo]
         for future in concurrent.futures.as_completed(futures):
@@ -336,7 +408,10 @@ def main():
             done += 1
             elapsed = (time.monotonic() - started) / 60
             print(f"chunk {done}/{len(chunks)} done; {elapsed:.1f} min", flush=True)
-    merge(out, queries, dirs["pool"], m2_run, args.old_run)
+    if config.get("append_to"):
+        merge_append(out, Path(config["append_to"]), queries)
+    else:
+        merge(out, queries, dirs["pool"], m2_run, args.old_run)
     print(f"Total {(time.monotonic() - started) / 60:.1f} min", flush=True)
 
 
