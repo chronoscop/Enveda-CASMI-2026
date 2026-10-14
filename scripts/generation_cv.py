@@ -33,7 +33,7 @@ from casmi.retrieval.rank import neutral_mass
 from pubchem_cv import STRUCTURE_COLUMNS, _Exclude, _write_parquet
 
 _W = {}
-GEN_COLUMNS = ["qidx", "official_key", "m2", "mass_ppm", "gen_edit", "gen_rank", "gen_sim", "in_answer_component",
+GEN_COLUMNS = ["qidx", "official_key", "m2", "mass_ppm", "gen_edit", "gen_rank", "gen_sim", "gen_parents", "in_answer_component",
                "is_answer", "list_rank"]
 
 
@@ -74,7 +74,7 @@ def _chunk(task):
         for position, rec in enumerate(out, 1):
             is_answer = rec["official_key"] == answer_key
             listed = position if is_answer else listed
-            cand.append({"qidx": qidx, **{k: rec[k] for k in STRUCTURE_COLUMNS}, **{k: rec[k] for k in GEN_COLUMNS[2:7]},
+            cand.append({"qidx": qidx, **{k: rec[k] for k in STRUCTURE_COLUMNS}, **{k: rec[k] for k in GEN_COLUMNS[2:8]},
                          "in_answer_component": rec["official_key"] in allowed, "is_answer": is_answer, "list_rank": position})
         qrows.append({"qidx": qidx, "gen_products": diag["products"], "gen_listed": diag["listed"], "answer_list_rank": listed,
                       "seconds": round(time.monotonic() - started, 3)})

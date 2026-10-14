@@ -107,7 +107,7 @@ class GenerationChannel:
         if extra_parents is not None:
             seen = {p[0] for p in parents}
             parents += [(s, float(m), float(g)) for s, m, g in zip(*extra_parents) if s not in seen]
-        best, n_products = {}, 0
+        best, makers, n_products = {}, {}, 0   # makers: the parents (by position) that yield each listed product
         for rank, (smiles, parent_mass, sim) in enumerate(parents, 1):
             edits = {}
             for mass in bundle:
@@ -118,14 +118,18 @@ class GenerationChannel:
                 for product in apply(editable, edit):
                     n_products += 1
                     rec = self.record(product)
-                    if rec["status"] != "ok" or rec["official_key"] in exclude_keys or rec["official_key"] in best:
+                    if rec["status"] != "ok" or rec["official_key"] in exclude_keys:
+                        continue
+                    if rec["official_key"] in best:
+                        makers[rec["official_key"]].add(rank)
                         continue
                     ppm = float((np.abs(rec["exact_mass"] - bundle) / bundle * 1e6).min()) if len(bundle) else float("inf")
                     if ppm > self.ppm:
                         continue
                     best[rec["official_key"]] = (rec, ppm, EDIT_CODES[edit.name], rank, sim)
+                    makers[rec["official_key"]] = {rank}
         out = [{**{k: rec[k] for k in RECORD_FIELDS[1:]}, "m2": m2_score(rec, logits), "mass_ppm": ppm, "gen_edit": code,
-                "gen_rank": rank, "gen_sim": sim} for rec, ppm, code, rank, sim in best.values()]
+                "gen_rank": rank, "gen_sim": sim, "gen_parents": len(makers[rec["official_key"]])} for rec, ppm, code, rank, sim in best.values()]
         out.sort(key=lambda r: (-r["m2"], r["gen_rank"], r["official_key"]))
         return out, {"analogs": int(len(order)), "parents": len(parents), "products": int(n_products), "listed": len(out)}
 

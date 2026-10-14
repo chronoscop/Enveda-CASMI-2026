@@ -22,6 +22,8 @@ SCORES = ["m2", "g", "ff_plain", "ff_shift", "fm_shift", "gain", "mf_shift", "mf
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--extra", default="")
+    parser.add_argument("--feasibility", action="store_true", help="add parent_feasibility.py's columns (edits that can act on the "
+                        "parent, products they make); parents without a product rank last")
     args = parser.parse_args()
     s = pd.read_parquet("runs/probes/parent_rank_scores.parquet")
     q = pd.read_parquet("runs/probes/parent_rank.parquet", columns=["qidx", "w", "fold", "band"]).set_index("qidx")
@@ -33,6 +35,13 @@ def main():
         e = e[~e.qidx.isin(q.index)].assign(evaluated=False)
         s = pd.concat([s, e[s.columns]], ignore_index=True)
         fold_of = pd.concat([fold_of, eq.fold[~eq.index.isin(q.index)]])
+    if args.feasibility:
+        feas = [pd.read_parquet("runs/probes/parent_feasibility.parquet")]
+        if args.extra:
+            feas.append(pd.read_parquet(f"runs/probes/parent_feasibility_{args.extra}.parquet"))
+        s = s.merge(pd.concat(feas).drop_duplicates(["qidx", "pool_id"]), on=["qidx", "pool_id"], how="left")
+        s["feasible"] = (s.n_products.fillna(0) > 0).astype(float)
+        s["log_products"] = np.log1p(s.n_products.fillna(0))
     s = s.sort_values(["qidx", "pool_id"], kind="stable").reset_index(drop=True)
     g = s.groupby("qidx", sort=False)
     feats = []
@@ -44,6 +53,9 @@ def main():
     s["abs_delta"] = s.delta.abs()
     s["window"] = g.pool_id.transform("size")
     feats += ["delta", "abs_delta", "window"]
+    if args.feasibility:
+        s["n_feasible"] = g.feasible.transform("sum")
+        feats += ["n_edits", "log_products", "feasible", "n_feasible"]
     s["fold"] = fold_of.reindex(s.qidx).to_numpy()
     s["score"] = np.nan
     params = {"objective": "lambdarank", "metric": "ndcg", "ndcg_eval_at": [100], "learning_rate": 0.05, "num_leaves": 31,
@@ -84,7 +96,7 @@ def main():
     boot_d = ((ltr - cur)[pick] * w[pick]).sum(1) / w[pick].sum(1)
     lines += ["", f"LTR top 100 (dm): {np.average(ltr, weights=w):.3f} (95% CI {np.quantile(boot_l, 0.025):.3f}..{np.quantile(boot_l, 0.975):.3f}); "
               f"minus the current order: {np.average(ltr - cur, weights=w):+.3f} ({np.quantile(boot_d, 0.025):+.3f}..{np.quantile(boot_d, 0.975):+.3f})."]
-    Path(f"runs/probes/parent_ltr{'_' + args.extra if args.extra else ''}.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    Path(f"runs/probes/parent_ltr{'_' + args.extra if args.extra else ''}{'_feas' if args.feasibility else ''}.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
 
 
