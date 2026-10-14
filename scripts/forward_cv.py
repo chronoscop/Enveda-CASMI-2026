@@ -64,6 +64,8 @@ def main():
                         "are scored and its pool / PubChem rows are copied (a new generation run on top of existing scores)")
     parser.add_argument("--max-queries", type=int, default=0, help="per fold (smoke test)")
     parser.add_argument("--sample-queries", type=int, default=0, help="a random sample of this many queries per fold")
+    parser.add_argument("--generated-queries", action="store_true", help="only the queries of --generated-run (a generation run made "
+                        "on a subset of the queries, as train_m3.py restricts itself to them)")
     parser.add_argument("--shuffle-spectra", action="store_true", help="control: every query is scored with the spectra of another "
                         "query of its fold (what the scores owe to the candidates' structures alone)")
     parser.add_argument("--group", type=int, default=16, help="queries scored together")
@@ -80,6 +82,7 @@ def main():
     m1_run = Path(pc_config["m1_run"])
     write_json_atomic(out / "config.json", {"models": models, "pubchem_run": str(pc_run), "generated_run": args.generated_run,
                                             "folds": args.folds, "sample_queries": args.sample_queries, "shuffle_spectra": args.shuffle_spectra,
+                                            "generated_queries": args.generated_queries,
                                             "m1_run": str(m1_run), "max_queries": args.max_queries, "base": args.base,
                                             **run_cv.git_state()})
     if args.base:
@@ -91,6 +94,10 @@ def main():
     dirs = {k: Path(v) for k, v in read_json(m1_run / "stage1.json")["dirs"].items()}
     queries = pd.read_parquet(m1_run / "queries.parquet", columns=["qidx", "query_id", "fold", "view"])
     queries = queries[queries.fold.isin(list(models))]
+    if args.generated_queries:
+        if not args.generated_run:
+            raise SystemExit("--generated-queries needs --generated-run")
+        queries = queries[queries.qidx.isin(pd.read_parquet(Path(args.generated_run) / "queries.parquet", columns=["qidx"]).qidx)]
     if args.max_queries:
         queries = queries.groupby("fold", group_keys=False)[queries.columns].apply(lambda g: g.head(args.max_queries))
     if args.sample_queries:

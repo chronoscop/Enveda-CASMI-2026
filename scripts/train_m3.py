@@ -255,7 +255,8 @@ def main():
                                             "join as a third source; view C_gen")
     parser.add_argument("--f3", type=float, default=SELECT_F3, help="with --generated: training weight of view C_gen")
     parser.add_argument("--forward", help="forward-model CV scores (scripts/forward_cv.py runs, comma separated): the first adds "
-                                           "FORWARD_FEATURES (fwd_*), a second one the same features as gfwd_*")
+                                           "FORWARD_FEATURES (fwd_*), a second one the same features as gfwd_*, a third as ffwd_* "
+                                           "(the fragment-level model: its cos column is the pieces' probability on the peaks)")
     parser.add_argument("--baseline-m3", help="earlier M3 run, reported as m3_prev (paired comparison)")
     parser.add_argument("--num-leaves", type=int, help="LightGBM num_leaves (default %d)" % PARAMS["num_leaves"])
     parser.add_argument("--min-data-in-leaf", type=int, help="LightGBM min_data_in_leaf (default %d)" % PARAMS["min_data_in_leaf"])
@@ -311,9 +312,9 @@ def main():
     used = [f for f in FEATURES if f not in dropped and (args.pubchem or f not in PUBCHEM_FEATURES)
             and (args.generated or f not in GENERATED_FEATURES)]
     forward_runs = [r for r in (args.forward or "").split(",") if r]
-    forward_prefixes = ["fwd", "gfwd"][:len(forward_runs)]
-    if len(forward_runs) > 2:
-        raise SystemExit("--forward takes at most two runs")
+    forward_prefixes = ["fwd", "gfwd", "ffwd"][:len(forward_runs)]
+    if len(forward_runs) > 3:
+        raise SystemExit("--forward takes at most three runs")
     all_forward = [n for prefix in forward_prefixes for n in forward_feature_names(prefix)]
     used += [f for f in all_forward if f not in dropped]
     if args.popularity:
@@ -719,7 +720,8 @@ def main():
                                             "pubchem": ({"run": str(pc_run), "k_m2": args.pc_k_m2, "k_g": args.pc_k_g, "k_f": pc_k_f, "k_p": pc_k_p,
                                                          "n_pool": n_pool}
                                                         if pc_run is not None else None),
-                                            "forward": ({"run": forward_runs[0], **({"run2": forward_runs[1]} if len(forward_runs) > 1 else {})}
+                                            "forward": ({"run": forward_runs[0], **({"run2": forward_runs[1]} if len(forward_runs) > 1 else {}),
+                                                         **({"run3": forward_runs[2]} if len(forward_runs) > 2 else {})}
                                                         if forward_runs else None),
                                             "popularity": args.popularity, "fragments": args.fragments, "reference": args.reference,
                                             "reference_predict": args.reference_predict, "match_features": bool(args.match_features), "x3": bool(args.x3), "seed": args.seed,
