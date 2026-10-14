@@ -37,7 +37,7 @@ GEN_COLUMNS = ["qidx", "official_key", "m2", "mass_ppm", "gen_edit", "gen_rank",
                "is_answer", "list_rank"]
 
 
-def _init(pool_dir, channel_config):
+def _init(pool_dir, channel_config, parents_path=None):
     from casmi.retrieval.generation import GenerationChannel
     from casmi.retrieval.pubchem_channel import init_worker
     init_worker()
@@ -45,6 +45,10 @@ def _init(pool_dir, channel_config):
     pool = pd.read_parquet(Path(pool_dir) / "pool.parquet", columns=["official_key", "output_smiles", "exact_mass"])
     _W["keys"] = frozenset(pool.official_key)
     _W["smiles"], _W["mass"] = pool.output_smiles.to_numpy(), pool.exact_mass.to_numpy()
+    if parents_path:   # parents from the learned parent ranker (scripts/parent_lists.py): per query, its top_parents in order
+        table = pd.read_parquet(parents_path)
+        table = table[table["rank"] <= _W["channel"].top_parents]
+        _W["parents"] = {q: (g.pool_id.to_numpy(np.int64), g.g.to_numpy(np.float64)) for q, g in table.groupby("qidx")}
     if _W["channel"].top_parents > 0:   # parents by mass need the pool's fingerprints and the ids of the hidden component
         _W["ecfp"] = np.load(Path(pool_dir) / "ecfp4_2048.npy", mmap_mode="r")
         _W["maccs"] = np.load(Path(pool_dir) / "maccs167.npy", mmap_mode="r")
@@ -58,7 +62,10 @@ def _chunk(task):
         started = time.monotonic()
         ids = np.asarray(analog_ids, np.int64)
         channel, extra = _W["channel"], None
-        if channel.top_parents > 0:   # a B query's hidden component cannot be a parent (its analogs are masked the same way)
+        if channel.top_parents > 0 and qidx in _W.get("parents", {}):   # the learned ranker's parents (hidden component excluded upstream)
+            p_ids, p_g = _W["parents"][qidx]
+            extra = (_W["smiles"][p_ids], _W["mass"][p_ids], p_g)
+        elif channel.top_parents > 0:   # a B query's hidden component cannot be a parent (its analogs are masked the same way)
             hidden = [_W["id_of"][k] for k in allowed if k in _W["id_of"]]
             extra = channel.parents_by_mass(masses, logits, ids, analog_sims, _W["smiles"], _W["mass"], _W["ecfp"], _W["maccs"], hidden)
         out, diag = channel.query(masses, logits, analog_sims, _W["smiles"][ids], _W["mass"][ids],
@@ -109,6 +116,8 @@ def main():
     parser.add_argument("--pubchem-run", required=True, help="PubChem CV run whose M2 logits (logits.npy) and queries are used")
     parser.add_argument("--top-analogs", type=int, default=20)
     parser.add_argument("--edit-set", type=int, default=1, help="chem/edits.EDIT_SETS: 1 = the 16 edits, 2 = with the additions of 2026-10-13")
+    parser.add_argument("--parents", help="a scripts/parent_lists.py run: the queries it covers edit the learned ranker's top "
+                        "--top-parents parents instead of the M2 + G order (the others keep it)")
     parser.add_argument("--stereo-free", action="store_true", help="edit the parents' stereo-free SMILES (GenerationChannel stereo_free)")
     parser.add_argument("--top-parents", type=int, default=0, help="also edit this many mass-compatible pool structures ranked by "
                         "the M2 score and the analog score (retrieval/generation.mass_parents; 0: spectral analogs only)")
@@ -139,6 +148,7 @@ def main():
     (out / "chunks").mkdir(exist_ok=True)
     write_json_atomic(out / "config.json", {"pubchem_run": str(pc_run), "m1_run": pc_config["m1_run"], "m2_run": pc_config["m2_run"],
                                             "channel": channel_config, "max_queries": args.max_queries, "b_share": args.b_share, "chunk_size": args.chunk_size,
+                                            "parents": args.parents,
                                             **run_cv.git_state()})
     m1_run = Path(pc_config["m1_run"])
     dirs = {k: Path(v) for k, v in read_json(m1_run / "stage1.json")["dirs"].items()}
@@ -174,7 +184,8 @@ def main():
     limit_child_threads()
     cand, qrows = [], []
     with concurrent.futures.ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"),
-                                                initializer=_init, initargs=(str(dirs["pool"]), channel_config)) as ex:
+                                                initializer=_init, initargs=(str(dirs["pool"]), channel_config,
+                                                                             str(Path(args.parents) / "parents.parquet") if args.parents else None)) as ex:
         done = {int(f.stem) for f in (out / "chunks").glob("*.pkl")}
         for k in sorted(done):
             c, q = pickle.loads((out / "chunks" / f"{k}.pkl").read_bytes())
