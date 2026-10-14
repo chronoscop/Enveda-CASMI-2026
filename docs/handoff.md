@@ -1,8 +1,19 @@
-# 交接：当前状态与下一步（最新：2026-10-14 11:00 UTC = 亚利桑那 04:00，见第 0 节）
+# 交接：当前状态与下一步（最新：2026-10-14 23:30 UTC = 亚利桑那 16:30，见第 0 节）
 
 新会话先读：`CLAUDE.md` → 本文 → `docs/experiments.md`（全部实验数字）→ `docs/plan.md`（重点 §5、§9），以及 Claude 的记忆目录。用户在亚利桑那（UTC−7，无夏令时），日志和 pod 用 UTC。
 
-## 0. 最新状态（2026-10-14 11:00 UTC = 亚利桑那 04:00；先读这一节，下面各节是此前的记录）
+## 0. 最新状态（2026-10-14 23:30 UTC = 亚利桑那 16:30；先读这一节，下面各节是此前的记录）
+
+**2026-10-14 下午（亚利桑那 12:30–16:30）——以这一段为准**（数字都在 experiments.md 当天 UTC 19:40 起各行；评审第二十五、二十六节 + 补）
+- **k_p 50 采纳**（全量三种子对 v14：主格 S1 +0.0050（含种子噪声 +0.0023..+0.0078），B_pc dm +0.060，记录 ≤ 2 条档 +0.034，E_pc 不伤）。排序器 `runs/m3_20261014T203618Z` 等三个（无 final）。k_p 200 前提检查：上限只 +3% 覆盖、诱饵 ×3 → 降为 CPU 空档填充项。
+- **母体排序器接入生成器（前 100，子集）门不过**：真新答案进候选 0.227 → 0.405，但表内转化弱，B dm −0.009（约 −0.006 是排序器变得不信池内候选）。诊断：**生成答案 68% 由多个母体生成（全部产物 2.9%）**，按多母体计数排生成列表，表内 MRR 0.359 → 0.582。
+- 新代码（默认关）：`train_m3.py --gen-parents`（生成候选的多母体计数）；`generation_cv.py --count-known` 写 known.parquet（母体能生成到的池内结构及其母体数，生成候选不变，已核对逐行一致）+ `train_m3.py --family <run>`（fam_parents / fam_rank / fam_gap，池内 / PubChem / 生成三路对称）；`FragForwardScorer.detail_many`（逐谱逐峰证据）。
+- **在跑**：screen `gpar`（`scripts/chains/gpar_subset.sh`，--gen-parents 三种子对母体排序器三种子及旧生成器）→ screen `family`（`scripts/chains/family_subset.sh`，生成已完成 `runs/gen_20261014T212347Z`，等 gpar 后训 --family 三种子）。表：`runs/logs/gpar_scenario.log`、`gpar_vs_old_scenario.log`、`family_scenario.log`、`family_vs_old_scenario.log`。**采纳看"对旧生成器"那张（v15 的门），归因看"对母体排序器"那张。**
+- 停 / 删：两段精排（诊断峰 0.512 = 打乱谱对照，停止线 0.55）；亲戚谱证据（G 本身是混合检索，有谱真母体 72% 已在类似物里）；M6-lite（跨谱一致性特征 −0.0002 已等价回答）。学习型相似度后放（免费版 M2 合并属重组，预期 ≤ +0.002）。
+- **顺序**：家族共识 → f3 回扫（0.15 对 0.25，生成器换代后第③类影响力变大）→ **v15 整包对 v14 三种子** → 空档跑 k_p 100/200。之后第③类的下一条非谱证据：修饰位点先验（池内已知"母体 → 产物"对学出哪些位点常被修饰）。
+- **v15 检查清单**：① 提交前把 index_counts.npy 加进 Kaggle 知名度数据集；② 母体排序器进提交路径（评审 5b：母体排序器训练用 M3 的查询权重；可行性 RDKit 时间先计，超 20 分钟只算前 300；等价检查含母体列表、产物集合、gen_parents 与 known 计数）；③ 整包配对时把 B_pc 答案按进表路线拆三类（只经 PubChem / 只经生成 / 两路都有）分别报表内 MRR；④ **任何"在不在 PubChem"的信号（来源标记、记录数）都不能挂到生成行**（10-12 C_gen 知名度泄漏的机制），只能补与数据库无关的特征；⑤ 去立体编辑（bug 修复，约 1%）与前 300 捆绑，前 300 在家族共识之后。
+- 流程（用户 + 评审，记忆 `detail-design-before-coding`）：每项先写 5 条细节设计（零假设与对照在第一条、预期写成 覆盖 × 表内 × 类权重、10 分钟前提检查量最弱一环），重组类想法默认 ×1/3；评审与我对自己提议的量级都按一半读。现实预期：v14 之上 +0.005～0.015，private 0.41～0.42。
+- 最终提交候选包（未交，等 v15 或管线定型）：主份 `outputs/bundles/casmi-v3-v14avg`，第二份 `outputs/bundles/casmi-v3-noX3avg`。磁盘清理后剩 101 GB。
 
 **2026-10-13/14（L40 上）——以这一段为准**
 - **FragForward（碎片级正向模型）已采纳**：`src/casmi/models/fragforward.py`（模型 + `FragForwardScorer` + `load_fragforward`），`scripts/train_fragforward.py`（每折 51 分钟，`--resume`，最终模型 `--fold -1 --all-structures`）。五折模型 `runs/ffwd_20261013T194211Z`、`…T222450Z`、`…T231528Z`、`runs/ffwd_20261014T000244Z`、`…T004957Z`；最终模型 `runs/ffwd_20261014T060138Z`；全量 CV 打分 `runs/fwdcv_20261014T033129Z`（`train_m3.py --forward MLP,GNN,FFWD`，第三族前缀 `ffwd_`）。
