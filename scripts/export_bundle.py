@@ -144,7 +144,8 @@ def main():
                                              "k_p": pc.get("k_p", 0)}}
                 if pc.get("k_p", 0):   # pass-1 popularity picks: the per-row counts ship in the popularity dataset
                     from casmi.chem.pubchem_blocks import file_sha256 as _sha
-                    counts_path = Path(pc_config["index_popularity"]) / "counts.npy"
+                    source = Path(pc_config["index_popularity"])   # the counts file itself, or its directory
+                    counts_path = source if source.suffix == ".npy" else source / "counts.npy"
                     m1["pubchem"]["index_popularity"] = {"file": "index_counts.npy", "sha256": _sha(counts_path)}
                 if pc.get("k_f", 0) and not m3_config.get("forward"):
                     raise SystemExit("PubChem pass 1 with the forward model needs the M3 run's forward model (--forward-final)")
