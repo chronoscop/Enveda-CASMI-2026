@@ -4,7 +4,10 @@
 while screen -ls | grep -q "[.]v15build[[:space:]]"; do
     for pid in $(pgrep -f "train_m3.py"); do
         cmd=$(tr '\0' ' ' < /proc/$pid/cmdline 2>/dev/null)
-        case "$cmd" in *"--x3"*) ;; *) [ "$(ps -o ni= -p $pid | tr -d ' ')" = "0" ] && renice -n 10 -p $pid > /dev/null && echo "$(date +%H:%M:%S) reniced $pid";; esac
+        case "$cmd" in *"--x3"*) ;; *)   # every thread of the process (nice is per thread on Linux)
+            for tid in $(ls /proc/$pid/task 2>/dev/null); do
+                [ "$(ps -o ni= -p $tid 2>/dev/null | tr -d ' ')" = "10" ] || renice -n 10 -p $tid > /dev/null 2>&1
+            done;; esac
     done
     sleep 30
 done
