@@ -14,7 +14,7 @@ log "shift-aware scores of the window parents"
 OMP_NUM_THREADS=4 python -u scripts/probes/parent_rank.py --audit runs/probes/generation_reach_full.parquet --tag full --workers 12 \
     > runs/logs/parent_rank_full.log 2>&1 || { log "scoring failed"; exit 1; }
 log "feasibility"
-OMP_NUM_THREADS=1 python -u scripts/probes/parent_feasibility.py --tag full --workers 14 > runs/logs/parent_feasibility_full.log 2>&1 || { log "feasibility failed"; exit 1; }
+OMP_NUM_THREADS=1 python -u scripts/probes/parent_feasibility.py --tag full --workers 25 > runs/logs/parent_feasibility_full.log 2>&1 || { log "feasibility failed"; exit 1; }
 sha256sum runs/probes/generation_reach_full.parquet runs/probes/parent_rank_full.parquet runs/probes/parent_rank_scores_full.parquet \
     runs/probes/parent_feasibility_full.parquet > runs/probes/parent_features_full.sha256
 log "v15 stage 1 done (parent features of every B query)"
