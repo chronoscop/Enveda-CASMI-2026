@@ -139,12 +139,13 @@ def main():
     results = []
     with concurrent.futures.ProcessPoolExecutor(max_workers=args.workers or max(1, available_cpus() - 2),
                                                 mp_context=multiprocessing.get_context("spawn")) as ex:
-        for k, done in enumerate(ex.map(_chunk, tasks), 1):
-            for qidx, src, ids, expl, npk in done:
-                results.append(pd.DataFrame({"qidx": qidx, "source": src, "id": ids, "msf_expl": expl, "msf_npk": npk}))
+        # heaviest windows first (no tail on the last, largest molecules); the rows keep the mass order
+        for k, done in enumerate(ex.map(_chunk, tasks[::-1]), 1):
+            results.append([pd.DataFrame({"qidx": qidx, "source": src, "id": ids, "msf_expl": expl, "msf_npk": npk})
+                            for qidx, src, ids, expl, npk in done])
             if k % 50 == 0 or k == len(tasks):
                 print(f"{k}/{len(tasks)} tasks; {(time.monotonic() - started) / 60:.1f} min", flush=True)
-    scores = pd.concat(results, ignore_index=True)
+    scores = pd.concat([frame for part in results[::-1] for frame in part], ignore_index=True)
     if append_mode:
         scores = pd.concat([base_scores[base_scores.source.isin([0, 1, 2] if copy_generated else [0, 1])], scores], ignore_index=True)
         if scores.duplicated(["qidx", "source", "id"]).any():

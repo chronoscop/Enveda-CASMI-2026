@@ -390,6 +390,12 @@ def main():
     out = paths.new_run_dir("m3")
     print("Run directory:", out, flush=True)
     log = lambda *a, **k: print(*a, flush=True)   # noqa: E731
+    tick = [started]
+
+    def stage(name):   # wall time of each assembly / training stage (where the single-threaded minutes go)
+        now = time.monotonic()
+        log(f"[time] {name}: {now - tick[0]:.0f} s")
+        tick[0] = now
     m1_run = Path(args.m1_run)
     stage1 = read_json(m1_run / "stage1.json")
     queries = pd.read_parquet(m1_run / "queries.parquet").sort_values("qidx").reset_index(drop=True)
@@ -409,6 +415,7 @@ def main():
         queries = queries.sample(min(args.sample_queries, len(queries)), random_state=0)
     queries = queries.sort_values("qidx").reset_index(drop=True)
     candidates = candidates[candidates.qidx.isin(queries.qidx)].reset_index(drop=True)
+    stage("inputs")
     # Observation-only query mass: mean neutral mass of the bundle spectra (the stage-1 "mass" is a label).
     meta = Library(stage1["dirs"]["library"]).meta
     cv_rows = pd.read_parquet(Path(stage1["dirs"]["cv"]) / "queries.parquet", columns=["query_id", "row_ids"]).set_index("query_id").row_ids
@@ -416,7 +423,9 @@ def main():
     queries["mass"] = [float(np.nanmean([neutral_mass(precursor[r], adduct[r])[0] for r in cv_rows[q]])) for q in queries.query_id]
     analogs = pd.read_parquet(m1_run / "analogs.parquet", columns=["qidx", "pool_id", "sim"])
     analogs = analogs[analogs.qidx.isin(queries.qidx)].reset_index(drop=True)
+    stage("observed masses, analogs")
     pool, ecfp, _ = load_pool(stage1["dirs"]["pool"])
+    stage("pool")
     n_pool = len(pool)
     tag = Path(args.m2_run).name if args.m2_run else "no_m2"
     pc_k_f = pc_k_p = 0
@@ -447,13 +456,16 @@ def main():
             gen_key = gen_structures.official_key.to_numpy(dtype=object)
         queries, pool_rows, pc_rows, gen_rows, analogs = view_tables(queries, candidates, analogs, pc, pool_component, gen,
                                                                      structures.official_key.to_numpy(dtype=object), gen_key)
+        stage("PubChem / generated tables, views")
         if args.class1_twins:
             ax = pd.read_parquet(Path(args.class1_twins) / "answers.parquet")
             ax = ax[ax.variant.eq(args.ax_variant) & (ax.ref_n_cross > 0) & ax.qidx.isin(queries.qidx)].set_index("qidx")
             queries, pool_rows, pc_rows, gen_rows, analogs = class1_twins(queries, pool_rows, pc_rows, gen_rows, analogs, ax.reset_index())
         merged = merge_candidates(pool_rows, pubchem_rows(pc_rows, n_pool),
                                   pubchem_rows(gen_rows, n_pool + len(structures), "gen_id") if gen is not None else None)
+        stage("class-1 twins, merged candidates")
         ext_pool, ext_ecfp = extended_pool(pool, ecfp, structures, gen_structures)
+        stage("extended pool")
         cache = pc_run / (f"m3_features_v{FEATURE_VERSION}_{tag}_k{args.pc_k_m2}g{args.pc_k_g}" + (f"f{pc_k_f}" if pc_k_f else "")
                           + (f"p{pc_k_p}" if pc_k_p else "")
                           + (f"_{gen_run.name}" if gen_run is not None else "")
@@ -479,6 +491,7 @@ def main():
         if not args.sample_queries:
             features.to_parquet(cache, index=False)
         log(f"Features: {len(features):,} rows in {(time.monotonic() - started) / 60:.1f} min")
+    stage("feature table (cache or build)")
     features["is_answer"] = merged.is_answer.to_numpy()
     if args.gen_parents:
         if "gen_parents" not in merged:
@@ -487,6 +500,7 @@ def main():
     if args.family:
         family_features_from_run(features, queries, Path(args.family), gen_run, pool.official_key.to_numpy(dtype=object),
                             structures.official_key.to_numpy(dtype=object), gen_structures.official_key.to_numpy(dtype=object), log)
+    stage("generation parents, family")
     reference_alt = None
     if args.reference_predict and not args.reference:
         raise SystemExit("--reference-predict needs --reference")
@@ -504,6 +518,7 @@ def main():
             log(f"Fragment scores ({Path(args.fragments).name}) for {found.mean():.4f} of {len(features):,} rows")
             add_fragment_features(features, np.where(found, frag.msf_expl.to_numpy()[np.maximum(pos, 0)], np.nan),
                                   np.where(found, frag.msf_npk.to_numpy()[np.maximum(pos, 0)], np.nan))
+            stage("fragments")
         if args.reference:   # reference-spectrum evidence of pool candidates (other sources have no reference spectra)
             # an A_x twin's answer row gets its evidence below (cross-instrument references restored), not from the base table
             restored = (features.is_answer.to_numpy(bool) & (queries.set_index("qidx").view.reindex(features.qidx).to_numpy() == "A_x")
@@ -533,6 +548,7 @@ def main():
                 apply_x3(features, evidence)
             if args.reference_predict:
                 reference_alt = add_reference_features(features[["qidx"]].copy(), evidence_of(args.reference_predict))[REFERENCE_FEATURES]
+            stage("reference evidence")
         for run, prefix in zip(forward_runs, forward_prefixes):
             scores = pd.read_parquet(Path(run) / "scores.parquet")
             pos = pd.Index(key(scores.qidx, scores.source, scores.id)).get_indexer(key(base_q, source, local))
@@ -541,12 +557,14 @@ def main():
             ll = np.where(found, scores.fwd_ll.to_numpy()[np.maximum(pos, 0)], np.nan)
             cos = np.where(found, scores.fwd_cos.to_numpy()[np.maximum(pos, 0)], np.nan)
             add_forward_features(features, ll, cos, prefix)
+            stage(f"forward {prefix}")
     if args.source_features:   # after the forward and fragment scores
         add_source_features(features)
     if args.consensus:   # after the forward scores: their ll columns are consensus bases
         t = time.monotonic()
         add_consensus_features(features, ext_ecfp)
         log(f"Consensus features in {(time.monotonic() - t) / 60:.1f} min")
+    stage("source, consensus")
     if args.popularity:   # PubChem popularity of each candidate's structure, by official key
         from casmi.chem.popularity import Popularity
         ext_keys = np.concatenate([pool.official_key.to_numpy(dtype=object)]
@@ -568,6 +586,7 @@ def main():
         add_popularity_features(features, counts)
         log(f"Popularity ({Path(args.popularity).name}): candidates in PubChem {(counts[:, 0] > 0).mean():.4f}, "
             f"answers in PubChem {(counts[features.is_answer.to_numpy(bool), 0] > 0).mean():.4f}")
+    stage("popularity")
     q = queries.set_index("qidx")
     features["fold"] = q.fold.reindex(features.qidx).to_numpy()
     component = q.component_id.reindex(features.qidx).to_numpy()
@@ -630,6 +649,7 @@ def main():
     counts = ext_keys = row_component = hidden = base_q = source = local = ext = scores = ll = cos = pos = found = None   # row-sized temporaries
     frag = component = key_component = by_q = evidence = restored = inverse = ids = m2_frame = components = pool_component = gen_key = None
     gc.collect()
+    stage("weights, report inputs, release")
     ranks = pd.Series(0, index=queries.qidx.to_numpy(), dtype=np.int64)
     top1 = pd.Series(-1, index=queries.qidx.to_numpy(), dtype=np.int64)
     importance, best_iterations, above = [], {}, []
@@ -667,6 +687,7 @@ def main():
         top1.update(top1_pool_ids(test, scores))
         above.append(above_by_source(test, scores))
         importance.append(pd.Series(model.feature_importance("gain"), index=used))
+        stage(f"fold {fold}")
     if oof_rows is not None:
         oof_rows.assign(fold=features.fold.to_numpy(), is_answer=features.is_answer.to_numpy(bool), m3=oof.astype(np.float32)).to_parquet(
             out / "oof.parquet", index=False)
@@ -678,6 +699,7 @@ def main():
                     weights_by_q, args.rounds, used, lambda m: print(m, flush=True), overrides)
         model.save_model(str(out / "final.txt"), num_iteration=model.best_iteration)
         best_iterations["final"] = int(model.best_iteration)
+        stage("final")
     base = pd.read_parquet(m1_run / f"score_{args.m1_tag}" / "results.parquet")
     base = base[base.qidx.isin(queries.qidx)].reset_index(drop=True)
     rank_columns = [c for c in base.columns if c.startswith("rank_")]

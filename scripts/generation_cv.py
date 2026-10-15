@@ -130,6 +130,8 @@ def main():
     parser.add_argument("--b-share", type=float, default=1.0, help="keep every A query and this random share of the B queries "
                         "(a staged run: train_m3.py then works on these queries only)")
     parser.add_argument("--chunk-size", type=int, default=100)
+    parser.add_argument("--chunk-order", choices=("mass", "qidx"), default="mass", help="mass: queries in decreasing observed mass, so "
+                        "the slowest chunks start first (a query's seconds follow its mass; qidx: the order of runs before 2026-10-15)")
     parser.add_argument("--workers", type=int, default=0)
     parser.add_argument("--resume", default="", help="run directory of an interrupted run with the same arguments: its finished chunks "
                         "(chunks/<k>.pkl) are reused")
@@ -144,8 +146,8 @@ def main():
     if args.resume:
         out = Path(args.resume)
         previous = read_json(out / "config.json")
-        if (previous["channel"], previous["max_queries"], previous.get("b_share", 1.0), previous.get("chunk_size")) != \
-                (channel_config, args.max_queries, args.b_share, args.chunk_size):
+        if (previous["channel"], previous["max_queries"], previous.get("b_share", 1.0), previous.get("chunk_size"), previous.get("chunk_order", "qidx")) != \
+                (channel_config, args.max_queries, args.b_share, args.chunk_size, args.chunk_order):
             raise SystemExit("--resume: the interrupted run used other arguments")
     else:
         out = paths.new_run_dir("gen")
@@ -153,6 +155,7 @@ def main():
     (out / "chunks").mkdir(exist_ok=True)
     write_json_atomic(out / "config.json", {"pubchem_run": str(pc_run), "m1_run": pc_config["m1_run"], "m2_run": pc_config["m2_run"],
                                             "channel": channel_config, "max_queries": args.max_queries, "b_share": args.b_share, "chunk_size": args.chunk_size,
+                                            "chunk_order": args.chunk_order,
                                             "parents": args.parents, "count_known": args.count_known,
                                             **run_cv.git_state()})
     m1_run = Path(pc_config["m1_run"])
@@ -183,6 +186,8 @@ def main():
         allowed = members.get(q.component_id, [q.official_key]) if q.view == "B" else []
         a_ids, a_sims = by_query.get(q.qidx, empty)
         items.append((int(q.qidx), masses[i], np.asarray(logits[position[q.qidx]]), a_ids, a_sims, list(allowed), q.official_key))
+    if args.chunk_order == "mass":   # longest tasks first: no tail of a few workers on the heaviest chunk (results do not depend on it)
+        items = sorted(items, key=lambda item: -max(item[1], default=0.0))
     chunks = [items[s:s + args.chunk_size] for s in range(0, len(items), args.chunk_size)]
     print(f"{len(items):,} queries in {len(chunks)} chunks", flush=True)
     workers = args.workers or available_cpus()
@@ -212,6 +217,7 @@ def main():
                 print(f"chunk {n}/{len(chunks)} done; {(time.monotonic() - started) / 60:.1f} min", flush=True)
     cand = pd.DataFrame(cand, columns=[*GEN_COLUMNS[:2], *STRUCTURE_COLUMNS[1:], *GEN_COLUMNS[2:]]) if cand else \
         pd.DataFrame(columns=[*GEN_COLUMNS, *STRUCTURE_COLUMNS[1:]])
+    cand = cand.sort_values(["qidx", "list_rank"], kind="stable").reset_index(drop=True)   # one structure record per key, whatever the completion order
     first = cand.drop_duplicates("official_key").reset_index(drop=True)
     structures = first[STRUCTURE_COLUMNS].assign(gen_id=np.arange(len(first), dtype=np.int64))
     gen_id = pd.Series(structures.gen_id.to_numpy(), index=structures.official_key.to_numpy())
