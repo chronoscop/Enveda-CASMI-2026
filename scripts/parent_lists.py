@@ -40,6 +40,8 @@ def main():
     parser.add_argument("--top", type=int, default=300)
     parser.add_argument("--rounds", type=int, default=300)
     parser.add_argument("--final", action="store_true", help="also train final.txt on every labelled --train query (the submission's ranker)")
+    parser.add_argument("--round", type=int, default=None, help="round the scores to this many decimals before the rank features "
+                        "(retrieval/parents.table_features digits; 5 from v16 on, so lists do not depend on GPU summation noise)")
     args = parser.parse_args()
     out = paths.new_run_dir("prank")
     print("Run directory:", out, flush=True)
@@ -52,8 +54,8 @@ def main():
     s = pd.concat(frames, ignore_index=True)
     ranked = s[s["sample"] == args.rank].drop(columns="sample")
     train = s[s["sample"].isin(args.train.split(","))].drop_duplicates(["qidx", "pool_id"]).drop(columns="sample")
-    ranked, cols = table_features(ranked)
-    train, _ = table_features(train)
+    ranked, cols = table_features(ranked, args.round)
+    train, _ = table_features(train, args.round)
     ranked["fold"], train["fold"] = ranked.qidx.map(folds), train.qidx.map(folds)
     ranked["score"] = np.nan
     for fold in sorted(ranked.fold.unique()):

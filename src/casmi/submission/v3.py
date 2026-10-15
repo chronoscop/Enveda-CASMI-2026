@@ -366,7 +366,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                     spectra_p = bundle_spectra(molecule_rows, curated, *_forward_inputs(test))
                     ranked, _ = learned_parents([(*item[:4], s) for item, s in zip(gen_inputs, spectra_p)], pool, fingerprints["ecfp"],
                                                 fingerprints["maccs"], _forward_scorer(bundle, config["forward3"]), ranker, int(record["top"]),
-                                                workers=threads or available_cpus())
+                                                workers=threads or available_cpus(), digits=record.get("round"))
                     by_q = {q: (g.pool_id.to_numpy(np.int64), g.g.to_numpy(np.float64)) for q, g in ranked.groupby("qidx", sort=False)}
                     learned = [by_q.get(i, (np.empty(0, np.int64), np.empty(0))) for i in range(len(gen_inputs))]
                     timings["parents_seconds"] = round(time.monotonic() - t_par, 1)

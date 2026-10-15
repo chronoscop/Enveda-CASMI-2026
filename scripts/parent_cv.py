@@ -10,6 +10,11 @@ as the submission: each query's window, FragForward scores with the query fold's
 feasibility, and the --prank run's ranker of that fold (fold_<k>.txt, trained without the fold). Hidden parents as
 generation_cv.py: a B-type query's leakage component, nothing for A. Writes runs/pcv_<UTC>/parents.parquet (qidx,
 pool_id, rank, g, score), the format of parent_lists.py, to be concatenated with the --prank run's lists.
+
+--features-tag NAME: no ranking; the window parents' features (with --round, in the precise float64 path) go to
+runs/probes/parent_rank_scores_NAME.parquet, parent_feasibility_NAME.parquet and parent_rank_NAME.parquet, the files
+parent_lists.py --rank / --train NAME reads; verified one-edit parents (the labels) from the reachability audit of the
+B queries (runs/probes/generation_reach_full.parquet), none for the others. Folds are checkpointed in the run directory.
 """
 import argparse
 from pathlib import Path
@@ -24,7 +29,7 @@ import run_cv
 from casmi import paths
 from casmi.assets import available_cpus, read_json, write_json_atomic
 from casmi.models.fragforward import FragForwardScorer, load_fragforward
-from casmi.retrieval.parents import learned_parents
+from casmi.retrieval.parents import SCORES, learned_parents
 from casmi.retrieval.rank import neutral_mass
 
 M1_RUN, PCX, FWDCV = "runs/m1_20261011T042236Z", "runs/pcx_20261011T154602Z", "runs/fwdcv_20261014T033129Z"
@@ -32,17 +37,22 @@ M1_RUN, PCX, FWDCV = "runs/m1_20261011T042236Z", "runs/pcx_20261011T154602Z", "r
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--prank", required=True, help="scripts/parent_lists.py run with fold_<k>.txt")
+    parser.add_argument("--prank", help="scripts/parent_lists.py run with fold_<k>.txt (ranking mode)")
     parser.add_argument("--views", default="A,pc_only", help="A, pc_only (B queries whose answer is only in PubChem), B (the rest)")
     parser.add_argument("--top", type=int, default=300)
     parser.add_argument("--workers", type=int, default=0, help="featurization / feasibility processes (default: available_cpus())")
     parser.add_argument("--max-queries", type=int, default=0, help="per fold (smoke test)")
+    parser.add_argument("--features-tag", help="write the features (no ranking) under this tag for parent_lists.py")
+    parser.add_argument("--round", type=int, default=None, help="with --features-tag: table_features digits (8: precise path)")
+    parser.add_argument("--audit", default="runs/probes/generation_reach_full.parquet", help="labels of the B queries (fwd_pairs)")
     args = parser.parse_args()
+    if not args.features_tag and not args.prank:
+        raise SystemExit("pass --prank (ranking) or --features-tag (features for parent_lists.py)")
     started = time.monotonic()
     out = paths.new_run_dir("pcv")
     print("Run directory:", out, flush=True)
     write_json_atomic(out / "config.json", {**vars(args), **run_cv.git_state()})
-    prank = Path(args.prank)
+    prank = Path(args.prank) if args.prank else None
     queries = pd.read_parquet(Path(M1_RUN) / "queries.parquet")
     wanted = set(args.views.split(","))
     pc_only = queries.pc_only.astype(bool)
@@ -84,16 +94,46 @@ def main():
             keys = members.get(q.component_id, {q.official_key}) if q.view == "B" else set()   # as generation_cv.py
             hidden.append(pool_id_of.reindex(list(keys)).dropna().astype(np.int64).to_numpy())
         scorer = FragForwardScorer(load_fragforward(models[int(fold)], device), device)
-        booster = lgb.Booster(model_file=str(prank / f"fold_{int(fold)}.txt"))
-        ranked, _ = learned_parents(bundles, pool, ecfp, maccs, scorer, booster, args.top, workers=workers, hidden=hidden)
-        ranked["qidx"] = block.qidx.to_numpy()[ranked.qidx.to_numpy()]
-        frames.append(ranked)
-        print(f"fold {fold}: {len(block):,} queries ranked; {(time.monotonic() - started) / 60:.1f} min", flush=True)
+        if args.features_tag:
+            part = out / f"features_fold{int(fold)}.parquet"
+            if not part.is_file():
+                _, table = learned_parents(bundles, pool, ecfp, maccs, scorer, None, args.top, workers=workers, hidden=hidden, digits=args.round)
+                table["qidx"] = block.qidx.to_numpy()[table.qidx.to_numpy()]
+                table[["qidx", "pool_id", "delta", "m2", "g", "mix_rank", *SCORES[2:], "n_edits", "n_products"]].to_parquet(part, index=False)
+            frames.append(pd.read_parquet(part))
+            print(f"fold {fold}: {len(block):,} queries' features; {(time.monotonic() - started) / 60:.1f} min", flush=True)
+        else:
+            booster = lgb.Booster(model_file=str(prank / f"fold_{int(fold)}.txt"))
+            ranked, _ = learned_parents(bundles, pool, ecfp, maccs, scorer, booster, args.top, workers=workers, hidden=hidden,
+                                        digits=read_json(prank / "config.json").get("round"))
+            ranked["qidx"] = block.qidx.to_numpy()[ranked.qidx.to_numpy()]
+            frames.append(ranked)
+            print(f"fold {fold}: {len(block):,} queries ranked; {(time.monotonic() - started) / 60:.1f} min", flush=True)
         del scorer
         torch.cuda.empty_cache()
+    if args.features_tag:
+        write_features(pd.concat(frames, ignore_index=True), queries, args)
+        print(f"features of {len(queries):,} queries under tag {args.features_tag}; total {(time.monotonic() - started) / 60:.1f} min", flush=True)
+        return
     table = pd.concat(frames, ignore_index=True).sort_values(["qidx", "rank"]).reset_index(drop=True)
     table.to_parquet(out / "parents.parquet", index=False)
     print(f"{table.qidx.nunique():,} queries, {len(table):,} parent rows; total {(time.monotonic() - started) / 60:.1f} min", flush=True)
+
+
+def write_features(table, queries, args):
+    """parent_lists.py's inputs under --features-tag: scores (with the verified labels), feasibility, query folds and weights."""
+    audit = pd.read_parquet(args.audit, columns=["qidx", "fwd_pairs"])
+    verified = {int(q): {int(p.split(":")[0]) for p in pairs.split(";")} for q, pairs in zip(audit.qidx, audit.fwd_pairs.fillna("")) if pairs}
+    table = table.sort_values(["qidx", "pool_id"]).reset_index(drop=True)
+    table["verified"] = np.array([p in verified.get(q, ()) for q, p in zip(table.qidx.tolist(), table.pool_id.tolist())])
+    tag = args.features_tag
+    probes = Path("runs/probes")
+    table[["qidx", "pool_id", "verified", "delta", "m2", "g", "mix_rank", *SCORES[2:]]].to_parquet(probes / f"parent_rank_scores_{tag}.parquet", index=False)
+    table[["qidx", "pool_id", "n_edits", "n_products"]].to_parquet(probes / f"parent_feasibility_{tag}.parquet", index=False)
+    w = pd.read_parquet(Path(M1_RUN) / "answer_density.parquet").set_index("qidx").w_B_all
+    pd.DataFrame({"qidx": queries.qidx.to_numpy(), "fold": queries.fold.to_numpy(), "w": w.reindex(queries.qidx).fillna(0.0).to_numpy()}) \
+        .to_parquet(probes / f"parent_rank_{tag}.parquet", index=False)
+    print(f"{len(table):,} window parents of {table.qidx.nunique():,} queries; verified parents {int(table.verified.sum()):,}", flush=True)
 
 
 if __name__ == "__main__":

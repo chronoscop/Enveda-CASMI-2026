@@ -168,7 +168,8 @@ def main():
                         raise SystemExit("learned parents are scored with the FragForward model: the M3 run needs ffwd_* (--forward3-final)")
                     shutil.copyfile(prank / "final.txt", out / "parent_ranker.txt")
                     m1["generated"]["parents"] = {"model": "parent_ranker.txt", "top": int(gen_run_config["channel"]["top_parents"]),
-                                                  "run": str(prank), "sha256": file_sha256(out / "parent_ranker.txt")}
+                                                  "run": str(prank), "sha256": file_sha256(out / "parent_ranker.txt"),
+                                                  "round": json.loads((prank / "config.json").read_text(encoding="utf-8")).get("round")}
                 if any(f.startswith("fam_") for f in m3_config["features"]):   # family consensus: count the known structures too
                     m1["generated"]["count_known"] = True
             if m3_config.get("forward"):     # ... and with forward-model scores of every candidate

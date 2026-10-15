@@ -55,10 +55,13 @@ def ragged_np(starts, counts):
 
 
 @torch.no_grad()
-def shift_scores(model, emb, ion, cond, carrier, shift, peak_row, peak_mz, peak_weight):
+def shift_scores(model, emb, ion, cond, carrier, shift, peak_row, peak_mz, peak_weight, precise=False):
     """Per row: ll without / with the shift, the pieces' matched probability without / with it, and the model-free
     explained intensity without / with it (support entries counted, not their probabilities). As
-    FragForward.log_likelihood, plus entries at m/z + shift[row]."""
+    FragForward.log_likelihood, plus entries at m/z + shift[row]. precise: everything after the model in float64 (the
+    per-row sums are GPU atomic additions in an arbitrary order: in float32 their noise of ~1e-7 breaks ties that are
+    exact in arithmetic, e.g. ll with and without the shift when no shifted entry reaches a peak; in float64 the noise is
+    ~1e-16 and rounding restores the ties); False is the v15 ranker's float32 path."""
     from ..models.forward import N_SHIFT
     from ..models.fragforward import H_MASS, KEY_STEP
     rows = len(emb)
@@ -78,27 +81,29 @@ def shift_scores(model, emb, ion, cond, carrier, shift, peak_row, peak_mz, peak_
         cumulative = torch.cat([torch.zeros(1, dtype=torch.float64, device=key.device), torch.cumsum(p[order], 0)])
         key = key[order]
         hi, lo = torch.searchsorted(key, base + tolerance, right=True), torch.searchsorted(key, base - tolerance)
-        return (cumulative[hi] - cumulative[lo]).float(), hi - lo
+        explained = cumulative[hi] - cumulative[lo]
+        return (explained if precise else explained.float()), hi - lo
 
+    dtype = torch.float64 if precise else torch.float32
     e0, n0 = reach(torch.zeros(rows, dtype=torch.float64, device=mz.device))
     e1, n1 = reach(shift.double())
-    score = -peak_weight.float() / model.null_tau
-    top = torch.full((rows,), float("-inf"), device=score.device).scatter_reduce(0, peak_row, score, reduce="amax")
+    score = -peak_weight.to(dtype) / model.null_tau
+    top = torch.full((rows,), float("-inf"), device=score.device, dtype=dtype).scatter_reduce(0, peak_row, score, reduce="amax")
     share = torch.exp(score - top[peak_row])
-    share = share / torch.zeros(rows, device=score.device).index_add_(0, peak_row, share)[peak_row]
-    null = torch.exp(log_null)[peak_row] * share
+    share = share / torch.zeros(rows, device=score.device, dtype=dtype).index_add_(0, peak_row, share)[peak_row]
+    null = torch.exp(log_null.to(dtype))[peak_row] * share
     e0, e1 = e0.clamp_min(0.0), e1.clamp_min(0.0)
-    y = peak_weight.float()
+    y = peak_weight.to(dtype)
 
     def total(values):
-        return torch.zeros(rows, device=y.device).index_add_(0, peak_row, values)
+        return torch.zeros(rows, device=y.device, dtype=dtype).index_add_(0, peak_row, values)
     out = (total(y * torch.log((e0 + null).clamp_min(1e-12))), total(y * torch.log((e0 + e1 + null).clamp_min(1e-12))),
-           total(e0), total(e0 + e1), total(y * (n0 > 0).float()), total(y * ((n0 + n1) > 0).float()))
+           total(e0), total(e0 + e1), total(y * (n0 > 0).to(dtype)), total(y * ((n0 + n1) > 0).to(dtype)))
     return [t.cpu().numpy() for t in out]
 
 
 @torch.no_grad()
-def window_scores(model, scorer, emb_all, struct_of, ids, delta, formulas, spectra, max_pairs=1_000_000):
+def window_scores(model, scorer, emb_all, struct_of, ids, delta, formulas, spectra, max_pairs=1_000_000, precise=False):
     """The six FragForward / model-free scores of one bundle's window parents. emb_all: FragEmb of the structures,
     struct_of: position of each window parent in it; formulas: the parents' formulas; spectra: the bundle's (mz, intensity,
     precursor_mz, adduct, cond) — curated by scorer._peaks; ions by scorer._ion (the parent's own formula)."""
@@ -139,7 +144,7 @@ def window_scores(model, scorer, emb_all, struct_of, ids, delta, formulas, spect
                                 torch.as_tensor(cond_s[sp], device=device), torch.as_tensor(carrier_s[sp], device=device),
                                 torch.as_tensor(np.asarray(delta)[parent[a:b]], device=device),
                                 torch.as_tensor(np.repeat(np.arange(b - a), pk_n[sp]), device=device), torch.as_tensor(pk_mz[idx], device=device),
-                                torch.as_tensor(pk_y[idx], device=device).float())
+                                torch.as_tensor(pk_y[idx], device=device).float(), precise=precise)
             for name, v in zip(acc, vals):
                 acc[name][a:b] = v
             a = b
@@ -174,10 +179,15 @@ def feasibility(pairs, edit_set=1):
     return out
 
 
-def table_features(s):
+def table_features(s, digits=None):
     """(table sorted by qidx and pool id, the ranker's columns): each score, its within-query z-score and rank share; delta,
-    |delta|, window size and the feasibility columns. s: qidx, pool_id, SCORES, delta, n_edits, n_products."""
+    |delta|, window size and the feasibility columns. s: qidx, pool_id, SCORES, delta, n_edits, n_products. digits: round
+    the scores first (rankers from 2026-10-15 on: 5), so that values equal up to the GPU's summation noise (e.g. a gain
+    that should be exactly 0) tie exactly and the rank features no longer depend on that noise (v15 parent lists differed
+    between the L40 and the T4 in near-tied groups); None keeps the raw scores (the v15 ranker)."""
     s = s.sort_values(["qidx", "pool_id"], kind="stable").reset_index(drop=True)
+    if digits is not None:
+        s[SCORES] = s[SCORES].astype(np.float64).round(int(digits))
     s["feasible"] = (s.n_products.fillna(0) > 0).astype(float)
     s["log_products"] = np.log1p(s.n_products.fillna(0))
     g = s.groupby("qidx", sort=False)
@@ -201,7 +211,8 @@ def top_parents(table, cols, booster, top):
 def frame_of(qidx, win, scores, feas):
     """One bundle's rows for table_features: window (window()), scores (window_scores()), feas: [(n_edits, n_products)]."""
     return pd.DataFrame({"qidx": qidx, "pool_id": win["ids"], "delta": win["delta"].astype(np.float32), "m2": win["m2"], "g": win["g"],
-                         **{k: np.asarray(v).astype(np.float32) for k, v in scores.items()},
+                         "mix_rank": np.asarray(win["mix"]).astype(np.int32),
+                         **{k: np.asarray(v).astype(np.float64) for k, v in scores.items()},
                          "n_edits": np.array([f[0] for f in feas], np.int64), "n_products": np.array([f[1] for f in feas], np.int64)})
 
 
@@ -210,13 +221,15 @@ def _feasibility_chunk(pairs):
 
 
 def learned_parents(bundles, pool, pool_ecfp, pool_maccs, scorer, booster, top, workers=0, hidden=None, edit_set=1, group=4,
-                    log=print):
+                    log=print, digits=None):
     """Top learned parents of many bundles (the submission; the CV equivalence check passes fold models): per bundle a
     DataFrame of its window's ranked parents (pool_id, rank, g, score) and its feature table. bundles: (masses, mean M2
     logits, analog pool ids, analog similarities, spectra as (mz, intensity, precursor_mz, adduct, cond)); pool:
     pool.parquet (output_smiles, formula, exact_mass); scorer: models.fragforward.FragForwardScorer; booster: the parent
     ranker (lightgbm.Booster, a callable bundle position -> Booster, or None for the feature table alone); hidden: per
-    bundle, pool ids that may not be parents. The table's qidx is the bundle's position."""
+    bundle, pool ids that may not be parents; digits: table_features' rounding (the ranker's own setting; with digits the scores
+    are computed in float64 so that the rounding restores exact ties, see shift_scores). The table's qidx is the bundle's
+    position."""
     import concurrent.futures
     import multiprocessing
     from ..chem.structures import limit_child_threads
@@ -264,10 +277,10 @@ def learned_parents(bundles, pool, pool_ecfp, pool_maccs, scorer, booster, top, 
         for i in members:
             w = wins[i]
             scores = window_scores(model, scorer, emb_all, np.searchsorted(uniq, w["ids"]), w["ids"], w["delta"], formula[w["ids"]],
-                                   bundles[i][4]) if len(w["ids"]) else {k: np.zeros(0) for k in
+                                   bundles[i][4], precise=digits is not None) if len(w["ids"]) else {k: np.zeros(0) for k in
                                                                          ("ff_plain", "ff_shift", "fm_shift", "gain", "mf_shift", "mf_plain")}
             frames[i] = frame_of(i, w, scores, [feas[(int(p), round(float(d), 4))] for p, d in zip(w["ids"], w["delta"])])
-    table, cols = table_features(pd.concat(frames, ignore_index=True)) if frames else (pd.DataFrame(), [])
+    table, cols = table_features(pd.concat(frames, ignore_index=True), digits) if frames else (pd.DataFrame(), [])
     if booster is None:                                               # features only (the equivalence check)
         return None, table
     tops = []
