@@ -20,7 +20,7 @@ import pandas as pd
 
 import run_cv
 from casmi import paths
-from casmi.assets import write_json_atomic
+from casmi.assets import available_cpus, write_json_atomic
 from casmi.retrieval.parents import PARAMS, table_features
 
 
@@ -58,7 +58,7 @@ def main():
     ranked["score"] = np.nan
     for fold in sorted(ranked.fold.unique()):
         tr = train[(train.fold != fold) & train.groupby("qidx").verified.transform("any")]
-        model = lgb.train(PARAMS, lgb.Dataset(tr[cols].to_numpy(np.float32), tr.verified.astype(int).to_numpy(),
+        model = lgb.train(dict(PARAMS, num_threads=available_cpus()), lgb.Dataset(tr[cols].to_numpy(np.float32), tr.verified.astype(int).to_numpy(),
                                               group=tr.groupby("qidx", sort=False).size().to_numpy()), num_boost_round=args.rounds)
         model.save_model(str(out / f"fold_{int(fold)}.txt"))
         te = ranked.fold == fold
@@ -66,7 +66,7 @@ def main():
         print(f"fold {fold}: trained on {tr.qidx.nunique():,} queries, ranked {ranked.loc[te, 'qidx'].nunique():,}", flush=True)
     if args.final:
         tr = train[train.groupby("qidx").verified.transform("any")]
-        lgb.train(PARAMS, lgb.Dataset(tr[cols].to_numpy(np.float32), tr.verified.astype(int).to_numpy(),
+        lgb.train(dict(PARAMS, num_threads=available_cpus()), lgb.Dataset(tr[cols].to_numpy(np.float32), tr.verified.astype(int).to_numpy(),
                                       group=tr.groupby("qidx", sort=False).size().to_numpy()), num_boost_round=args.rounds).save_model(str(out / "final.txt"))
         write_json_atomic(out / "columns.json", cols)
         print(f"final ranker: trained on {tr.qidx.nunique():,} queries", flush=True)

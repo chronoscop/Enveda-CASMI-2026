@@ -18,7 +18,8 @@ PACKAGE_ROOT = Path(__file__).resolve().parent
 def available_cpus():
     """CPUs this container may use: the cgroup quota, not the host core count that os.cpu_count() reports (a RunPod
     pod shows the host's cores: 96 with a quota of ~7.65 on the A40 pod, 255 with 27.2 on the L40 pod). cgroup v2
-    keeps the quota in cpu.max, cgroup v1 in cpu/cpu.cfs_quota_us and cpu.cfs_period_us."""
+    keeps the quota in cpu.max, cgroup v1 in cpu/cpu.cfs_quota_us and cpu.cfs_period_us. The environment variable CASMI_CPUS
+    lowers it for one process (its share of the pod when jobs run side by side)."""
     count = os.cpu_count() or 1
     root = Path("/sys/fs/cgroup")
     try:
@@ -29,6 +30,10 @@ def available_cpus():
         if quota != "max" and float(quota) > 0:
             count = min(count, max(1, int(float(quota) / float(period) + 0.5)))
     except (OSError, ValueError):
+        pass
+    try:   # CASMI_CPUS: this process's share when several jobs run together (e.g. three ranker seeds in parallel)
+        count = min(count, max(1, int(os.environ.get("CASMI_CPUS", "") or count)))
+    except ValueError:
         pass
     return count
 
