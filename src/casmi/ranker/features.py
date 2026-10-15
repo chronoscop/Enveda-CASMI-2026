@@ -56,6 +56,9 @@ FORWARD_FEATURES = ["fwd_ll", "fwd_cos", "fwd_gap", "fwd_rank", "fwd_gap_src", "
 # PubMed links summed over the CIDs of the candidate's InChIKey14 (0 when not in PubChem), and the rank / gap of their sum
 # (depositions + synonyms) within the query and within the candidate's source. A prior over which structures get measured.
 POPULARITY_FEATURES = ["pop_sid", "pop_syn", "pop_pmid", "pop_gap", "pop_rank", "pop_rank_src"]
+# A structure prior computed from each candidate's structure alone (allowed with safeguards since 2026-10-12: read on the B
+# and E views separately; review section 30): the RDKit natural-product-likeness score (Ertl et al. 2008, Contrib NP_Score).
+STRUCTURE_PRIOR_FEATURES = ["sp_np", "sp_np_rank", "sp_np_gap"]
 
 
 # With substructure explainability (train_m3.py --fragments; chem/fragments.py, scripts/fragment_cv.py): the share of the
@@ -254,6 +257,16 @@ def add_popularity_features(f, counts):
     f["pop_rank"] = grouped.rank(ascending=False, method="min").astype(np.float32).to_numpy()
     by_source = score.groupby([f.qidx.to_numpy(), f.pubchem.to_numpy(), f.generated.to_numpy()], sort=False)
     f["pop_rank_src"] = by_source.rank(ascending=False, method="min").astype(np.float32).to_numpy()
+    return f
+
+
+def add_structure_prior_features(f, np_score):
+    """Add STRUCTURE_PRIOR_FEATURES; np_score: the NP-likeness of each row's structure (NaN when it could not be scored)."""
+    score = pd.Series(np.asarray(np_score, np.float64), index=f.index)
+    grouped = score.groupby(f.qidx.to_numpy(), sort=False)
+    f["sp_np"] = score.astype(np.float32).to_numpy()
+    f["sp_np_rank"] = grouped.rank(ascending=False, method="min").astype(np.float32).to_numpy()
+    f["sp_np_gap"] = (grouped.transform("max") - score).astype(np.float32).to_numpy()
     return f
 
 

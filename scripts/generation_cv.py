@@ -47,8 +47,7 @@ def _init(pool_dir, channel_config, parents_path=None, count_known=False):
     _W["keys"] = frozenset(pool.official_key)
     _W["smiles"], _W["mass"] = pool.output_smiles.to_numpy(), pool.exact_mass.to_numpy()
     if parents_path:   # parents from the learned parent ranker (scripts/parent_lists.py): per query, its top_parents in order
-        table = pd.read_parquet(parents_path)
-        table = table[table["rank"] <= _W["channel"].top_parents]
+        table = pd.read_parquet(parents_path).sort_values(["qidx", "rank"], kind="stable")   # truncated per query (after batch masks)
         _W["parents"] = {q: (g.pool_id.to_numpy(np.int64), g.g.to_numpy(np.float64)) for q, g in table.groupby("qidx")}
     if _W["channel"].top_parents > 0:   # parents by mass need the pool's fingerprints and the ids of the hidden component
         _W["ecfp"] = np.load(Path(pool_dir) / "ecfp4_2048.npy", mmap_mode="r")
@@ -59,18 +58,34 @@ def _init(pool_dir, channel_config, parents_path=None, count_known=False):
 def _chunk(task):
     chunk_id, items = task
     cand, qrows, known = [], [], []
-    for qidx, masses, logits, analog_ids, analog_sims, allowed, answer_key in items:
+    for qidx, masses, logits, analog_ids, analog_sims, allowed, answer_key, masked, batch_parents in items:
         started = time.monotonic()
         ids = np.asarray(analog_ids, np.int64)
         channel, extra = _W["channel"], None
+        masked_ids = np.asarray([_W["id_of"][k] for k in masked if k in _W["id_of"]], np.int64) if masked else np.empty(0, np.int64)
         if channel.top_parents > 0 and qidx in _W.get("parents", {}):   # the learned ranker's parents (hidden component excluded upstream)
             p_ids, p_g = _W["parents"][qidx]
+            if len(masked_ids):   # batch simulation: the other members not in our pool cannot be parents
+                keep = ~np.isin(p_ids, masked_ids)
+                p_ids, p_g = p_ids[keep], p_g[keep]
+            p_ids, p_g = p_ids[:channel.top_parents], p_g[:channel.top_parents]
             extra = (_W["smiles"][p_ids], _W["mass"][p_ids], p_g)
         elif channel.top_parents > 0:   # a B query's hidden component cannot be a parent (its analogs are masked the same way)
-            hidden = [_W["id_of"][k] for k in allowed if k in _W["id_of"]]
+            hidden = [_W["id_of"][k] for k in allowed if k in _W["id_of"]] + masked_ids.tolist()
             extra = channel.parents_by_mass(masses, logits, ids, analog_sims, _W["smiles"], _W["mass"], _W["ecfp"], _W["maccs"], hidden)
+        if batch_parents:   # batch propagation: the gated predictions of the other members, after the analogs, before the learned parents
+            from casmi.retrieval.pubchem_channel import analog_g, parse
+            parsed = [parse(smiles) for smiles, _ in batch_parents]
+            ok = [j for j, p in enumerate(parsed) if p is not None]
+            b_smiles = np.array([batch_parents[j][0] for j in ok], dtype=object)
+            b_mass = np.array([batch_parents[j][1] for j in ok], np.float64)
+            b_g = analog_g(np.stack([parsed[j][1] for j in ok]), np.asarray(_W["ecfp"][ids]), analog_sims).astype(np.float64) if ok \
+                else np.empty(0, np.float64)
+            extra = (b_smiles, b_mass, b_g) if extra is None else \
+                (np.concatenate([b_smiles, np.asarray(extra[0], dtype=object)]), np.concatenate([b_mass, np.asarray(extra[1], np.float64)]),
+                 np.concatenate([b_g, np.asarray(extra[2], np.float64)]))
         out, diag = channel.query(masses, logits, analog_sims, _W["smiles"][ids], _W["mass"][ids],
-                                  _Exclude(_W["keys"], frozenset(allowed)), extra, count_known=_W["count_known"])
+                                  _Exclude(_W["keys"], frozenset(allowed) | frozenset(masked)), extra, count_known=_W["count_known"])
         known += [(qidx, key, n) for key, n in diag.get("known", {}).items()]
         listed = 0
         for position, rec in enumerate(out, 1):
@@ -130,6 +145,11 @@ def main():
     parser.add_argument("--b-share", type=float, default=1.0, help="keep every A query and this random share of the B queries "
                         "(a staged run: train_m3.py then works on these queries only)")
     parser.add_argument("--chunk-size", type=int, default=100)
+    parser.add_argument("--batch-dir", help="batch simulation (scripts/batch_sim.py run): only the queries its --density affects, "
+                        "with their masks (analogs, parents, generation exclusions) and, with --arm propagate, the batch parents")
+    parser.add_argument("--density", default="d18", help="with --batch-dir: d01, d09 or d18")
+    parser.add_argument("--arm", choices=("none", "mask", "propagate"), default="mask", help="with --batch-dir: none = the affected "
+                        "queries without masks (the matched baseline), mask = with the masks, propagate = masks and batch parents")
     parser.add_argument("--chunk-order", choices=("mass", "qidx"), default="mass", help="mass: queries in decreasing observed mass, so "
                         "the slowest chunks start first (a query's seconds follow its mass; qidx: the order of runs before 2026-10-15)")
     parser.add_argument("--workers", type=int, default=0)
@@ -141,13 +161,14 @@ def main():
     pc_config = read_json(pc_run / "config.json")
     if pc_config.get("max_queries"):
         raise SystemExit("Use a full PubChem run (its logits.npy covers every query)")
+    batch_config = {"dir": args.batch_dir, "density": args.density, "arm": args.arm} if args.batch_dir else None
     channel_config = {"top_analogs": args.top_analogs, "ppm": 10.0, "top_parents": args.top_parents,
                       **({"edit_set": args.edit_set} if args.edit_set != 1 else {}), **({"stereo_free": True} if args.stereo_free else {})}
     if args.resume:
         out = Path(args.resume)
         previous = read_json(out / "config.json")
-        if (previous["channel"], previous["max_queries"], previous.get("b_share", 1.0), previous.get("chunk_size"), previous.get("chunk_order", "qidx")) != \
-                (channel_config, args.max_queries, args.b_share, args.chunk_size, args.chunk_order):
+        if (previous["channel"], previous["max_queries"], previous.get("b_share", 1.0), previous.get("chunk_size"), previous.get("chunk_order", "qidx"),
+                previous.get("batch")) != (channel_config, args.max_queries, args.b_share, args.chunk_size, args.chunk_order, batch_config):
             raise SystemExit("--resume: the interrupted run used other arguments")
     else:
         out = paths.new_run_dir("gen")
@@ -155,7 +176,7 @@ def main():
     (out / "chunks").mkdir(exist_ok=True)
     write_json_atomic(out / "config.json", {"pubchem_run": str(pc_run), "m1_run": pc_config["m1_run"], "m2_run": pc_config["m2_run"],
                                             "channel": channel_config, "max_queries": args.max_queries, "b_share": args.b_share, "chunk_size": args.chunk_size,
-                                            "chunk_order": args.chunk_order,
+                                            "chunk_order": args.chunk_order, "batch": batch_config,
                                             "parents": args.parents, "count_known": args.count_known,
                                             **run_cv.git_state()})
     m1_run = Path(pc_config["m1_run"])
@@ -171,6 +192,23 @@ def main():
         b = queries[queries.view.eq("B")]
         keep = pd.concat([queries[~queries.view.eq("B")], b.sample(frac=args.b_share, random_state=0)])
         queries = keep.sort_values("qidx").reset_index(drop=True)
+    batch = None
+    if args.batch_dir:   # batch simulation: the affected queries, their masks and (propagate) batch parents
+        bdir = Path(args.batch_dir)
+        affected = pd.read_parquet(bdir / f"affected_{args.density}.parquet")
+        affected = affected[affected[["analog", "parent", "candidate", "extra"]].any(axis=1)]
+        queries = queries[queries.qidx.isin(affected.qidx)].reset_index(drop=True)
+        masks = pd.read_parquet(bdir / f"masks_{args.density}.parquet")
+        masks = masks[masks.qidx.isin(queries.qidx) & (args.arm != "none")]
+        pool_masks = masks[masks.scope.eq("pool")].groupby("qidx").official_key.apply(frozenset).to_dict()
+        analog_masks = masks[masks.scope.eq("analog") & (masks.pool_id >= 0)].groupby("qidx").pool_id.apply(set).to_dict()
+        batch_parents = {}
+        if args.arm == "propagate":
+            extra = pd.read_parquet(bdir / f"extra_{args.density}.parquet")
+            extra = extra[extra.qidx.isin(queries.qidx)].sort_values(["qidx", "member", "rank"]).drop_duplicates(["qidx", "official_key"])
+            batch_parents = {q: tuple(zip(g.smiles, g.mass.astype(float))) for q, g in extra.groupby("qidx")}
+        batch = (pool_masks, analog_masks, batch_parents)
+        print(f"batch simulation {args.density} / {args.arm}: {len(queries):,} affected queries, batch parents for {len(batch_parents):,}", flush=True)
     cv_rows = pd.read_parquet(dirs["cv"] / "queries.parquet", columns=["query_id", "row_ids"]).set_index("query_id").row_ids
     meta = Library(dirs["library"]).meta
     precursor, adduct = meta.precursor_mz.to_numpy(), meta.adduct.to_numpy()
@@ -185,7 +223,15 @@ def main():
     for i, q in enumerate(queries.itertuples(index=False)):
         allowed = members.get(q.component_id, [q.official_key]) if q.view == "B" else []
         a_ids, a_sims = by_query.get(q.qidx, empty)
-        items.append((int(q.qidx), masses[i], np.asarray(logits[position[q.qidx]]), a_ids, a_sims, list(allowed), q.official_key))
+        masked, b_parents = frozenset(), ()
+        if batch is not None:
+            drop = batch[1].get(int(q.qidx))
+            if drop:   # the other members without public spectra leave the analogs
+                keep = ~np.isin(a_ids, np.fromiter(drop, np.int64))
+                a_ids, a_sims = a_ids[keep], a_sims[keep]
+            masked, b_parents = batch[0].get(int(q.qidx), frozenset()), batch[2].get(int(q.qidx), ())
+        items.append((int(q.qidx), masses[i], np.asarray(logits[position[q.qidx]]), a_ids, a_sims, list(allowed), q.official_key,
+                      masked, b_parents))
     if args.chunk_order == "mass":   # longest tasks first: no tail of a few workers on the heaviest chunk (results do not depend on it)
         items = sorted(items, key=lambda item: -max(item[1], default=0.0))
     chunks = [items[s:s + args.chunk_size] for s in range(0, len(items), args.chunk_size)]

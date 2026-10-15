@@ -41,9 +41,10 @@ from casmi.chem.pool import load_pool
 from casmi.evaluation.views import SELECT_F1, SELECT_F2, SELECT_F3, attach_density, markdown, markdown_paired, paired, report
 from casmi.data.library import Library
 from casmi.ranker.features import (CONSENSUS_BASES, CONSENSUS_FEATURES, FEATURES, FORWARD_FEATURES, FRAGMENT_FEATURES,
-                                   FAMILY_FEATURES, GENERATED_FEATURES, GEN_PARENT_FEATURES, MATCH_FEATURES, POPULARITY_FEATURES, PUBCHEM_FEATURES, REFERENCE_FEATURES, SOURCE_FEATURES, X3_DROPPED,
+                                   FAMILY_FEATURES, GENERATED_FEATURES, GEN_PARENT_FEATURES, MATCH_FEATURES, POPULARITY_FEATURES, PUBCHEM_FEATURES, REFERENCE_FEATURES, SOURCE_FEATURES, STRUCTURE_PRIOR_FEATURES, X3_DROPPED,
                                    add_consensus_features, add_family_features, add_forward_features, add_fragment_features, add_popularity_features,
-                                   add_reference_features, add_source_features, apply_x3, build_features, forward_feature_names)
+                                   add_reference_features, add_source_features, add_structure_prior_features, apply_x3, build_features,
+                                   forward_feature_names)
 from casmi.ranker.pubchem import (AX_OFFSET, GEN_TWIN_OFFSET, TWIN_OFFSET, class1_twins, extended_pool, merge_candidates,
                                   pubchem_rows, select_pubchem, view_tables)
 from casmi.retrieval.pubchem_channel import merged_rank
@@ -331,6 +332,9 @@ def main():
                         "q_tims=1: every query flagged timsTOF as in the test; counterfactual check of the instrument flag)")
     parser.add_argument("--blend-m3", help="with --reuse-m3: a second M3 run whose fold models score the same candidates (its own "
                         "feature list); the two scores are z-scored within the query and added")
+    parser.add_argument("--structure-prior", help="NP-likeness table (scripts/structure_prior.py): adds STRUCTURE_PRIOR_FEATURES")
+    parser.add_argument("--batch-masks", help="batch simulation (scripts/batch_sim.py masks_<density>.parquet): per base query, drop "
+                        "the masked structures from its analogs ('analog'), pool candidates ('pool') and PubChem candidates ('pubchem')")
     parser.add_argument("--reuse-m3", help="load the fold models (fold_<k>.txt) of this M3 run instead of fitting them (same "
                         "features and data; no --final); for experiments on top of the joint ranker such as --gate")
     parser.add_argument("--density-weights", action="store_true",
@@ -339,7 +343,7 @@ def main():
     dropped = [f for f in args.drop_features.split(",") if f]
     unknown = sorted(set(dropped) - set(FEATURES) - set(FORWARD_FEATURES) - set(forward_feature_names("gfwd")) - set(POPULARITY_FEATURES)
                      - set(FRAGMENT_FEATURES) - set(REFERENCE_FEATURES) - set(CONSENSUS_FEATURES) - set(SOURCE_FEATURES)
-                     - set(MATCH_FEATURES))
+                     - set(MATCH_FEATURES) - set(STRUCTURE_PRIOR_FEATURES))
     if unknown:
         raise SystemExit(f"Unknown features: {unknown}")
     pi = args.pi if args.pubchem else 0.0
@@ -357,6 +361,8 @@ def main():
     used += [f for f in all_forward if f not in dropped]
     if args.popularity:
         used += [f for f in POPULARITY_FEATURES if f not in dropped]
+    if args.structure_prior:
+        used += [f for f in STRUCTURE_PRIOR_FEATURES if f not in dropped]
     if args.fragments:
         used += [f for f in FRAGMENT_FEATURES if f not in dropped]
     if args.reference:
@@ -423,6 +429,20 @@ def main():
     queries["mass"] = [float(np.nanmean([neutral_mass(precursor[r], adduct[r])[0] for r in cv_rows[q]])) for q in queries.query_id]
     analogs = pd.read_parquet(m1_run / "analogs.parquet", columns=["qidx", "pool_id", "sim"])
     analogs = analogs[analogs.qidx.isin(queries.qidx)].reset_index(drop=True)
+    batch_masks = None
+    if args.batch_masks:   # batch simulation: the other members of the query's batch, by scope
+        pair = lambda q, i: np.asarray(q, np.int64) * (1 << 31) + np.asarray(i, np.int64)  # noqa: E731
+        batch_masks = pd.read_parquet(args.batch_masks)
+        batch_masks = batch_masks[batch_masks.qidx.isin(queries.qidx)]
+        for scope, table in (("analog", "analogs"), ("pool", "candidates")):
+            m = batch_masks[batch_masks.scope.eq(scope) & (batch_masks.pool_id >= 0)]
+            frame = analogs if table == "analogs" else candidates
+            drop = np.isin(pair(frame.qidx, frame.pool_id), pair(m.qidx, m.pool_id))
+            log(f"batch masks: {int(drop.sum()):,} {table} rows dropped ({scope})")
+            if table == "analogs":
+                analogs = analogs[~drop].reset_index(drop=True)
+            else:
+                candidates = candidates[~drop].reset_index(drop=True)
     stage("observed masses, analogs")
     pool, ecfp, _ = load_pool(stage1["dirs"]["pool"])
     stage("pool")
@@ -446,6 +466,13 @@ def main():
             raise SystemExit(f"--pc-k-f {pc_k_f} / --pc-k-p {pc_k_p} exceed the PubChem run's k_f {run_k_f} / k_p {run_k_p}")
         pc = select_pubchem(pd.read_parquet(pc_run / "candidates.parquet"), args.pc_k_m2, args.pc_k_g, pc_k_f, pc_k_p)
         pc = pc[pc.qidx.isin(queries.qidx)].reset_index(drop=True)
+        if batch_masks is not None:   # C_gen members are not in PubChem either
+            m = batch_masks[batch_masks.scope.eq("pubchem")]
+            pc_key = structures.official_key.to_numpy(dtype=object)[pc.pc_id.to_numpy(np.int64)]
+            masked = set(zip(m.qidx.astype(int), m.official_key))
+            drop = np.array([(int(q), k) in masked for q, k in zip(pc.qidx.to_numpy(), pc_key)], bool) if masked else np.zeros(len(pc), bool)
+            log(f"batch masks: {int(drop.sum()):,} PubChem rows dropped (pubchem)")
+            pc = pc[~drop].reset_index(drop=True)
         components = pd.read_parquet(Path(stage1["dirs"]["cv"]) / "structures.parquet", columns=["official_key", "component_id"])
         pool_component = pool.official_key.map(components.set_index("official_key").component_id).to_numpy(dtype=object)
         gen, gen_structures, gen_key = None, None, None
@@ -469,7 +496,8 @@ def main():
         cache = pc_run / (f"m3_features_v{FEATURE_VERSION}_{tag}_k{args.pc_k_m2}g{args.pc_k_g}" + (f"f{pc_k_f}" if pc_k_f else "")
                           + (f"p{pc_k_p}" if pc_k_p else "")
                           + (f"_{gen_run.name}" if gen_run is not None else "")
-                          + (f"_ax{Path(args.class1_twins).name}{args.ax_variant}" if args.class1_twins else "") + ".parquet")
+                          + (f"_ax{Path(args.class1_twins).name}{args.ax_variant}" if args.class1_twins else "")
+                          + (f"_bm{Path(args.batch_masks).parent.name}{Path(args.batch_masks).stem}" if args.batch_masks else "") + ".parquet")
         log(f"PubChem rows {len(pc_rows):,} (k_m2 {args.pc_k_m2}, k_g {args.pc_k_g}, k_f {pc_k_f}, k_p {pc_k_p})"
             + (f", generated rows {len(gen_rows):,}" if gen is not None else "") + f"; queries {len(queries):,} incl. "
             f"{int(queries.view.eq('B_pc').sum()):,} B_pc and {int(queries.view.eq('C_gen').sum()):,} C_gen twins; "
@@ -477,7 +505,8 @@ def main():
     queries = queries.sort_values("qidx").reset_index(drop=True)
     features = pd.read_parquet(cache) if cache.is_file() and not args.sample_queries else None
     late = (set(all_forward) | set(POPULARITY_FEATURES) | set(FRAGMENT_FEATURES) | set(REFERENCE_FEATURES) | set(CONSENSUS_FEATURES)
-            | set(SOURCE_FEATURES) | set(MATCH_FEATURES) | set(GEN_PARENT_FEATURES) | set(FAMILY_FEATURES))   # these join after the cache
+            | set(SOURCE_FEATURES) | set(MATCH_FEATURES) | set(GEN_PARENT_FEATURES) | set(FAMILY_FEATURES)
+            | set(STRUCTURE_PRIOR_FEATURES))   # these join after the cache
     cached_features = [f for f in used if f not in late]
     if features is not None and not set(cached_features) <= set(features.columns):
         log("Feature cache lacks", sorted(set(cached_features) - set(features.columns)), "- recomputing:", cache)
@@ -587,6 +616,17 @@ def main():
         log(f"Popularity ({Path(args.popularity).name}): candidates in PubChem {(counts[:, 0] > 0).mean():.4f}, "
             f"answers in PubChem {(counts[features.is_answer.to_numpy(bool), 0] > 0).mean():.4f}")
     stage("popularity")
+    if args.structure_prior:   # NP-likeness of each candidate's structure, by official key (scripts/structure_prior.py)
+        prior = pd.read_parquet(args.structure_prior, columns=["official_key", "np_score"]).drop_duplicates("official_key").set_index("official_key").np_score
+        sp_keys = np.concatenate([pool.official_key.to_numpy(dtype=object)]
+                                 + ([structures.official_key.to_numpy(dtype=object)] if pc_run is not None else [])
+                                 + ([gen_structures.official_key.to_numpy(dtype=object)] if gen_run is not None else []))
+        ids, inverse = np.unique(features.pool_id.to_numpy(np.int64), return_inverse=True)
+        np_score = prior.reindex(sp_keys[ids]).to_numpy(np.float64)[inverse]
+        add_structure_prior_features(features, np_score)
+        log(f"Structure prior ({Path(args.structure_prior).name}): scored {np.isfinite(np_score).mean():.4f} of {len(features):,} rows")
+        prior = sp_keys = np_score = None
+        stage("structure prior")
     q = queries.set_index("qidx")
     features["fold"] = q.fold.reindex(features.qidx).to_numpy()
     component = q.component_id.reindex(features.qidx).to_numpy()
