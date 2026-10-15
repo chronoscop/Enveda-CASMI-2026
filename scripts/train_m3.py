@@ -42,7 +42,7 @@ from casmi.evaluation.views import SELECT_F1, SELECT_F2, SELECT_F3, attach_densi
 from casmi.data.library import Library
 from casmi.ranker.features import (CONSENSUS_BASES, CONSENSUS_FEATURES, FEATURES, FORWARD_FEATURES, FRAGMENT_FEATURES,
                                    FAMILY_FEATURES, GENERATED_FEATURES, GEN_PARENT_FEATURES, MATCH_FEATURES, POPULARITY_FEATURES, PUBCHEM_FEATURES, REFERENCE_FEATURES, SOURCE_FEATURES, X3_DROPPED,
-                                   add_consensus_features, add_forward_features, add_fragment_features, add_popularity_features,
+                                   add_consensus_features, add_family_features, add_forward_features, add_fragment_features, add_popularity_features,
                                    add_reference_features, add_source_features, apply_x3, build_features, forward_feature_names)
 from casmi.ranker.pubchem import (AX_OFFSET, GEN_TWIN_OFFSET, TWIN_OFFSET, class1_twins, extended_pool, merge_candidates,
                                   pubchem_rows, select_pubchem, view_tables)
@@ -230,7 +230,7 @@ def gate_ranks(features, queries, used, weights_by_q, oof, has_answer, rounds, o
     return ranks
 
 
-def add_family_features(features, queries, fam_run, gen_run, pool_key, pc_key, gen_key, log):
+def family_features_from_run(features, queries, fam_run, gen_run, pool_key, pc_key, gen_key, log):
     """FAMILY_FEATURES from a generation run made with --count-known (same arguments as the --generated run): per row, the
     distinct parents of its base query's generator that yield its official key (generated rows: candidates.parquet,
     known pool structures: known.parquet; PubChem rows take the count of their generated duplicate), 0 otherwise."""
@@ -259,10 +259,7 @@ def add_family_features(features, queries, fam_run, gen_run, pool_key, pc_key, g
     if "gen_parents" in features and generated.any():
         same = float(np.mean(features.gen_parents.to_numpy()[generated] == n[generated]))
         log(f"Family counts equal gen_parents on {same:.4f} of the generated rows")
-    features["fam_parents"] = n
-    grouped = features.groupby("qidx", sort=False).fam_parents
-    features["fam_rank"] = grouped.rank(ascending=False, method="min").astype(np.float32).to_numpy()
-    features["fam_gap"] = (grouped.transform("max") - features.fam_parents).astype(np.float32).to_numpy()
+    add_family_features(features, n)
     by_source = pd.Series(n > 0).groupby(np.where(ext < n_pool, 0, np.where(generated, 2, 1))).mean()
     log(f"Family counts: rows with a count > 0 by source (pool / PubChem / generated) {by_source.round(4).to_dict()}")
 
@@ -488,7 +485,7 @@ def main():
             raise SystemExit(f"--gen-parents: the generation run {gen_run} does not record gen_parents")
         features["gen_parents"] = merged.gen_parents.to_numpy(np.float32)
     if args.family:
-        add_family_features(features, queries, Path(args.family), gen_run, pool.official_key.to_numpy(dtype=object),
+        family_features_from_run(features, queries, Path(args.family), gen_run, pool.official_key.to_numpy(dtype=object),
                             structures.official_key.to_numpy(dtype=object), gen_structures.official_key.to_numpy(dtype=object), log)
     reference_alt = None
     if args.reference_predict and not args.reference:

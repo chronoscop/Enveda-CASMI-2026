@@ -217,6 +217,16 @@ def add_source_features(f):
     return f
 
 
+def add_family_features(f, counts):
+    """Add FAMILY_FEATURES to a build_features table; counts: aligned with its rows, the distinct parents of the query's
+    generator that yield the row's structure (0 for structures they do not reach), whatever its source."""
+    f["fam_parents"] = np.asarray(counts, np.float32)
+    grouped = f.groupby("qidx", sort=False).fam_parents
+    f["fam_rank"] = grouped.rank(ascending=False, method="min").astype(np.float32).to_numpy()
+    f["fam_gap"] = (grouped.transform("max") - f.fam_parents).astype(np.float32).to_numpy()
+    return f
+
+
 def add_fragment_features(f, expl, npk):
     """Add FRAGMENT_FEATURES to a build_features table (expl / npk aligned with its rows; NaN = not computed -> 0)."""
     e = np.nan_to_num(np.asarray(expl, np.float32))

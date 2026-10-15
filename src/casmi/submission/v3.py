@@ -352,13 +352,28 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                                 popularity_counts=str(popularity_counts) if popularity_counts else None)
             pc_diagnostics = [d for _, d in lists]
             timings["pubchem_seconds"] = round(time.monotonic() - t_pc, 1)
-            gen_lists = None
+            gen_lists, generated_runs = None, None
             if "generated" in config:   # class-3 candidates: edits of each molecule's analog structures
                 from ..retrieval.generation import run_bundles as run_generation
+                gen_config = config["generated"]
+                gen_inputs = pubchem_inputs(tables, molecule_bundles, molecule_logits)
+                learned = None
+                if "parents" in gen_config:   # the learned parent ranker's parents (retrieval/parents.py) instead of M2 + G
+                    from ..retrieval.parents import learned_parents
+                    t_par = time.monotonic()
+                    record = gen_config["parents"]
+                    ranker = lgb.Booster(model_file=str(bundle / record["model"]))
+                    spectra_p = bundle_spectra(molecule_rows, curated, *_forward_inputs(test))
+                    ranked, _ = learned_parents([(*item[:4], s) for item, s in zip(gen_inputs, spectra_p)], pool, fingerprints["ecfp"],
+                                                fingerprints["maccs"], _forward_scorer(bundle, config["forward3"]), ranker, int(record["top"]),
+                                                workers=threads or available_cpus())
+                    by_q = {q: (g.pool_id.to_numpy(np.int64), g.g.to_numpy(np.float64)) for q, g in ranked.groupby("qidx", sort=False)}
+                    learned = [by_q.get(i, (np.empty(0, np.int64), np.empty(0))) for i in range(len(gen_inputs))]
+                    timings["parents_seconds"] = round(time.monotonic() - t_par, 1)
                 t_gen = time.monotonic()
-                generated_runs = run_generation(bundle / "pool.parquet", config["generated"]["channel"],
-                                                pubchem_inputs(tables, molecule_bundles, molecule_logits), threads or available_cpus(),
-                                                allowed=hidden if mask_test_pool else ())
+                generated_runs = run_generation(bundle / "pool.parquet", gen_config["channel"], gen_inputs, threads or available_cpus(),
+                                                allowed=hidden if mask_test_pool else (), parents=learned,
+                                                count_known=bool(gen_config.get("count_known", False)))
                 gen_lists = [r for r, _ in generated_runs]
                 timings["generation_seconds"] = round(time.monotonic() - t_gen, 1)
             queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, structures, generated = add_pubchem(
@@ -395,10 +410,15 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                                                       np.concatenate([pool.output_smiles.to_numpy(dtype=object)]
                                                                      + [e.output_smiles.to_numpy(dtype=object) for e in extra]))
                 timings["fragments_seconds"] = round(time.monotonic() - t_frag, 1)
+            family = None
+            if any(f.startswith("fam_") for f in config["m3"]["features"]):   # family consensus (FAMILY_FEATURES)
+                from ..ranker.inference import family_counts
+                family = family_counts(merged, np.concatenate([pool.official_key.to_numpy(dtype=object)]
+                                                              + [e.official_key.to_numpy(dtype=object) for e in extra]), generated_runs)
             orders, _ = m3_orders(booster, config["m3"]["features"], queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, forward,
                                   forward2, popularity, fragments,
                                   reference_candidate_evidence(tables[1], merged) if use_reference else None, x3=config["m3"].get("x3", False),
-                                  forward3=forward3)
+                                  forward3=forward3, family=family)
             gen_count = len(generated) if generated is not None else None
             smiles = np.concatenate([smiles] + [e.output_smiles.to_numpy() for e in extra])
             keys = np.concatenate([keys] + [e.official_key.to_numpy() for e in extra])

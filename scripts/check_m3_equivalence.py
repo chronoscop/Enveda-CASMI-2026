@@ -30,8 +30,8 @@ from casmi.chem.pool import load_pool
 from casmi.cv.design import library_mask
 from casmi.data.library import Library
 from casmi.models.fingerprint import TrainParams, library_inputs, load_model, predict_batch, predict_logits
-from casmi.ranker.inference import (add_pubchem, bundle_spectra, forward_candidate_scores, fragment_candidate_scores, m3_orders,
-                                    m3_tables, pubchem_inputs, reference_candidate_evidence)
+from casmi.ranker.inference import (add_pubchem, bundle_spectra, family_counts, forward_candidate_scores, fragment_candidate_scores,
+                                    m3_orders, m3_tables, pubchem_inputs, reference_candidate_evidence)
 from casmi.retrieval.pubchem_channel import forward_ranker
 from casmi.ranker.pubchem import GEN_TWIN_OFFSET, TWIN_OFFSET
 from casmi.retrieval.analog import AnalogParams
@@ -73,6 +73,7 @@ def main():
         stratum = stratum.loc[queries.index]
     sample = (queries.groupby(stratum, group_keys=False)
               .apply(lambda g: g.sample(min(args.per_stratum, len(g)), random_state=2)).sort_values("qidx"))
+    sample["qidx_base"] = results.qidx_base.reindex(sample.qidx).to_numpy()   # the base query (a twin's generated list and parents)
     pool, ecfp, maccs = load_pool(dirs["pool"])
     fps = {"ecfp": np.asarray(ecfp), "maccs": np.asarray(maccs)}
     library = Library(dirs["library"])
@@ -107,8 +108,15 @@ def main():
         gen_channel = None
         if generated:
             from casmi.retrieval.generation import GenerationChannel
-            gen_channel = GenerationChannel(**read_json(Path(generated["run"]) / "config.json")["channel"])
+            gen_run_config = read_json(Path(generated["run"]) / "config.json")
+            gen_channel = GenerationChannel(**gen_run_config["channel"])
             pool_smiles, pool_mass = pool.output_smiles.to_numpy(), pool.exact_mass.to_numpy()
+            learned = {}   # the CV's learned parent lists (generation_cv.py --parents): the base query's top parents in order
+            if gen_run_config.get("parents"):
+                table = pd.read_parquet(Path(gen_run_config["parents"]) / "parents.parquet")
+                table = table[table["rank"] <= gen_channel.top_parents]
+                learned = {q: (g.pool_id.to_numpy(np.int64), g.g.to_numpy(np.float64)) for q, g in table.groupby("qidx")}
+            count_known = any(f.startswith("fam_") for f in m3_config["features"])   # family consensus (train_m3.py --family)
     forward_models, forward_models2, forward_models3, fwd_inputs = {}, {}, {}, None
     if not pubchem:
         pass1_models = {}
@@ -167,22 +175,27 @@ def main():
                            [a_sims[starts[i]:starts[i + 1]] for i in range(len(bundles))], logits, block.query_instrument.tolist(),
                            excludes=excludes, reference=use_reference)
         if pubchem:
-            lists, gen_lists = [], [] if generated else None
+            lists, gen_lists, gen_runs = [], ([] if generated else None), []
             spectra_q = bundle_spectra(rows, *fwd_inputs) if pass1_scorer is not None else [None] * len(rows)
-            for (masses, bundle_logits, a_ids, a_sim), allowed, view, sp, hidden_keys in zip(pubchem_inputs(tables, bundles, logits), component,
-                                                                                             block.view, spectra_q, hidden_of):
+            for (masses, bundle_logits, a_ids, a_sim), allowed, view, sp, hidden_keys, base_q in zip(
+                    pubchem_inputs(tables, bundles, logits), component, block.view, spectra_q, hidden_of, block.qidx_base):
                 # C_gen: the answer's component is excluded from PubChem as from the pool, kept for generation
                 pc_allowed = frozenset() if view == "C_gen" else allowed
                 records, _ = channel.query(masses, bundle_logits, fps["ecfp"][a_ids] if len(a_ids) else None, a_sim,
                                            pool_keys - pc_allowed, forward=forward_ranker(pass1_scorer, sp) if sp is not None else None)
                 lists.append(records)
                 if generated:
-                    hidden = code.reindex(list(hidden_keys)).dropna().astype(np.int64).to_numpy()
-                    gen_extra = gen_channel.parents_by_mass(masses, bundle_logits, a_ids, a_sim, pool_smiles, pool_mass, fps["ecfp"],
-                                                            fps["maccs"], hidden)
-                    gen_records, _ = gen_channel.query(masses, bundle_logits, a_sim, pool_smiles[a_ids], pool_mass[a_ids],
-                                                       pool_keys - allowed, gen_extra)
+                    if int(base_q) in learned:
+                        p_ids, p_g = learned[int(base_q)]
+                        gen_extra = (pool_smiles[p_ids], pool_mass[p_ids], p_g)
+                    else:
+                        hidden = code.reindex(list(hidden_keys)).dropna().astype(np.int64).to_numpy()
+                        gen_extra = gen_channel.parents_by_mass(masses, bundle_logits, a_ids, a_sim, pool_smiles, pool_mass, fps["ecfp"],
+                                                                fps["maccs"], hidden)
+                    gen_records, gen_diag = gen_channel.query(masses, bundle_logits, a_sim, pool_smiles[a_ids], pool_mass[a_ids],
+                                                              pool_keys - allowed, gen_extra, count_known=count_known)
                     gen_lists.append(gen_records)
+                    gen_runs.append((gen_records, gen_diag))
             queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, pc_structures, gen_structures = add_pubchem(
                 tables, lists, pool, fps["ecfp"], gen_lists)
             extra = [pc_structures] + ([gen_structures] if gen_structures is not None else [])
@@ -198,9 +211,10 @@ def main():
                 ext_smiles = np.concatenate([pool.output_smiles.to_numpy(dtype=object), pc_structures.output_smiles.to_numpy(dtype=object)]
                                             + ([gen_structures.output_smiles.to_numpy(dtype=object)] if gen_structures is not None else []))
                 fragments = fragment_candidate_scores(merged, rows, fwd_inputs[0], fwd_inputs[1], ext_smiles)
+            family = family_counts(merged, ext_keys, gen_runs) if generated and count_known else None
             orders, features = m3_orders(booster, used, queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, forward, forward2,
                                          popularity, fragments, reference_candidate_evidence(tables[1], merged) if use_reference else None, x3=bool(m3_config.get("x3", False)),
-                                         forward3=forward3)
+                                         forward3=forward3, family=family)
             n_pc = len(pc_structures)
         else:
             forward = (forward_candidate_scores(scorer, tables[1], rows, fwd_inputs[0], fwd_inputs[1], fwd_inputs[2], pool, [], fps)

@@ -15,7 +15,7 @@ import pandas as pd
 from ..retrieval.analog import bundle_analogs
 from ..retrieval.m1 import m2_candidate_scores
 from ..retrieval.rank import EVIDENCE_COLUMNS
-from .features import (SOURCE_FEATURES, add_consensus_features, add_forward_features, add_fragment_features, add_popularity_features,
+from .features import (SOURCE_FEATURES, add_consensus_features, add_family_features, add_forward_features, add_fragment_features, add_popularity_features,
                        add_reference_features, add_source_features, apply_x3, build_features)
 from .pubchem import extended_pool, merge_candidates, pubchem_rows, structures_from_records
 
@@ -88,13 +88,14 @@ def fragment_candidate_scores(candidates, molecule_rows, curated, adducts, smile
 
 
 def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward=None, forward2=None, popularity=None,
-              fragments=None, reference=None, x3=False, forward3=None):
+              fragments=None, reference=None, x3=False, forward3=None, family=None):
     """Ranked pool ids per query (list aligned with queries.qidx) and the feature table. forward / forward2: (ll, cosine)
     arrays aligned with candidates (models/forward.py ForwardScorer) when the ranker uses FORWARD_FEATURES (fwd_*) /
     the second forward model's gfwd_* features; popularity: [len(candidates), 3] PubChem counts (POPULARITY_FEATURES);
     reference: reference_candidate_evidence arrays (REFERENCE_FEATURES); x3: the ranker was trained with train_m3.py --x3
     (identity evidence from other-instrument references only, features.apply_x3); forward3: (ll, matched probability) of the
-    fragment-level model (models/fragforward.FragForwardScorer) for its ffwd_* features."""
+    fragment-level model (models/fragforward.FragForwardScorer) for its ffwd_* features; family: family_counts() of the
+    candidates (FAMILY_FEATURES)."""
     features = build_features(queries, candidates, analogs, pool, ecfp, m2, log=lambda *a, **k: None)
     if forward is not None:
         add_forward_features(features, *forward)
@@ -106,6 +107,8 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward
         add_popularity_features(features, popularity)
     if fragments is not None:
         add_fragment_features(features, *fragments)
+    if family is not None:
+        add_family_features(features, family)
     if reference is not None:
         add_reference_features(features, reference)
         if x3:
@@ -122,6 +125,20 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward
     ordered = features.iloc[order]
     lists = {q: g.pool_id.to_numpy() for q, g in ordered.groupby("qidx", sort=False)}
     return [lists.get(q, np.empty(0, np.int64)) for q in queries.qidx], features
+
+
+def family_counts(candidates, keys, generated_runs):
+    """Per candidate row (qidx = query position, pool_id = extended id; keys: official key per extended id), the distinct
+    parents of its query's generator that yield its structure: a generated record's gen_parents (also those dropped from the
+    list as duplicates of a PubChem candidate) or a known structure's count from the diagnostics (GenerationChannel.query
+    with count_known), 0 otherwise. As train_m3.py --family on the CV."""
+    counts = []
+    for records, diagnostics in generated_runs:
+        c = {rec["official_key"]: rec["gen_parents"] for rec in records}
+        c.update(diagnostics.get("known", {}))
+        counts.append(c)
+    q, k = candidates.qidx.to_numpy(np.int64), np.asarray(keys, dtype=object)[candidates.pool_id.to_numpy(np.int64)]
+    return np.array([counts[i].get(key, 0) for i, key in zip(q.tolist(), k.tolist())], np.float32)
 
 
 def bundle_spectra(molecule_rows, curated, adducts, cond):

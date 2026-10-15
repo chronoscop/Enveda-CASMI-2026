@@ -156,8 +156,20 @@ def main():
                                     "sha256": {name: file_sha256(pop_dir / name) for name in ("keys.npy", "counts.npy")}}
             if m3_config.get("generated"):   # ... and with generated candidates (class 3)
                 gen = m3_config["generated"]
-                m1["generated"] = {"cv_run": gen["run"], "channel": json.loads((Path(gen["run"]) / "config.json").read_text(
-                    encoding="utf-8"))["channel"]}
+                gen_run_config = json.loads((Path(gen["run"]) / "config.json").read_text(encoding="utf-8"))
+                m1["generated"] = {"cv_run": gen["run"], "channel": gen_run_config["channel"]}
+                if gen_run_config.get("parents"):   # learned parents (scripts/parent_lists.py --final; retrieval/parents.py)
+                    from casmi.chem.pubchem_blocks import file_sha256
+                    prank = Path(gen_run_config["parents"])
+                    if not (prank / "final.txt").is_file():
+                        raise SystemExit(f"{prank} has no final parent ranker: rerun scripts/parent_lists.py with --final")
+                    if not m3_config.get("forward", {}).get("run3"):
+                        raise SystemExit("learned parents are scored with the FragForward model: the M3 run needs ffwd_* (--forward3-final)")
+                    shutil.copyfile(prank / "final.txt", out / "parent_ranker.txt")
+                    m1["generated"]["parents"] = {"model": "parent_ranker.txt", "top": int(gen_run_config["channel"]["top_parents"]),
+                                                  "run": str(prank), "sha256": file_sha256(out / "parent_ranker.txt")}
+                if any(f.startswith("fam_") for f in m3_config["features"]):   # family consensus: count the known structures too
+                    m1["generated"]["count_known"] = True
             if m3_config.get("forward"):     # ... and with forward-model scores of every candidate
                 if not args.forward_final:
                     raise SystemExit("The M3 run uses forward features: pass --forward-final runs/fwd_<UTC> (train_forward.py --fold -1)")

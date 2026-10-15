@@ -161,20 +161,29 @@ def _run_init(pool_path, channel_config, allowed):
         _RUN["maccs"] = np.load(Path(pool_path).parent / "maccs167.npy", mmap_mode="r")
 
 
-def _run_chunk(items):
+def _run_chunk(task):
+    items, count_known = task
     out = []
-    for position, masses, logits, analog_ids, analog_sims in items:
+    for position, masses, logits, analog_ids, analog_sims, *learned in items:
         ids = np.asarray(analog_ids, np.int64)
         channel = _RUN["channel"]
-        extra = channel.parents_by_mass(masses, logits, ids, analog_sims, _RUN["smiles"], _RUN["mass"], _RUN.get("ecfp"), _RUN.get("maccs"))
-        out.append((position, *channel.query(masses, logits, analog_sims, _RUN["smiles"][ids], _RUN["mass"][ids], _RUN["exclude"], extra)))
+        if learned and learned[0] is not None:   # the learned parent ranker's parents (pool ids in order, analog scores G)
+            p_ids, p_g = learned[0]
+            p_ids = np.asarray(p_ids, np.int64)
+            extra = (_RUN["smiles"][p_ids], _RUN["mass"][p_ids], np.asarray(p_g, np.float64))
+        else:
+            extra = channel.parents_by_mass(masses, logits, ids, analog_sims, _RUN["smiles"], _RUN["mass"], _RUN.get("ecfp"), _RUN.get("maccs"))
+        out.append((position, *channel.query(masses, logits, analog_sims, _RUN["smiles"][ids], _RUN["mass"][ids], _RUN["exclude"], extra,
+                                             count_known=count_known)))
     return out
 
 
-def run_bundles(pool_path, channel_config, bundles, workers, chunk=8, allowed=()):
+def run_bundles(pool_path, channel_config, bundles, workers, chunk=8, allowed=(), parents=None, count_known=False):
     """Generated lists of many bundles in worker processes (the submission path); bundles as for
-    pubchem_channel.run_bundles: (masses, mean M2 logits, analog pool ids, analog similarities). Returns
-    [(records, diagnostics)] in the input order."""
+    pubchem_channel.run_bundles: (masses, mean M2 logits, analog pool ids, analog similarities). parents: per bundle the
+    learned parent ranker's (pool ids, G) (retrieval/parents.learned_parents) edited instead of the M2 + G mass parents;
+    count_known: the diagnostics also count the known (pool) structures the parents yield (GenerationChannel.query).
+    Returns [(records, diagnostics)] in the input order."""
     import concurrent.futures
     import multiprocessing
     import os
@@ -183,7 +192,8 @@ def run_bundles(pool_path, channel_config, bundles, workers, chunk=8, allowed=()
     package_parent = str(Path(__file__).resolve().parents[2])   # spawned workers must import casmi from here too
     os.environ["PYTHONPATH"] = os.pathsep.join(p for p in (package_parent, os.environ.get("PYTHONPATH", "")) if p)
     limit_child_threads()
-    tasks = [[(i, *bundles[i]) for i in range(s, min(s + chunk, len(bundles)))] for s in range(0, len(bundles), chunk)]
+    tasks = [([(i, *bundles[i][:4], parents[i] if parents is not None else None) for i in range(s, min(s + chunk, len(bundles)))],
+              bool(count_known)) for s in range(0, len(bundles), chunk)]
     results = [None] * len(bundles)
     with concurrent.futures.ProcessPoolExecutor(max_workers=max(1, int(workers)), mp_context=multiprocessing.get_context("spawn"),
                                                 initializer=_run_init, initargs=(str(pool_path), dict(channel_config), tuple(allowed))) as ex:
