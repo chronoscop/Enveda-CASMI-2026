@@ -15,17 +15,17 @@ log "parent lists of every B query (tag full) and the final parent ranker"
 python -u scripts/parent_lists.py --rank full --train full --top 300 --final > runs/logs/v15_lists.log 2>&1 || { log "lists failed"; exit 1; }
 PL=$(grep -m1 "Run directory" runs/logs/v15_lists.log | awk '{print $3}')
 log "full generation with the learned parents and known-structure counts ($PL)"
-nice -n 5 python -u scripts/generation_cv.py --pubchem-run $PCX --top-parents 100 --chunk-size 50 --workers 22 --parents $PL --count-known \
+nice -n 5 python -u scripts/generation_cv.py --pubchem-run $PCX --top-parents 100 --chunk-size 50 --workers 25 --parents $PL --count-known \
     > runs/logs/v15_gen.log 2>&1 || { log "generation failed"; exit 1; }
 GEN=$(grep -m1 "Run directory" runs/logs/v15_gen.log | awk '{print $3}')
 MLP="0=runs/fwd_20261011T091325Z,1=runs/fwd_20261011T092427Z,2=runs/fwd_20261011T093613Z,3=runs/fwd_20261011T094815Z,4=runs/fwd_20261011T100125Z"
 GNN="0=runs/fwd_20261011T101809Z,1=runs/fwd_20261011T112414Z,2=runs/fwd_20261011T123012Z,3=runs/fwd_20261011T133530Z,4=runs/fwd_20261011T144037Z"
 FFW="0=runs/ffwd_20261013T194211Z,1=runs/ffwd_20261013T222450Z,2=runs/ffwd_20261013T231528Z,3=runs/ffwd_20261014T000244Z,4=runs/ffwd_20261014T004957Z"
 log "scores of the generated candidates ($GEN)"
-python -u scripts/fragment_cv.py --pubchem-run $PCK --generated-run $GEN --base runs/fragcv_20261014T184827Z --workers 22 > runs/logs/v15_frag.log 2>&1 || { log "fragments failed"; exit 1; }
+python -u scripts/fragment_cv.py --pubchem-run $PCK --generated-run $GEN --base runs/fragcv_20261014T184827Z --workers 25 > runs/logs/v15_frag.log 2>&1 || { log "fragments failed"; exit 1; }
 OMP_NUM_THREADS=4 python -u scripts/forward_cv.py --models $MLP --pubchem-run $PCK --generated-run $GEN --base runs/fwdcv_20261014T185032Z > runs/logs/v15_fwd.log 2>&1 || { log "MLP failed"; exit 1; }
-OMP_NUM_THREADS=4 python -u scripts/forward_cv.py --models $GNN --pubchem-run $PCK --generated-run $GEN --base runs/fwdcv_20261014T185255Z --workers 12 > runs/logs/v15_gfwd.log 2>&1 || { log "GNN failed"; exit 1; }
-OMP_NUM_THREADS=4 python -u scripts/forward_cv.py --models $FFW --pubchem-run $PCK --generated-run $GEN --base runs/fwdcv_20261014T185843Z --workers 16 > runs/logs/v15_ffwd.log 2>&1 || { log "FragForward failed"; exit 1; }
+OMP_NUM_THREADS=4 python -u scripts/forward_cv.py --models $GNN --pubchem-run $PCK --generated-run $GEN --base runs/fwdcv_20261014T185255Z --workers 20 > runs/logs/v15_gfwd.log 2>&1 || { log "GNN failed"; exit 1; }
+OMP_NUM_THREADS=4 python -u scripts/forward_cv.py --models $FFW --pubchem-run $PCK --generated-run $GEN --base runs/fwdcv_20261014T185843Z --workers 20 > runs/logs/v15_ffwd.log 2>&1 || { log "FragForward failed"; exit 1; }
 FR=$(grep -m1 "Run directory" runs/logs/v15_frag.log | awk '{print $3}')
 F1=$(grep -m1 "Run directory" runs/logs/v15_fwd.log | awk '{print $3}'); F2=$(grep -m1 "Run directory" runs/logs/v15_gfwd.log | awk '{print $3}'); F3=$(grep -m1 "Run directory" runs/logs/v15_ffwd.log | awk '{print $3}')
 AX=$(grep -m1 "Run directory" runs/logs/c1twin_match.log | awk '{print $3}')
