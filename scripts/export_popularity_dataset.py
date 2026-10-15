@@ -36,7 +36,8 @@ def main():
         target = out / "index_counts.npy"
         if target.exists():
             target.unlink()
-        os.link(Path(args.index_popularity) / "counts.npy", target)
+        source = Path(args.index_popularity)   # the counts file itself, or its directory
+        os.link(source if source.suffix == ".npy" else source / "counts.npy", target)
     meta = {"title": args.slug, "id": f"{kaggle_username()}/{args.slug}", "licenses": [{"name": "CC0-1.0"}]}
     (out / "dataset-metadata.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     print(f"Dataset folder ready: {out} ({meta['id']})")

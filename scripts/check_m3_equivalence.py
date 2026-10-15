@@ -99,7 +99,8 @@ def main():
                                  **{**pc_config["channel"], "k_m2": pubchem["k_m2"], "k_g": pubchem["k_g"], "k_f": pubchem.get("k_f", 0),
                                     "k_p": pubchem.get("k_p", 0)})
         if pubchem.get("k_p", 0):   # pass-1 popularity picks (the PubChem run's per-row counts)
-            channel.set_popularity(np.load(Path(pc_config["index_popularity"]) / "counts.npy", mmap_mode="r"))
+            source = Path(pc_config["index_popularity"])   # the counts file itself (pubchem_cv.py), or its directory
+            channel.set_popularity(np.load(source if source.suffix == ".npy" else source / "counts.npy", mmap_mode="r"))
         # pass 1 with the forward model: the PubChem run's fold models (pubchem_cv.py --forward-models)
         pass1_models = {int(k): v for k, v in (pc_config.get("forward_models") or {}).items()} if pubchem.get("k_f", 0) else {}
         pool_keys = frozenset(pool.official_key)
