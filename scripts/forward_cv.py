@@ -44,7 +44,10 @@ def _bits(frame):
 
 def encoder_of(run):
     run = Path(run)
-    return read_json(run / "config.json").get("encoder", "mlp" if (run / "vocab.npz").is_file() else "fragfwd")
+    config = read_json(run / "config.json")
+    if "negatives" in config:   # scripts/train_contrastive.py: the joint spectrum-structure embedding
+        return "contrastive"
+    return config.get("encoder", "mlp" if (run / "vocab.npz").is_file() else "fragfwd")
 
 
 def structure_input(task):
@@ -119,7 +122,7 @@ def main():
     kinds = {encoder_of(r) for r in models.values()}
     if len(kinds) != 1:
         raise SystemExit(f"Fold models mix encoders: {kinds}")
-    gnn = bool(kinds & {"gnn", "gnnfrag", "fragfwd"})
+    gnn = bool(kinds & {"gnn", "gnnfrag", "fragfwd", "contrastive"})
     frag = bool(kinds & {"gnnfrag", "fragfwd"})
     pool = pd.read_parquet(dirs["pool"] / "pool.parquet", columns=["formula", "output_smiles"])
     pool_bits = None if gnn or args.base else unpack_fingerprints(np.load(dirs["pool"] / "ecfp4_2048.npy"), np.load(dirs["pool"] / "maccs167.npy"))   # host memory
@@ -185,6 +188,9 @@ def main():
         if kinds == {"fragfwd"}:
             from casmi.models.fragforward import FragForwardScorer, load_fragforward
             scorer = FragForwardScorer(load_fragforward(run, device), device)
+        elif kinds == {"contrastive"}:
+            from casmi.models.contrastive import ContrastiveScorer, load_contrastive
+            scorer = ContrastiveScorer(load_contrastive(run, device), device)
         else:
             model, vocab = load_forward(run, device)
             scorer = ForwardScorer(model, vocab, device)

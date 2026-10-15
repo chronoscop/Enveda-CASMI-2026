@@ -41,3 +41,53 @@ def info_nce(spec, mol, target, scale):
     """Cross-entropy of each spectrum (rows of spec [B, E]) over all structures of the batch (mol [N, E]); target [B] is
     the index of its own structure in mol (its window isomers are among the N, so they act as hard negatives)."""
     return F.cross_entropy(scale * spec @ mol.T, target)
+
+
+def load_contrastive(run, device):
+    """The best checkpoint of a scripts/train_contrastive.py run (n_cond from its binned condition vectors)."""
+    import json
+    from pathlib import Path
+
+    import numpy as np
+    run = Path(run)
+    config = json.loads((run / "config.json").read_text())
+    n_cond = int(np.load(Path(config["binned_dir"]) / "cond.npy", mmap_mode="r").shape[1])
+    model = JointEmbedding(n_cond).to(device)
+    model.load_state_dict(torch.load(run / "best.pt", map_location=device))
+    return model.eval()
+
+
+class ContrastiveScorer:
+    """Scores like the forward scorers (score_many over (structures, formulas, spectra) items): each candidate's cosine with
+    the bundle's spectrum embeddings, averaged over the spectra (returned as both columns of a forward score). Spectra are
+    (m/z, intensity, precursor m/z, adduct, condition vector), prepared like training (64 strongest peaks, sqrt intensity);
+    structures are featurized graphs (models.graph.featurize)."""
+
+    def __init__(self, model, device):
+        self.model, self.device = model, device
+
+    @torch.no_grad()
+    def score_many(self, items):
+        import numpy as np
+
+        from .graph import GraphStore
+        from .transformer import peak_arrays
+        out = []
+        for structures, _, spectra in items:
+            n = len(structures)
+            if not spectra or not n:
+                out.append((np.zeros(n), np.zeros(n)))
+                continue
+            mz = [np.asarray(s[0], np.float32) for s in spectra]
+            intensity = [np.asarray(s[1], np.float32) for s in spectra]
+            offsets = np.concatenate(([0], np.cumsum([len(m) for m in mz])))
+            p_mz, p_int, p_n = peak_arrays(np.concatenate(mz), np.concatenate(intensity), offsets, 64, 0.01)
+            t = lambda a, dtype: torch.as_tensor(np.asarray(a), device=self.device).to(dtype)  # noqa: E731
+            spec = self.model.embed_spectra(t(p_mz, torch.float32), t(p_int, torch.float16), t(p_n, torch.long),
+                                            t(np.nan_to_num(np.array([s[2] for s in spectra], np.float32)), torch.float32),
+                                            t(np.stack([np.asarray(s[4]) for s in spectra]), torch.float32))
+            store = GraphStore(list(structures), self.device)
+            mol = self.model.embed_structures(*store.batch(np.arange(n)))
+            score = (mol @ spec.T).mean(dim=1).cpu().numpy().astype(np.float64)
+            out.append((score, score))
+        return out
