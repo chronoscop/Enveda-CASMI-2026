@@ -3,6 +3,8 @@
 
     python scripts/export_popularity_dataset.py artifacts/pubchem_popularity/<key> outputs/datasets/casmi-pubchem-popularity
     .venv-kaggle-tools/bin/kaggle datasets create -p outputs/datasets/casmi-pubchem-popularity      # first upload (private)
+    python scripts/export_popularity_dataset.py artifacts/pubchem_popularity_split/<key> outputs/datasets/casmi-pubchem-popularity-split \
+        --split-table --slug casmi-pubchem-popularity-split                                         # the split table (own dataset)
 
 Hard-links keys.npy, counts.npy and manifest.json of a build_popularity.py artifact (nothing is copied) and writes
 dataset-metadata.json. The submission finds the table by its manifest key and checks the files' SHA256 against the bundle.
@@ -22,14 +24,14 @@ def main():
     parser.add_argument("out_dir")
     parser.add_argument("--slug", default="casmi-pubchem-popularity")
     parser.add_argument("--index-popularity", help="also hard-link this per-row counts artifact's counts.npy as index_counts.npy")
-    parser.add_argument("--split", help="also hard-link this split table's counts.npy and manifest.json (scripts/build_popularity_split.py, "
-                        "same keys, checked here) into split/")
+    parser.add_argument("--split-table", action="store_true", help="the artifact is a split table (scripts/build_popularity_split.py): "
+                        "its own dataset with counts.npy and manifest.json only (its keys are the popularity table's, checked by the run)")
     args = parser.parse_args()
     src, out = Path(args.artifact), Path(args.out_dir)
     if json.loads((src / "manifest.json").read_text(encoding="utf-8")).get("status") != "complete":
         raise SystemExit(f"{src} is not a finished popularity table")
     out.mkdir(parents=True, exist_ok=True)
-    for name in ("keys.npy", "counts.npy", "manifest.json"):
+    for name in ("counts.npy", "manifest.json") if args.split_table else ("keys.npy", "counts.npy", "manifest.json"):
         target = out / name
         if target.exists():
             target.unlink()
@@ -40,17 +42,6 @@ def main():
             target.unlink()
         source = Path(args.index_popularity)   # the counts file itself, or its directory
         os.link(source if source.suffix == ".npy" else source / "counts.npy", target)
-    if args.split:
-        import numpy as np
-        split = Path(args.split)
-        if not np.array_equal(np.load(split / "keys.npy", mmap_mode="r"), np.load(src / "keys.npy", mmap_mode="r")):
-            raise SystemExit(f"{split} is not on the keys of {src}")
-        (out / "split").mkdir(exist_ok=True)
-        for name in ("counts.npy", "manifest.json"):
-            target = out / "split" / name
-            if target.exists():
-                target.unlink()
-            os.link(split / name, target)
     meta = {"title": args.slug, "id": f"{kaggle_username()}/{args.slug}", "licenses": [{"name": "CC0-1.0"}]}
     (out / "dataset-metadata.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     print(f"Dataset folder ready: {out} ({meta['id']})")

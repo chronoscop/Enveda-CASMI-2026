@@ -138,11 +138,14 @@ def find_popularity(popularity_config, popularity_dir=None):
 
 
 def find_popularity_split(split_config, popularity_directory):
-    """The split table (scripts/build_popularity_split.py) the bundle was built with: split/ of the popularity dataset, else
-    the local artifact. Its manifest key and file SHA256s must match the bundle."""
+    """The split table (scripts/build_popularity_split.py) the bundle was built with: an attached Kaggle dataset (counts.npy and
+    manifest.json; export_popularity_dataset.py --split-table), split/ next to the popularity table, else the local artifact.
+    Its manifest key and file SHA256s must match the bundle."""
     from ..chem.pubchem_blocks import file_sha256
     key = split_config["key"]
-    candidates = [Path(popularity_directory) / "split", paths.artifacts_dir() / "pubchem_popularity_split" / key]
+    kaggle = Path("/kaggle/input")
+    candidates = sorted({p.parent for p in kaggle.rglob("manifest.json")}) if kaggle.is_dir() else []
+    candidates += [Path(popularity_directory) / "split", paths.artifacts_dir() / "pubchem_popularity_split" / key]
     for directory in candidates:
         manifest = directory / "manifest.json"
         if not manifest.is_file() or json.loads(manifest.read_text(encoding="utf-8")).get("key") != key:
