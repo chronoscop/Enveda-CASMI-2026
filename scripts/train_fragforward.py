@@ -63,6 +63,53 @@ def fragment_flat(pool_name, ids, smiles, workers):
     return flat
 
 
+def isomer_decoys(train_idx, structure, lib_pool, pool, scaffold_code, args):
+    """The fine-tune's decoys (review section 32): for every training structure up to --decoys pool structures of its formula,
+    those of its Murcko scaffold first (--decoy-mode scaffold), any of them (formula), or any pool structures (random: the
+    control, same count). Drawn from the training structures and, among structures without library spectra, from the decoy
+    side of cv.isomer_split -- never from held-out structures with spectra nor from the evaluation side. Training spectra are
+    kept when their structure has a same-formula decoy (the same subset in every mode), then cut to --train-max (fixed seed).
+    Returns (train_idx, the decoys' pool ids, structure -> table row (-1), table [rows, decoys] of pool ids (-1 = none))."""
+    from casmi.cv.isomer_split import eval_side
+    trained = np.unique(structure[train_idx])
+    has_spectra = np.zeros(len(pool), bool)
+    has_spectra[lib_pool[lib_pool >= 0]] = True
+    universe = ~has_spectra & ~eval_side(pool.official_key.to_numpy())
+    universe[trained] = True
+    uid = np.flatnonzero(universe)
+    formula = pool.formula.fillna("").to_numpy().astype(str)
+    frame = pd.DataFrame({"f": formula[uid], "c": scaffold_code[uid]})
+    by_f, by_fc = frame.groupby("f").indices, frame.groupby(["f", "c"]).indices
+    rng, k = np.random.default_rng(20261016), args.decoys
+    table = np.full((len(trained), k), -1, np.int64)
+    has_iso = np.zeros(len(trained), bool)
+    for i, s in enumerate(trained):
+        same_f = uid[by_f.get(formula[s], [])]
+        same_f = same_f[same_f != s]
+        if not len(same_f):
+            continue
+        has_iso[i] = True
+        if args.decoy_mode == "random":
+            picked = uid[rng.integers(0, len(uid), k)]
+        elif args.decoy_mode == "formula" or scaffold_code[s] < 0:
+            picked = rng.permutation(same_f)[:k]
+        else:
+            same_fc = uid[by_fc.get((formula[s], scaffold_code[s]), [])]
+            same_fc = same_fc[same_fc != s]
+            picked = np.concatenate([rng.permutation(same_fc), rng.permutation(np.setdiff1d(same_f, same_fc))])[:k]
+        table[i, :len(picked)] = picked
+    row = np.full(len(pool), -1, np.int64)
+    row[trained] = np.arange(len(trained))
+    keep = train_idx[has_iso[row[structure[train_idx]]]]
+    if args.train_max and len(keep) > args.train_max:
+        keep = np.sort(np.random.default_rng(7).permutation(keep)[:args.train_max])
+    same_scaffold = (scaffold_code[np.maximum(table, 0)] == scaffold_code[trained][:, None]) & (table >= 0) & (scaffold_code[trained][:, None] >= 0)
+    print(f"isomer decoys ({args.decoy_mode}): {len(trained):,} training structures, {int(has_iso.sum()):,} with same-formula decoys; "
+          f"decoy universe {len(uid):,}; mean decoys {float((table >= 0).sum(1)[has_iso].mean()):.2f}, of them same scaffold "
+          f"{float(same_scaffold.sum(1)[has_iso].mean()):.2f}; training spectra {len(train_idx):,} -> {len(keep):,}", flush=True)
+    return keep, np.unique(table[table >= 0]), row, table
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--annot")
@@ -88,9 +135,23 @@ def main():
     parser.add_argument("--resume", help="continue runs/ffwd_<UTC> from its last.pt (its saved settings)")
     parser.add_argument("--all-structures", action="store_true", help="with --fold -1: the dev rows train too (external review round "
                         "14: the final model on 100% of the structures); every epoch is saved as best.pt, so the last one ships")
+    parser.add_argument("--init", help="isomer fine-tune (review section 32): start from this run's best.pt, with its data and "
+                        "model settings and fold")
+    parser.add_argument("--listwise", type=float, default=0.0, help="weight of the listwise isomer loss: cross entropy of the softmax "
+                        "of ll over the spectrum's structure and its --decoys decoys (0 = plain training)")
+    parser.add_argument("--decoys", type=int, default=7)
+    parser.add_argument("--decoy-mode", default="scaffold", choices=["scaffold", "formula", "random"],
+                        help="decoys: same formula preferring the same Murcko scaffold / same formula / any pool structure (control)")
+    parser.add_argument("--train-max", type=int, default=0, help="random subset of the training spectra (the fine-tune)")
     args = parser.parse_args()
     started = time.monotonic()
     device = torch.device("cuda")
+    if args.init and not args.resume:   # the fine-tune inherits the base run's data and model settings
+        base = read_json(Path(args.init) / "config.json")
+        for key in ("annot", "m1_run", "fold", "dim", "gnn_layers", "frag_dim", "hidden", "dropout", "null_prior", "null_tau",
+                    "min_explained", "max_peaks", "dev_max", "dev_decoys"):
+            if key in base:
+                setattr(args, key, base[key])
     if args.resume:
         out = Path(args.resume)
         saved = read_json(out / "config.json")
@@ -155,6 +216,12 @@ def main():
         train_idx = np.flatnonzero(usable)   # the dev rows below are then in training: their numbers only monitor the run
     dev_idx = np.flatnonzero(usable & dev_flag[rows])
     dev_idx = np.sort(np.random.default_rng(0).permutation(dev_idx)[:args.dev_max])
+    decoy_ids, decoy_row, decoy_table, scaffold_code = np.zeros(0, np.int64), None, None, None
+    if args.listwise > 0 or args.init:
+        scaffold = pd.read_parquet(paths.repo_root() / "artifacts" / "pool_scaffolds" / f"{dirs['pool'].name}.parquet").scaffold
+        scaffold_code = np.where(scaffold.isna() | scaffold.eq(""), -1, pd.factorize(scaffold.fillna(""))[0]).astype(np.int64)
+    if args.listwise > 0:
+        train_idx, decoy_ids, decoy_row, decoy_table = isomer_decoys(train_idx, structure, lib_pool, pool, scaffold_code, args)
     print(f"{len(spec):,} annotated spectra; train {len(train_idx):,} ({len(np.unique(structure[train_idx])):,} structures), dev "
           f"{len(dev_idx):,}; pieces of {len(library):,} library structures in {time.monotonic() - t_frag:.0f} s "
           f"(median {float(np.median(lib_flat[0])):.0f} per structure, {int((lib_flat[0] == 0).sum()):,} without)", flush=True)
@@ -165,9 +232,10 @@ def main():
     dev_dec, dev_ok = sample(torch.as_tensor(structure[dev_idx], device=device), args.dev_decoys,
                              torch.Generator(device=device).manual_seed(12345))
     own = np.unique(structure[np.concatenate([train_idx, dev_idx])])
-    extra = np.setdiff1d(np.unique(dev_dec[dev_ok].cpu().numpy()), library)
+    decoys_all = np.union1d(np.unique(dev_dec[dev_ok].cpu().numpy()), decoy_ids)   # dev isomers (+ the fine-tune's decoys)
+    extra = np.setdiff1d(decoys_all, library)
     extra_flat = fragment_flat(dirs["pool"].name, extra, smiles, args.workers)
-    used_lib = np.union1d(own, np.intersect1d(np.unique(dev_dec[dev_ok].cpu().numpy()), library))
+    used_lib = np.union1d(own, np.intersect1d(decoys_all, library))
     flat = FragmentStore.subset(lib_flat, np.searchsorted(library, used_lib))
     flat = tuple(np.concatenate([a, b]) for a, b in zip(flat, extra_flat))
     del lib_flat, extra_flat
@@ -182,6 +250,7 @@ def main():
     store = GraphStore([graphs[i] for i in order], device)
     del graphs
     struct_index = torch.as_tensor(compact, device=device)
+    scaffold_t = torch.as_tensor(scaffold_code, device=device) if scaffold_code is not None else None
     print(f"{len(order):,} structures on the GPU ({len(extra):,} only as dev isomers), {n_pieces:,} pieces; dev spectra with "
           f"same-formula pool isomers {int(dev_ok.any(dim=1).sum()):,}/{len(dev_idx):,}", flush=True)
 
@@ -198,10 +267,15 @@ def main():
     settings = {"n_extra": n_extra, "dim": args.dim, "layers": args.gnn_layers, "frag_dim": args.frag_dim, "hidden": args.hidden,
                 "dropout": args.dropout, "null_prior": args.null_prior, "null_tau": args.null_tau}
     model = FragForward(**settings).to(device)
+    if args.init:   # the isomer fine-tune starts from the base run's weights
+        model.load_state_dict(torch.load(Path(args.init) / "best.pt", map_location=device, weights_only=False)["model"])
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
     steps_per_epoch = math.ceil(len(train_idx) / args.batch_size)
     total_steps = steps_per_epoch * args.epochs if not args.max_steps else args.max_steps
-    sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 1000) * 0.5 * (1 + math.cos(math.pi * min(s, total_steps) / total_steps)))
+    warmup = 1000 if not args.init else max(1, total_steps // 10)
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / warmup) * 0.5 * (1 + math.cos(math.pi * min(s, total_steps) / total_steps)))
+    if args.listwise > 0:
+        decoy_t, decoy_row_t = torch.as_tensor(decoy_table, device=device), torch.as_tensor(decoy_row, device=device)
     print(f"Model {sum(p.numel() for p in model.parameters()) / 1e6:.1f} M parameters; {steps_per_epoch:,} steps per epoch; GPU "
           f"memory {torch.cuda.memory_allocated() / 1e9:.1f} GB; loaded in {time.monotonic() - started:.0f} s", flush=True)
 
@@ -231,7 +305,7 @@ def main():
             null.append(b[:, 0])
         null = torch.cat(null).cpu().numpy()
         by_lib = pd.Series(null).groupby(meta.ingest_lib.to_numpy()[rows[dev_idx]].astype(str)).agg(["mean", "size"])
-        keep, rr = torch.nonzero(dev_ok.any(dim=1)).squeeze(1), []
+        keep, rr, pair_win, pair_n = torch.nonzero(dev_ok.any(dim=1)).squeeze(1), [], 0.0, 0
         for s in range(0, len(keep), 16):
             j = keep[s:s + 16]
             b, ok = dev_t[j], dev_ok[j]
@@ -240,10 +314,16 @@ def main():
             first, other = score[:, :1], score[:, 1:]
             r = 1 + ((other > first) & ok).sum(dim=1) + 0.5 * ((other == first) & ok).sum(dim=1)
             rr.append(torch.where(r <= 25, 1.0 / r, torch.zeros_like(r)))
+            if scaffold_t is not None:   # same-scaffold dev isomers: the fine-tune's selection metric
+                own_sc = scaffold_t[spec_pool[b]]
+                same = ok & (scaffold_t[dev_dec[j]] == own_sc[:, None]) & (own_sc[:, None] >= 0)
+                pair_win += float((((first > other).float() + 0.5 * (first == other).float()) * same).sum())
+                pair_n += int(same.sum())
         model.train()
         return {"dev_nll": -float(torch.cat(ll).mean()), "dev_null": float(null.mean()),
                 "dev_null_by_lib": {k: round(float(v), 3) for k, v in by_lib[by_lib["size"] >= 20]["mean"].items()},
-                "dev_mrr": float(torch.cat(rr).mean()) if rr else 0.0}
+                "dev_mrr": float(torch.cat(rr).mean()) if rr else 0.0,
+                **({"dev_pair_scaffold": pair_win / max(pair_n, 1), "dev_pairs_scaffold": pair_n} if scaffold_t is not None else {})}
 
     def report(record):
         return (f"dev NLL {record['dev_nll']:.4f}, null share {record['dev_null']:.3f} {record['dev_null_by_lib']}, "
@@ -265,8 +345,18 @@ def main():
         order = train_t[torch.randperm(len(train_t), device=device)]
         run_loss, n_batches, block, block_null = 0.0, 0, [], []
         for s in range(0, len(order), args.batch_size):
-            ll, null = log_likelihood(order[s:s + args.batch_size])
-            loss = -ll.mean()
+            b = order[s:s + args.batch_size]
+            if args.listwise > 0:   # ll of the spectrum under its structure and its decoys; softmax cross entropy towards the structure
+                own = spec_pool[b]
+                dec = decoy_t[decoy_row_t[own]]
+                valid = dec >= 0
+                ll_all, null_all = log_likelihood(b, torch.cat([own, torch.where(valid, dec, own[:, None]).T.reshape(-1)]))
+                ll, null = ll_all[:, :1], null_all[:, :1]
+                logits = ll_all.float().masked_fill(torch.cat([torch.zeros_like(valid[:, :1]), ~valid], dim=1), float("-inf"))
+                loss = -ll.mean() + args.listwise * torch.nn.functional.cross_entropy(logits, torch.zeros(len(b), dtype=torch.long, device=device))
+            else:
+                ll, null = log_likelihood(b)
+                loss = -ll.mean()
             opt.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -286,9 +376,10 @@ def main():
                 break
         record = {"epoch": epoch, "train_nll": run_loss / max(n_batches, 1), **evaluate(), "seconds": round(time.monotonic() - t, 1)}
         history.append(record)
-        improved = record["dev_mrr"] > best or args.all_structures
+        metric = record["dev_pair_scaffold"] if args.listwise > 0 else record["dev_mrr"]
+        improved = metric > best or args.all_structures
         if improved:
-            best = record["dev_mrr"]
+            best = metric
             torch.save({"model": model.state_dict(), "epoch": epoch, "encoder": "fragfwd", **settings}, out / "best.pt")
         torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(), "history": history,
                     "best": best, "step": step, "epoch": epoch}, out / "last.pt")
