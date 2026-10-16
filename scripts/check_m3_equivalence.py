@@ -135,7 +135,7 @@ def main():
     pop_table = None
     if m3_config.get("popularity"):   # PubChem popularity features (as the submission computes them)
         from casmi.chem.popularity import Popularity
-        pop_table = Popularity(m3_config["popularity"])
+        pop_table = Popularity(m3_config["popularity"], m3_config.get("popularity_split"))
 
     def pop_counts(candidates, keys):
         ids, inverse = np.unique(candidates.pool_id.to_numpy(np.int64), return_inverse=True)

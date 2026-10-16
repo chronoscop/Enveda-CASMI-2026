@@ -137,10 +137,30 @@ def find_popularity(popularity_config, popularity_dir=None):
     raise FileNotFoundError(f"No popularity table with key {key} (looked in {[str(c) for c in candidates]})")
 
 
+def find_popularity_split(split_config, popularity_directory):
+    """The split table (scripts/build_popularity_split.py) the bundle was built with: split/ of the popularity dataset, else
+    the local artifact. Its manifest key and file SHA256s must match the bundle."""
+    from ..chem.pubchem_blocks import file_sha256
+    key = split_config["key"]
+    candidates = [Path(popularity_directory) / "split", paths.artifacts_dir() / "pubchem_popularity_split" / key]
+    for directory in candidates:
+        manifest = directory / "manifest.json"
+        if not manifest.is_file() or json.loads(manifest.read_text(encoding="utf-8")).get("key") != key:
+            continue
+        bad = [name for name, digest in split_config["sha256"].items() if file_sha256(directory / name) != digest]
+        if bad:
+            raise AssertionError(f"Popularity split table {directory}: files differ from the bundle's record: {bad}")
+        return directory
+    raise FileNotFoundError(f"No popularity split table with key {key} (looked in {[str(c) for c in candidates]})")
+
+
 def _popularity_counts(config, popularity_dir, candidates, keys):
-    """[len(candidates), 3] PubChem counts of each candidate row's structure (keys: official key per extended pool id)."""
+    """[len(candidates), 3] PubChem counts of each candidate row's structure (keys: official key per extended pool id), with
+    the split table's counts appended ([len(candidates), 11]) when the bundle uses POPULARITY_SPLIT_FEATURES."""
     from ..chem.popularity import Popularity
-    table = Popularity(find_popularity(config["popularity"], popularity_dir))
+    directory = find_popularity(config["popularity"], popularity_dir)
+    split = find_popularity_split(config["popularity_split"], directory) if "popularity_split" in config else None
+    table = Popularity(directory, split)
     ids, inverse = np.unique(candidates.pool_id.to_numpy(np.int64), return_inverse=True)
     return table.lookup(np.asarray(keys, dtype=object)[ids])[inverse]
 

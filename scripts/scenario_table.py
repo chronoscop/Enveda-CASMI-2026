@@ -21,7 +21,8 @@ Composite(S, w, alpha) = f1·A_1(alpha) + f2pool·B_all_w + f2pc·B_pc_all_w + f
 must rank the same queries; every difference is paired with a 95% bootstrap CI over leakage components shared by all terms.
 Reported: the 12 (24 with A_x) composite differences; per view and weighting the two MRRs, their difference, the share of
 answers among the candidates and the MRR of those (recall and ranking apart); monitor views; and the adoption checks:
-  main cell S1 x dpm at alpha 0: difference > 0 with the CI above 0 (or >= +0.005);  every cell: CI lower bound >= -0.003
+  main cell S1 x dm at alpha 0 (dpm until 2026-10-16; review section 33): difference > 0 with the CI above 0 (or >= +0.005);
+  every cell: CI lower bound >= -0.003 (the dpm cells >= -0.01)
   (alpha 0 and alpha 0.8 listed apart);  A_np: CI lower bound >= -0.01;  leak flag: C_gen's in-list MRR above B_pc's.
 Writes <new>/scenario_vs_<base name>.md.
 """
@@ -38,7 +39,9 @@ ALPHA = 0.8   # share of A_x in class 1 when the test's class 1 has the public l
 SHARES_AX = {"S1": (0.20, 0.25, 0.25, 0.30), "S2": (0.20, 0.45, 0.05, 0.30), "S3": SHARES["S3"]}
 WEIGHTINGS = ("raw", "dm", "dpm", "dmc")
 VIEWS = ("B", "B_pc", "C_gen")
-MAIN = ("S1", "dpm")
+MAIN = ("S1", "dm")   # since 2026-10-16 (review section 33): the test's class-2 answers look like Enveda's library (deposit
+                      # counts ~80 after discounting the public-spectra bias), not like random COCONUT (8); dpm is a monitor cell
+DPM_FLOOR = -0.01     # the dpm cells' CI lower bound may go down to this (a cold-test world, P ~0.3); the other cells -0.003
 
 
 def reciprocal(rank):
@@ -187,11 +190,11 @@ def main():
         lines.append(f"| {label} | {int(novel[name].sum())} | {p_base:.4f} | {p_new:.4f} | {p_new - p_base:+.4f} ({lo:+.4f}..{hi:+.4f}) | "
                      f"{stat[(name, 'dm', 'covered_base')][0]:.3f} → {stat[(name, 'dm', 'covered_new')][0]:.3f} |")
     main_cells = {}
-    lines += ["", "| main cell: A_np, B and B_pc dpm, C_gen on the 0-record answers | difference (95% CI) |", "|---|---|"]
+    lines += ["", f"| main cell: A_np, B and B_pc {MAIN[1]}, C_gen on the 0-record answers | difference (95% CI) |", "|---|---|"]
     for s_name in ("S1", "S3"):
         f1, f2a, f2b, f3 = SHARES[s_name]
         point, boot = 0.0, 0.0
-        for coefficient, name, weighting in ((f1, "A_np", "raw"), (f2a, "B", "dpm"), (f2b, "B_pc", "dpm"), (f3, "C_gen_novel", "dm")):
+        for coefficient, name, weighting in ((f1, "A_np", "raw"), (f2a, "B", MAIN[1]), (f2b, "B_pc", MAIN[1]), (f3, "C_gen_novel", "dm")):
             d_point, d_boot = difference(name, weighting)
             point, boot = point + coefficient * d_point, boot + coefficient * d_boot
         lo, hi = interval(boot)
@@ -202,7 +205,7 @@ def main():
     def level(rr, shares):
         f1, f2a, f2b, f3 = shares
         total = 0.0
-        for coefficient, name, weighting in ((f1, "A_np", "raw"), (f2a, "B", "dpm"), (f2b, "B_pc", "dpm"), (f3, "C_gen_novel", "dm")):
+        for coefficient, name, weighting in ((f1, "A_np", "raw"), (f2a, "B", MAIN[1]), (f2b, "B_pc", MAIN[1]), (f3, "C_gen_novel", "dm")):
             mask = masks[name] if name in masks else novel[name]
             w = ones if weighting == "raw" else weights[weighting]
             total += coefficient * float((rr * w)[mask].sum() / max(w[mask].sum(), 1e-12))
@@ -249,15 +252,17 @@ def main():
             base_text = f"{np.nanmean(g.rr_base):.4f}" if g.rr_base.notna().any() else "—"
             lines.append(f"| {name} | {len(g)} | {g.rr_lib.mean():.4f} | {base_text} | {g.rr_new.mean():.4f} | {d.mean():+.4f} ({ci[0]:+.4f}..{ci[1]:+.4f}) |")
     main_point, main_lo, _ = cells[MAIN]
-    worst = min(cells.items(), key=lambda kv: kv[1][1])
-    worst_ax = min(cells_ax.items(), key=lambda kv: kv[1][1]) if cells_ax else None
+    floor = lambda key: DPM_FLOOR if key[1] == "dpm" else -0.003   # noqa: E731
+    worst = min(cells.items(), key=lambda kv: kv[1][1] - floor(kv[0]))
+    worst_ax = min(cells_ax.items(), key=lambda kv: kv[1][1] - floor(kv[0])) if cells_ax else None
     a_lo = interval(stat[("A_np", "raw", "rr_new")][1] - stat[("A_np", "raw", "rr_base")][1])[0]
     leak = in_list[("C_gen", "dm")] > in_list[("B_pc", "dm")]
     checks = [(f"main cell {MAIN[0]} × {MAIN[1]}: {main_point:+.4f}, CI lower bound {main_lo:+.4f} (needs > 0, or a difference ≥ +0.005)",
                main_lo > 0 or main_point >= 0.005),
-              (f"all 12 cells: lowest CI bound {worst[1][1]:+.4f} at {worst[0][0]} × {worst[0][1]} (needs ≥ −0.003)", worst[1][1] >= -0.003),
-              *([(f"the 12 cells with class 1 = {1 - ALPHA:.1f}·A_np + {ALPHA:.1f}·A_x: lowest CI bound {worst_ax[1][1]:+.4f} at "
-                  f"{worst_ax[0][0]} × {worst_ax[0][1]} (needs ≥ −0.003)", worst_ax[1][1] >= -0.003)] if cells_ax else []),
+              (f"all 12 cells: tightest CI bound {worst[1][1]:+.4f} at {worst[0][0]} × {worst[0][1]} (needs ≥ {floor(worst[0]):+.3f}; dpm cells "
+               f"{DPM_FLOOR:+.2f}, others −0.003)", worst[1][1] >= floor(worst[0])),
+              *([(f"the 12 cells with class 1 = {1 - ALPHA:.1f}·A_np + {ALPHA:.1f}·A_x: tightest CI bound {worst_ax[1][1]:+.4f} at "
+                  f"{worst_ax[0][0]} × {worst_ax[0][1]} (needs ≥ {floor(worst_ax[0]):+.3f})", worst_ax[1][1] >= floor(worst_ax[0]))] if cells_ax else []),
               (f"A_np: CI lower bound {a_lo:+.4f} (needs ≥ −0.01)", a_lo >= -0.01),
               (f"leak flag: C_gen in-list MRR {in_list[('C_gen', 'dm')]:.3f} vs B_pc {in_list[('B_pc', 'dm')]:.3f} (dm; C_gen above B_pc means a leak)", not leak)]
     if seed_adjusted.get("S1") is not None:

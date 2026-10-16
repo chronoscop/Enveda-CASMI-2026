@@ -56,6 +56,12 @@ FORWARD_FEATURES = ["fwd_ll", "fwd_cos", "fwd_gap", "fwd_rank", "fwd_gap_src", "
 # PubMed links summed over the CIDs of the candidate's InChIKey14 (0 when not in PubChem), and the rank / gap of their sum
 # (depositions + synonyms) within the query and within the candidate's source. A prior over which structures get measured.
 POPULARITY_FEATURES = ["pop_sid", "pop_syn", "pop_pmid", "pop_gap", "pop_rank", "pop_rank_src"]
+# With the split table (train_m3.py --popularity-split; scripts/build_popularity_split.py, since 2026-10-16) pop_sid gives way
+# to log counts of distinct depositing sources: all kept kinds (pop_src) and each kind -- suppliers of bioactive / natural-
+# product / reference standards, other suppliers, literature and patents, curated databases, screening and research labs.
+# Mass-spectral sources and COCONUT's own deposit are never counted; pop_gap / pop_rank / pop_rank_src then rank pop_src +
+# pop_syn. Review section 33: the ranker learns which kind of PubChem presence marks a measured molecule.
+POPULARITY_SPLIT_FEATURES = ["pop_src", "pop_vbio", "pop_vend", "pop_lit", "pop_db", "pop_scr"]
 # A structure prior computed from each candidate's structure alone (allowed with safeguards since 2026-10-12: read on the B
 # and E views separately; review section 30): the RDKit natural-product-likeness score (Ertl et al. 2008, Contrib NP_Score).
 STRUCTURE_PRIOR_FEATURES = ["sp_np", "sp_np_rank", "sp_np_gap"]
@@ -247,14 +253,24 @@ def add_fragment_features(f, expl, npk):
 
 
 def add_popularity_features(f, counts):
-    """Add POPULARITY_FEATURES to a build_features table; counts: [len(f), 3] n_sid, n_syn, n_pmid (same row order).
+    """Add POPULARITY_FEATURES to a build_features table; counts: [len(f), 3] n_sid, n_syn, n_pmid (same row order), or
+    [len(f), 10] with the split table's SPLIT_COLUMNS appended (chem/popularity.py), which also adds POPULARITY_SPLIT_FEATURES
+    and ranks pop_src + pop_syn instead of pop_sid + pop_syn.
     Generated candidates carry no counts (since 2026-10-12): a class-3 answer is not in PubChem, so among generated
     candidates "is in PubChem" marks a sibling, while the few class-2 answers that reach the list only through generation
     would teach the opposite; which side wins depends on the unknown class shares, so the feature is withheld there."""
+    from ..chem.popularity import SPLIT_COLUMNS, SPLIT_KEPT
     counts = np.where(f.generated.to_numpy()[:, None] > 0, 0, np.asarray(counts, np.float64))
     c = np.log1p(np.asarray(counts, np.float64)).astype(np.float32)
     f["pop_sid"], f["pop_syn"], f["pop_pmid"] = c[:, 0], c[:, 1], c[:, 2]
-    score = pd.Series(c[:, 0] + c[:, 1], index=f.index)
+    base = c[:, 0]
+    if counts.shape[1] > 3:
+        kept = [3 + SPLIT_COLUMNS.index(k) for k in SPLIT_KEPT]
+        base = np.log1p(counts[:, kept].sum(axis=1)).astype(np.float32)
+        f["pop_src"] = base
+        for name, j in zip(POPULARITY_SPLIT_FEATURES[1:], kept):
+            f[name] = c[:, j]
+    score = pd.Series(base + c[:, 1], index=f.index)
     grouped = score.groupby(f.qidx.to_numpy(), sort=False)
     f["pop_gap"] = (grouped.transform("max") - score).astype(np.float32).to_numpy()
     f["pop_rank"] = grouped.rank(ascending=False, method="min").astype(np.float32).to_numpy()

@@ -41,7 +41,7 @@ from casmi.chem.pool import load_pool
 from casmi.evaluation.views import SELECT_F1, SELECT_F2, SELECT_F3, attach_density, markdown, markdown_paired, paired, report
 from casmi.data.library import Library
 from casmi.ranker.features import (CONSENSUS_BASES, CONSENSUS_FEATURES, FEATURES, FORWARD_FEATURES, FRAGMENT_FEATURES,
-                                   FAMILY_FEATURES, GENERATED_FEATURES, GEN_PARENT_FEATURES, MATCH_FEATURES, NOVELTY_FEATURES, POPULARITY_FEATURES, PUBCHEM_FEATURES, REFERENCE_FEATURES, SOURCE_FEATURES, STRUCTURE_PRIOR_FEATURES, X3_DROPPED,
+                                   FAMILY_FEATURES, GENERATED_FEATURES, GEN_PARENT_FEATURES, MATCH_FEATURES, NOVELTY_FEATURES, POPULARITY_FEATURES, POPULARITY_SPLIT_FEATURES, PUBCHEM_FEATURES, REFERENCE_FEATURES, SOURCE_FEATURES, STRUCTURE_PRIOR_FEATURES, X3_DROPPED,
                                    add_consensus_features, add_family_features, add_forward_features, add_fragment_features, add_popularity_features,
                                    add_novelty_features, add_reference_features, add_source_features, add_structure_prior_features, apply_x3,
                                    build_features,
@@ -300,6 +300,8 @@ def main():
     parser.add_argument("--a-np-share", type=float, help="share of view A's training weight on natural-product queries "
                                                       "(default: equal per query)")
     parser.add_argument("--popularity", help="PubChem popularity artifact (scripts/build_popularity.py): adds POPULARITY_FEATURES")
+    parser.add_argument("--popularity-split", help="split table on the same keys (scripts/build_popularity_split.py): pop_sid gives "
+                        "way to POPULARITY_SPLIT_FEATURES (distinct depositing sources by kind, spectral sources excluded)")
     parser.add_argument("--fragments", help="substructure explainability run (scripts/fragment_cv.py): adds FRAGMENT_FEATURES")
     parser.add_argument("--source-features", action="store_true", help="adds SOURCE_FEATURES: forward / fragment scores relative to the "
                         "best known (pool, PubChem) candidate and among candidates without library spectra, sibling products "
@@ -346,7 +348,7 @@ def main():
     args = parser.parse_args()
     dropped = [f for f in args.drop_features.split(",") if f]
     unknown = sorted(set(dropped) - set(FEATURES) - set(FORWARD_FEATURES) - set(forward_feature_names("gfwd")) - set(POPULARITY_FEATURES)
-                     - set(FRAGMENT_FEATURES) - set(REFERENCE_FEATURES) - set(CONSENSUS_FEATURES) - set(SOURCE_FEATURES)
+                     - set(POPULARITY_SPLIT_FEATURES) - set(FRAGMENT_FEATURES) - set(REFERENCE_FEATURES) - set(CONSENSUS_FEATURES) - set(SOURCE_FEATURES)
                      - set(MATCH_FEATURES) - set(STRUCTURE_PRIOR_FEATURES) - set(NOVELTY_FEATURES))
     if unknown:
         raise SystemExit(f"Unknown features: {unknown}")
@@ -363,8 +365,12 @@ def main():
         raise SystemExit("--forward takes at most three runs")
     all_forward = [n for prefix in forward_prefixes for n in forward_feature_names(prefix)]
     used += [f for f in all_forward if f not in dropped]
+    if args.popularity_split and not args.popularity:
+        raise SystemExit("--popularity-split needs --popularity")
     if args.popularity:
-        used += [f for f in POPULARITY_FEATURES if f not in dropped]
+        names = POPULARITY_FEATURES if not args.popularity_split else \
+            [f for f in POPULARITY_FEATURES if f != "pop_sid"] + POPULARITY_SPLIT_FEATURES
+        used += [f for f in names if f not in dropped]
     if args.structure_prior:
         used += [f for f in STRUCTURE_PRIOR_FEATURES if f not in dropped]
     if args.novelty:
@@ -510,7 +516,7 @@ def main():
             f"candidate rows {len(merged):,}")
     queries = queries.sort_values("qidx").reset_index(drop=True)
     features = pd.read_parquet(cache) if cache.is_file() and not args.sample_queries else None
-    late = (set(all_forward) | set(POPULARITY_FEATURES) | set(FRAGMENT_FEATURES) | set(REFERENCE_FEATURES) | set(CONSENSUS_FEATURES)
+    late = (set(all_forward) | set(POPULARITY_FEATURES) | set(POPULARITY_SPLIT_FEATURES) | set(FRAGMENT_FEATURES) | set(REFERENCE_FEATURES) | set(CONSENSUS_FEATURES)
             | set(SOURCE_FEATURES) | set(MATCH_FEATURES) | set(GEN_PARENT_FEATURES) | set(FAMILY_FEATURES)
             | set(STRUCTURE_PRIOR_FEATURES) | set(NOVELTY_FEATURES))   # these join after the cache
     cached_features = [f for f in used if f not in late]
@@ -606,7 +612,7 @@ def main():
                                   + ([structures.official_key.to_numpy(dtype=object)] if pc_run is not None else [])
                                   + ([gen_structures.official_key.to_numpy(dtype=object)] if gen_run is not None else []))
         ids, inverse = np.unique(features.pool_id.to_numpy(np.int64), return_inverse=True)
-        counts = Popularity(args.popularity).lookup(ext_keys[ids])[inverse]
+        counts = Popularity(args.popularity, args.popularity_split).lookup(ext_keys[ids])[inverse]
         if gen_run is not None:
             # A C_gen twin stands for a class-3 molecule, which is not in PubChem: in the twin, the structures of the answer's
             # component must not carry PubChem counts. Before 2026-10-12 they did, and the answer was often the only popular
@@ -857,7 +863,8 @@ def main():
                                             "forward": ({"run": forward_runs[0], **({"run2": forward_runs[1]} if len(forward_runs) > 1 else {}),
                                                          **({"run3": forward_runs[2]} if len(forward_runs) > 2 else {})}
                                                         if forward_runs else None),
-                                            "popularity": args.popularity, "fragments": args.fragments, "reference": args.reference,
+                                            "popularity": args.popularity, "popularity_split": args.popularity_split,
+                                            "fragments": args.fragments, "reference": args.reference,
                                             "reference_predict": args.reference_predict, "match_features": bool(args.match_features), "x3": bool(args.x3), "seed": args.seed,
                                             "consensus": bool(args.consensus), "source_features": bool(args.source_features),
                                             "class1_twins": args.class1_twins, "ax_variant": args.ax_variant, "ax_share": args.ax_share,

@@ -163,6 +163,11 @@ def main():
                 pop_manifest = json.loads((pop_dir / "manifest.json").read_text(encoding="utf-8"))
                 m1["popularity"] = {"key": pop_manifest["key"], "structures": pop_manifest["stats"]["structures"],
                                     "sha256": {name: file_sha256(pop_dir / name) for name in ("keys.npy", "counts.npy")}}
+                if m3_config.get("popularity_split"):   # depositors by kind (scripts/build_popularity_split.py): split/ of the dataset
+                    split_dir = Path(m3_config["popularity_split"])
+                    split_manifest = json.loads((split_dir / "manifest.json").read_text(encoding="utf-8"))
+                    m1["popularity_split"] = {"key": split_manifest["key"],
+                                              "sha256": {name: file_sha256(split_dir / name) for name in ("counts.npy", "manifest.json")}}
             if m3_config.get("generated"):   # ... and with generated candidates (class 3)
                 gen = m3_config["generated"]
                 gen_run_config = json.loads((Path(gen["run"]) / "config.json").read_text(encoding="utf-8"))

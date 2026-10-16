@@ -28,6 +28,41 @@ def test_popularity_features_rank_within_query_and_source():
     assert np.isclose(f.pop_sid[1], np.log1p(100)) and f.pop_gap[1] == 0 and f.pop_gap[2] > f.pop_gap[0] > 0
 
 
+def test_split_table_appends_counts_by_kind_and_replaces_the_total(tmp_path):
+    import json
+    import pandas as pd
+    import pytest
+    from casmi.chem.popularity import SPLIT_COLUMNS
+    from casmi.ranker.features import POPULARITY_SPLIT_FEATURES, add_popularity_features
+    h = np.sort(hash_keys(["BSYNRYMUTXBXSQ", "RYYVLZVUVIJVGH"]))
+    np.save(tmp_path / "keys.npy", h)
+    np.save(tmp_path / "counts.npy", np.array([[120, 40, 9], [3, 0, 0]], np.uint32))
+    split = tmp_path / "split"
+    split.mkdir()
+    np.save(split / "keys.npy", h)
+    np.save(split / "counts.npy", np.array([[2, 30, 5, 4, 1, 9, 1, 6], [0, 1, 0, 0, 0, 3, 1, 0]], np.uint8))
+    (split / "manifest.json").write_text(json.dumps({"columns": list(SPLIT_COLUMNS)}))
+    table = Popularity(tmp_path, split)
+    out = table.lookup(["ZZZZZZZZZZZZZZ"])
+    assert out.shape == (1, 11) and not out.any()
+    keys_by_row = {int(v): k for k, v in zip(["BSYNRYMUTXBXSQ", "RYYVLZVUVIJVGH"], hash_keys(["BSYNRYMUTXBXSQ", "RYYVLZVUVIJVGH"]))}
+    first = keys_by_row[int(h[0])]
+    assert table.lookup([first]).tolist() == [[120, 40, 9, 2, 30, 5, 4, 1, 9, 1, 6]]
+    f = pd.DataFrame({"qidx": [0, 0, 0], "pubchem": [0, 1, 0], "generated": [0, 0, 1]})
+    counts = np.array([[120, 40, 9, 2, 30, 5, 4, 1, 9, 1, 6], [3, 0, 0, 0, 1, 0, 0, 0, 3, 1, 0], [50, 5, 0, 1, 5, 1, 1, 1, 0, 0, 2]])
+    add_popularity_features(f, counts)
+    assert set(POPULARITY_SPLIT_FEATURES) <= set(f.columns)
+    assert np.isclose(f.pop_src[0], np.log1p(2 + 30 + 5 + 4 + 1))   # spec (9), own (1) and proxy (6) are not counted
+    assert np.isclose(f.pop_src[1], np.log1p(1)) and np.isclose(f.pop_vend[0], np.log1p(30))
+    assert f.pop_src[2] == 0 and f.pop_vbio[2] == 0                   # generated rows carry no counts
+    assert f.pop_rank.tolist() == [1.0, 2.0, 3.0]
+    (split / "keys.npy").unlink()                     # the split/ folder of the Kaggle dataset ships no keys
+    assert Popularity(tmp_path, split).lookup([first]).tolist() == [[120, 40, 9, 2, 30, 5, 4, 1, 9, 1, 6]]
+    (split / "manifest.json").write_text(json.dumps({"columns": ["n_sid"]}))
+    with pytest.raises(ValueError):
+        Popularity(tmp_path, split)
+
+
 def test_fragment_candidate_scores_align_with_rows():
     import pandas as pd
     from casmi.ranker.inference import fragment_candidate_scores
