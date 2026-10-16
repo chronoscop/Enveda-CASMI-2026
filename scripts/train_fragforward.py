@@ -40,7 +40,7 @@ from casmi.chem.fragments import fragment_sets
 from casmi.chem.structures import limit_child_threads
 from casmi.cv.design import library_mask
 from casmi.models.fragforward import FragForward, carrier_offsets, ragged
-from casmi.models.graph import FragmentStore, GraphStore
+from casmi.models.graph import FragmentStore, GraphStore, featurize
 from train_forward import M2_RUN, isomer_sampler
 from train_m2 import dev_components
 
@@ -65,11 +65,13 @@ def fragment_flat(pool_name, ids, smiles, workers):
 
 def isomer_decoys(train_idx, structure, lib_pool, pool, scaffold_code, args):
     """The fine-tune's decoys (review section 32): for every training structure up to --decoys pool structures of its formula,
-    those of its Murcko scaffold first (--decoy-mode scaffold), any of them (formula), or any pool structures (random: the
-    control, same count). Drawn from the training structures and, among structures without library spectra, from the decoy
+    those of its Murcko scaffold first (--decoy-mode scaffold), any of them (formula), or random training structures (random:
+    the control, same count; they are on the GPU already). Drawn from the training structures and, among structures without library spectra, from the decoy
     side of cv.isomer_split -- never from held-out structures with spectra nor from the evaluation side. Training spectra are
     kept when their structure has a same-formula decoy (the same subset in every mode), then cut to --train-max (fixed seed).
-    Returns (train_idx, the decoys' pool ids, structure -> table row (-1), table [rows, decoys] of pool ids (-1 = none))."""
+    --decoy-mode generated puts the made-up relatives of scripts/build_relatives.py (--relatives) first.
+    Returns (train_idx, the decoys' pool ids, structure -> table row (-1), table [rows, decoys] of ids (-1 = none; made-up
+    relatives as len(pool) + j), the relatives table rows j refers to)."""
     from casmi.cv.isomer_split import eval_side
     trained = np.unique(structure[train_idx])
     has_spectra = np.zeros(len(pool), bool)
@@ -81,6 +83,9 @@ def isomer_decoys(train_idx, structure, lib_pool, pool, scaffold_code, args):
     frame = pd.DataFrame({"f": formula[uid], "c": scaffold_code[uid]})
     by_f, by_fc = frame.groupby("f").indices, frame.groupby(["f", "c"]).indices
     rng, k = np.random.default_rng(20261016), args.decoys
+    rel_rows = {}
+    if args.decoy_mode == "generated":   # scripts/build_relatives.py: origin pool id -> rows of the relatives table
+        rel_rows = {int(o): np.asarray(v, np.int64) for o, v in pd.read_parquet(args.relatives, columns=["origin"]).groupby("origin").indices.items()}
     table = np.full((len(trained), k), -1, np.int64)
     has_iso = np.zeros(len(trained), bool)
     for i, s in enumerate(trained):
@@ -89,8 +94,14 @@ def isomer_decoys(train_idx, structure, lib_pool, pool, scaffold_code, args):
         if not len(same_f):
             continue
         has_iso[i] = True
-        if args.decoy_mode == "random":
-            picked = uid[rng.integers(0, len(uid), k)]
+        if args.decoy_mode == "random":   # from the training structures (already on the GPU): easy negatives, the control
+            picked = trained[rng.integers(0, len(trained), k)]
+        elif args.decoy_mode == "generated":   # made-up positional isomers first (ids len(pool) + row of rel), then pool isomers
+            mine = rel_rows.get(s, np.zeros(0, np.int64))
+            same_fc = uid[by_fc.get((formula[s], scaffold_code[s]), [])] if scaffold_code[s] >= 0 else np.zeros(0, np.int64)
+            same_fc = same_fc[same_fc != s]
+            pool_part = np.concatenate([rng.permutation(same_fc), rng.permutation(np.setdiff1d(same_f, same_fc))])
+            picked = np.concatenate([len(pool) + rng.permutation(mine), pool_part])[:k]
         elif args.decoy_mode == "formula" or scaffold_code[s] < 0:
             picked = rng.permutation(same_f)[:k]
         else:
@@ -103,11 +114,22 @@ def isomer_decoys(train_idx, structure, lib_pool, pool, scaffold_code, args):
     keep = train_idx[has_iso[row[structure[train_idx]]]]
     if args.train_max and len(keep) > args.train_max:
         keep = np.sort(np.random.default_rng(7).permutation(keep)[:args.train_max])
-    same_scaffold = (scaffold_code[np.maximum(table, 0)] == scaffold_code[trained][:, None]) & (table >= 0) & (scaffold_code[trained][:, None] >= 0)
+    in_pool = (table >= 0) & (table < len(pool))
+    same_scaffold = ((scaffold_code[np.where(in_pool, table, 0)] == scaffold_code[trained][:, None]) & in_pool
+                     & (scaffold_code[trained][:, None] >= 0)) | (table >= len(pool))   # made-up relatives keep the scaffold
     print(f"isomer decoys ({args.decoy_mode}): {len(trained):,} training structures, {int(has_iso.sum()):,} with same-formula decoys; "
           f"decoy universe {len(uid):,}; mean decoys {float((table >= 0).sum(1)[has_iso].mean()):.2f}, of them same scaffold "
           f"{float(same_scaffold.sum(1)[has_iso].mean()):.2f}; training spectra {len(train_idx):,} -> {len(keep):,}", flush=True)
-    return keep, np.unique(table[table >= 0]), row, table
+    # only the kept spectra's structures need their decoys on the GPU; made-up relatives in use get compact ids len(pool) + j
+    # (j: position in the returned row list of the relatives table)
+    used_rows = np.zeros(len(trained), bool)
+    used_rows[row[structure[keep]]] = True
+    table[~used_rows] = -1
+    rel_used = np.unique(table[table >= len(pool)] - len(pool))
+    remap = np.full(int(rel_used.max()) + 1 if len(rel_used) else 1, -1, np.int64)
+    remap[rel_used] = np.arange(len(rel_used))
+    table = np.where(table >= len(pool), len(pool) + remap[np.maximum(table - len(pool), 0)], table)
+    return keep, np.unique(table[(table >= 0) & (table < len(pool))]), row, table, rel_used
 
 
 def main():
@@ -140,7 +162,8 @@ def main():
     parser.add_argument("--listwise", type=float, default=0.0, help="weight of the listwise isomer loss: cross entropy of the softmax "
                         "of ll over the spectrum's structure and its --decoys decoys (0 = plain training)")
     parser.add_argument("--decoys", type=int, default=7)
-    parser.add_argument("--decoy-mode", default="scaffold", choices=["scaffold", "formula", "random"],
+    parser.add_argument("--relatives", help="--decoy-mode generated: scripts/build_relatives.py table")
+    parser.add_argument("--decoy-mode", default="scaffold", choices=["scaffold", "formula", "random", "generated"],
                         help="decoys: same formula preferring the same Murcko scaffold / same formula / any pool structure (control)")
     parser.add_argument("--train-max", type=int, default=0, help="random subset of the training spectra (the fine-tune)")
     args = parser.parse_args()
@@ -216,12 +239,12 @@ def main():
         train_idx = np.flatnonzero(usable)   # the dev rows below are then in training: their numbers only monitor the run
     dev_idx = np.flatnonzero(usable & dev_flag[rows])
     dev_idx = np.sort(np.random.default_rng(0).permutation(dev_idx)[:args.dev_max])
-    decoy_ids, decoy_row, decoy_table, scaffold_code = np.zeros(0, np.int64), None, None, None
+    decoy_ids, decoy_row, decoy_table, scaffold_code, rel_used = np.zeros(0, np.int64), None, None, None, np.zeros(0, np.int64)
     if args.listwise > 0 or args.init:
         scaffold = pd.read_parquet(paths.repo_root() / "artifacts" / "pool_scaffolds" / f"{dirs['pool'].name}.parquet").scaffold
         scaffold_code = np.where(scaffold.isna() | scaffold.eq(""), -1, pd.factorize(scaffold.fillna(""))[0]).astype(np.int64)
     if args.listwise > 0:
-        train_idx, decoy_ids, decoy_row, decoy_table = isomer_decoys(train_idx, structure, lib_pool, pool, scaffold_code, args)
+        train_idx, decoy_ids, decoy_row, decoy_table, rel_used = isomer_decoys(train_idx, structure, lib_pool, pool, scaffold_code, args)
     print(f"{len(spec):,} annotated spectra; train {len(train_idx):,} ({len(np.unique(structure[train_idx])):,} structures), dev "
           f"{len(dev_idx):,}; pieces of {len(library):,} library structures in {time.monotonic() - t_frag:.0f} s "
           f"(median {float(np.median(lib_flat[0])):.0f} per structure, {int((lib_flat[0] == 0).sum()):,} without)", flush=True)
@@ -240,14 +263,24 @@ def main():
     flat = tuple(np.concatenate([a, b]) for a, b in zip(flat, extra_flat))
     del lib_flat, extra_flat
     order = np.concatenate([used_lib, extra])
-    compact = np.full(len(pool), -1, np.int64)
+    compact = np.full(len(pool) + len(rel_used), -1, np.int64)
     compact[order] = np.arange(len(order))
+    rel_graphs = []
+    if len(rel_used):   # made-up relatives: graphs and pieces computed here, stored after the pool structures
+        rel_smiles = pd.read_parquet(args.relatives, columns=["smiles"]).smiles.to_numpy()[rel_used]
+        limit_child_threads()
+        with concurrent.futures.ProcessPoolExecutor(max_workers=args.workers, mp_context=multiprocessing.get_context("spawn")) as ex:
+            rel_graphs = list(ex.map(featurize, rel_smiles.tolist(), chunksize=500))
+            rel_flat = FragmentStore.flatten(list(ex.map(fragment_sets, rel_smiles.tolist(), chunksize=500)))
+        flat = tuple(np.concatenate([a, b]) for a, b in zip(flat, rel_flat))
+        compact[len(pool):] = len(order) + np.arange(len(rel_used))
+        print(f"made-up relatives on the GPU: {len(rel_used):,}", flush=True)
     fstore = FragmentStore(None, device, flat=flat)
     n_pieces = len(flat[1])
     del flat
     with open(paths.repo_root() / "artifacts" / "pool_graphs" / f"{dirs['pool'].name}.pkl", "rb") as handle:   # scripts/build_pool_graphs.py
         graphs = pickle.load(handle)
-    store = GraphStore([graphs[i] for i in order], device)
+    store = GraphStore([graphs[i] for i in order] + rel_graphs, device)
     del graphs
     struct_index = torch.as_tensor(compact, device=device)
     scaffold_t = torch.as_tensor(scaffold_code, device=device) if scaffold_code is not None else None
@@ -327,7 +360,8 @@ def main():
 
     def report(record):
         return (f"dev NLL {record['dev_nll']:.4f}, null share {record['dev_null']:.3f} {record['dev_null_by_lib']}, "
-                f"dev isomer MRR {record['dev_mrr']:.4f}")
+                f"dev isomer MRR {record['dev_mrr']:.4f}"
+                + (f", dev same-scaffold pairwise {record['dev_pair_scaffold']:.4f} (n {record['dev_pairs_scaffold']})" if "dev_pair_scaffold" in record else ""))
 
     history, best, step, start_epoch = [], -1.0, 0, 0
     if args.resume and (out / "last.pt").is_file():
