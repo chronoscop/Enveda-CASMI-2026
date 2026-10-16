@@ -12,11 +12,14 @@ import numpy as np
 
 
 def load_model(path=None):
-    """The NP_Score fragment model: a copy at path (the submission bundle ships one), else Contrib's publicnp.model.gz."""
+    """The NP_Score fragment model: a copy at path (the bundle ships it uncompressed, np_model.pkl, because Kaggle unpacks .gz
+    files of a dataset), else Contrib's publicnp.model.gz; gzip or plain pickle by the file's first bytes."""
     if path is None:
         import rdkit
         path = Path(rdkit.__file__).parent / "Contrib" / "NP_Score" / "publicnp.model.gz"
-    with gzip.open(path) as handle:
+    with open(path, "rb") as handle:
+        packed = handle.read(2) == b"\x1f\x8b"
+    with (gzip.open(path) if packed else open(path, "rb")) as handle:
         return pickle.load(handle)
 
 
