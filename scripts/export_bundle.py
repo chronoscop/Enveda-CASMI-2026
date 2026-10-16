@@ -128,6 +128,12 @@ def main():
             m1.update({"method": "m3", "m3": {"model": "m3_model.txt", **({"models": models, "runs": [str(m3_run)] + [str(r) for r in extra_runs]} if extra_runs else {}),
                                              "features": m3_config["features"], "x3": bool(m3_config.get("x3", False)), "run": str(m3_run),
                                              "best_iterations": m3_report.get("best_iterations")}})
+            if any(f.startswith("sp_") for f in m3_config["features"]):   # NP-likeness structure prior: the scorer's model ships along
+                import inspect
+                from rdkit.Contrib.NP_Score import npscorer
+                from casmi.chem.pubchem_blocks import file_sha256
+                shutil.copyfile(inspect.signature(npscorer.readNPModel).parameters["filename"].default, out / "np_model.gz")
+                m1["structure_prior"] = {"model": "np_model.gz", "sha256": file_sha256(out / "np_model.gz")}
             m1["cv_reference"].update({"m3_lb_hat": m3_report["m3"]["composite"]["lb_hat"],
                                        "m3_lb_hat_range": m3_report["m3"]["composite"]["range"],
                                        "m3_lb_hat_pc": m3_report["m3"]["composite"].get("lb_hat_pc")})

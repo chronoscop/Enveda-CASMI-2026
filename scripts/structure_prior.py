@@ -8,8 +8,6 @@ distinct official key gets the score of its first SMILES (stereo removed); keys 
 grows run by run. A structure prior from the structure alone (allowed with safeguards since 2026-10-12, review section 30).
 """
 import argparse
-import concurrent.futures
-import multiprocessing
 from pathlib import Path
 import time
 
@@ -17,31 +15,7 @@ import numpy as np
 import pandas as pd
 
 from casmi.assets import available_cpus
-
-_W = {}
-
-
-def _init():
-    from rdkit import RDLogger
-    from rdkit.Contrib.NP_Score import npscorer
-    RDLogger.DisableLog("rdApp.*")
-    _W["model"] = npscorer.readNPModel()
-
-
-def _score(smiles):
-    from rdkit import Chem
-    from rdkit.Contrib.NP_Score import npscorer
-    out = np.full(len(smiles), np.nan, np.float32)
-    for i, s in enumerate(smiles):
-        mol = Chem.MolFromSmiles(s) if isinstance(s, str) else None
-        if mol is None:
-            continue
-        Chem.RemoveStereochemistry(mol)
-        try:
-            out[i] = npscorer.scoreMol(mol, _W["model"])
-        except (ValueError, RuntimeError, ZeroDivisionError):
-            pass
-    return out
+from casmi.chem.np_likeness import np_scores_parallel
 
 
 def main():
@@ -63,10 +37,7 @@ def main():
         print(f"{table}: {len(t):,} new keys", flush=True)
     todo = pd.concat(todo, ignore_index=True) if todo else pd.DataFrame(columns=["official_key", "output_smiles"])
     if len(todo):
-        chunks = [todo.output_smiles.to_numpy()[s:s + 5000].tolist() for s in range(0, len(todo), 5000)]
-        with concurrent.futures.ProcessPoolExecutor(args.workers or available_cpus(), mp_context=multiprocessing.get_context("spawn"),
-                                                    initializer=_init) as ex:
-            scores = np.concatenate(list(ex.map(_score, chunks)))
+        scores = np_scores_parallel(todo.output_smiles.tolist(), workers=args.workers or available_cpus())
         new = pd.DataFrame({"official_key": todo.official_key.to_numpy(), "np_score": scores})
         known = pd.concat([known, new], ignore_index=True)
         out.parent.mkdir(parents=True, exist_ok=True)

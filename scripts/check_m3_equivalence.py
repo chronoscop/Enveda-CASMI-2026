@@ -213,9 +213,16 @@ def main():
                                             + ([gen_structures.output_smiles.to_numpy(dtype=object)] if gen_structures is not None else []))
                 fragments = fragment_candidate_scores(merged, rows, fwd_inputs[0], fwd_inputs[1], ext_smiles)
             family = family_counts(merged, ext_keys, gen_runs) if generated and count_known else None
+            structure_prior = None
+            if any(f.startswith("sp_") for f in used):   # NP-likeness computed live from each candidate's SMILES, as the submission does
+                from casmi.chem.np_likeness import np_scores_parallel
+                sp_smiles = np.concatenate([pool.output_smiles.to_numpy(dtype=object), pc_structures.output_smiles.to_numpy(dtype=object)]
+                                           + ([gen_structures.output_smiles.to_numpy(dtype=object)] if gen_structures is not None else []))
+                uniq, inverse = np.unique(merged.pool_id.to_numpy(np.int64), return_inverse=True)
+                structure_prior = np_scores_parallel(sp_smiles[uniq].tolist(), workers=available_cpus())[inverse]
             orders, features = m3_orders(booster, used, queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, forward, forward2,
                                          popularity, fragments, reference_candidate_evidence(tables[1], merged) if use_reference else None, x3=bool(m3_config.get("x3", False)),
-                                         forward3=forward3, family=family)
+                                         forward3=forward3, family=family, structure_prior=structure_prior)
             n_pc = len(pc_structures)
         else:
             forward = (forward_candidate_scores(scorer, tables[1], rows, fwd_inputs[0], fwd_inputs[1], fwd_inputs[2], pool, [], fps)

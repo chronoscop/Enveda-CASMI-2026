@@ -16,7 +16,7 @@ from ..retrieval.analog import bundle_analogs
 from ..retrieval.m1 import m2_candidate_scores
 from ..retrieval.rank import EVIDENCE_COLUMNS
 from .features import (SOURCE_FEATURES, add_consensus_features, add_family_features, add_forward_features, add_fragment_features, add_popularity_features,
-                       add_reference_features, add_source_features, apply_x3, build_features)
+                       add_reference_features, add_source_features, add_structure_prior_features, apply_x3, build_features)
 from .pubchem import extended_pool, merge_candidates, pubchem_rows, structures_from_records
 
 
@@ -88,14 +88,15 @@ def fragment_candidate_scores(candidates, molecule_rows, curated, adducts, smile
 
 
 def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward=None, forward2=None, popularity=None,
-              fragments=None, reference=None, x3=False, forward3=None, family=None):
+              fragments=None, reference=None, x3=False, forward3=None, family=None, structure_prior=None):
     """Ranked pool ids per query (list aligned with queries.qidx) and the feature table. forward / forward2: (ll, cosine)
     arrays aligned with candidates (models/forward.py ForwardScorer) when the ranker uses FORWARD_FEATURES (fwd_*) /
     the second forward model's gfwd_* features; popularity: [len(candidates), 3] PubChem counts (POPULARITY_FEATURES);
     reference: reference_candidate_evidence arrays (REFERENCE_FEATURES); x3: the ranker was trained with train_m3.py --x3
     (identity evidence from other-instrument references only, features.apply_x3); forward3: (ll, matched probability) of the
     fragment-level model (models/fragforward.FragForwardScorer) for its ffwd_* features; family: family_counts() of the
-    candidates (FAMILY_FEATURES)."""
+    candidates (FAMILY_FEATURES); structure_prior: NP-likeness of each candidate's structure (chem/np_likeness.py) for
+    STRUCTURE_PRIOR_FEATURES."""
     features = build_features(queries, candidates, analogs, pool, ecfp, m2, log=lambda *a, **k: None)
     if forward is not None:
         add_forward_features(features, *forward)
@@ -109,6 +110,8 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward
         add_fragment_features(features, *fragments)
     if family is not None:
         add_family_features(features, family)
+    if structure_prior is not None:
+        add_structure_prior_features(features, structure_prior)
     if reference is not None:
         add_reference_features(features, reference)
         if x3:

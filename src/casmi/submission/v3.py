@@ -415,10 +415,20 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                 from ..ranker.inference import family_counts
                 family = family_counts(merged, np.concatenate([pool.official_key.to_numpy(dtype=object)]
                                                               + [e.official_key.to_numpy(dtype=object) for e in extra]), generated_runs)
+            structure_prior = None
+            if any(f.startswith("sp_") for f in config["m3"]["features"]):   # NP-likeness structure prior (STRUCTURE_PRIOR_FEATURES)
+                from ..chem.np_likeness import np_scores_parallel
+                t_sp = time.monotonic()
+                ext_smiles = np.concatenate([pool.output_smiles.to_numpy(dtype=object)] + [e.output_smiles.to_numpy(dtype=object) for e in extra])
+                uniq, inverse = np.unique(merged.pool_id.to_numpy(np.int64), return_inverse=True)
+                model_file = config.get("structure_prior", {}).get("model")
+                structure_prior = np_scores_parallel(ext_smiles[uniq].tolist(), bundle / model_file if model_file else None,
+                                                     workers=threads or available_cpus())[inverse]
+                timings["structure_prior_seconds"] = round(time.monotonic() - t_sp, 1)
             orders, _ = m3_orders(booster, config["m3"]["features"], queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, forward,
                                   forward2, popularity, fragments,
                                   reference_candidate_evidence(tables[1], merged) if use_reference else None, x3=config["m3"].get("x3", False),
-                                  forward3=forward3, family=family)
+                                  forward3=forward3, family=family, structure_prior=structure_prior)
             gen_count = len(generated) if generated is not None else None
             smiles = np.concatenate([smiles] + [e.output_smiles.to_numpy() for e in extra])
             keys = np.concatenate([keys] + [e.official_key.to_numpy() for e in extra])
