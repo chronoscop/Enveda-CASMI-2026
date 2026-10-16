@@ -59,6 +59,9 @@ POPULARITY_FEATURES = ["pop_sid", "pop_syn", "pop_pmid", "pop_gap", "pop_rank", 
 # A structure prior computed from each candidate's structure alone (allowed with safeguards since 2026-10-12: read on the B
 # and E views separately; review section 30): the RDKit natural-product-likeness score (Ertl et al. 2008, Contrib NP_Score).
 STRUCTURE_PRIOR_FEATURES = ["sp_np", "sp_np_rank", "sp_np_gap"]
+# The known-or-novel discriminator (review section 31, 1(b); scripts/probes/novelty_probe.py): the query-level probabilities
+# that the answer is a pool, a PubChem or a generated candidate, and the probability of each row's own source.
+NOVELTY_FEATURES = ["nov_pool", "nov_pc", "nov_gen", "nov_own"]
 
 
 # With substructure explainability (train_m3.py --fragments; chem/fragments.py, scripts/fragment_cv.py): the share of the
@@ -267,6 +270,15 @@ def add_structure_prior_features(f, np_score):
     f["sp_np"] = score.astype(np.float32).to_numpy()
     f["sp_np_rank"] = grouped.rank(ascending=False, method="min").astype(np.float32).to_numpy()
     f["sp_np_gap"] = (grouped.transform("max") - score).astype(np.float32).to_numpy()
+    return f
+
+
+def add_novelty_features(f, proba):
+    """Add NOVELTY_FEATURES; proba: DataFrame indexed by view instance (qidx) with columns 0 / 1 / 2 (pool, PubChem, generated)."""
+    p = proba.reindex(f.qidx.to_numpy()).to_numpy(np.float64)
+    f["nov_pool"], f["nov_pc"], f["nov_gen"] = p[:, 0].astype(np.float32), p[:, 1].astype(np.float32), p[:, 2].astype(np.float32)
+    own = np.where(f.generated.to_numpy() > 0, p[:, 2], np.where(f.pubchem.to_numpy() > 0, p[:, 1], p[:, 0]))
+    f["nov_own"] = own.astype(np.float32)
     return f
 
 

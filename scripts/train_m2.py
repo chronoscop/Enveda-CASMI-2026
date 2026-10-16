@@ -18,6 +18,10 @@ others), never on the reported fold.
 Outputs runs/m2_<UTC>/: fold_<k>/{best.pt,last.pt,history.json,done.json}, m2_scores.parquet (one score
 per row of the M1 run's candidates.parquet: the Bernoulli log-likelihood ranking score z . logit of the
 bundle's mean logits), config.json. Then: python scripts/score_m1.py <m1 run> --m2 runs/m2_<UTC>.
+
+--sim runs/sim_<UTC> (transformer only; forward augmentation, MIST-style): fold k's training rows also get the
+simulated spectra of <sim>/fold_<k>.npz (scripts/simulate_spectra.py: that fold's forward model on the pool
+structures without training spectra); the dev set and the scored queries stay real spectra.
 """
 import argparse
 import dataclasses
@@ -64,6 +68,36 @@ def build_dev(meta, rows_mask, lib_pool, pool, per_stratum, seed):
     return DevSet.build(rows, lib_pool[rows], meta.precursor_neutral_mass.to_numpy()[rows], pool.exact_mass.to_numpy(), stratum)
 
 
+def fold_rows(dirs, structures, usable, dev_rows_flag, fold):
+    """(allowed, train_rows) of the model that scores reported fold `fold` (None = final): usable rows under both
+    role seeds' library masks; training rows are those outside the dev components."""
+    allowed = usable.copy()
+    if fold is not None:
+        for seed in (0, 1):
+            keep, _ = library_mask(_meta_for_mask(dirs), structures, fold, seed)
+            allowed &= keep
+    return allowed, np.flatnonzero(allowed & ~dev_rows_flag)
+
+
+def with_simulated(inputs, row_target, train_rows, sim_path, device):
+    """Peak inputs, row targets and training rows extended by the simulated spectra of sim_path (rows appended after
+    the library rows, so library row indices are unchanged)."""
+    from casmi.models.transformer import PeakInputs
+    sim = np.load(sim_path)
+    if sim["mz"].shape[1] != inputs.mz.shape[1]:
+        raise SystemExit(f"{sim_path}: {sim['mz'].shape[1]} peaks per spectrum, the model takes {inputs.mz.shape[1]}")
+    out = PeakInputs.__new__(PeakInputs)
+    out.mz = torch.cat([inputs.mz, torch.as_tensor(sim["mz"], device=device)])
+    out.intensity = torch.cat([inputs.intensity, torch.as_tensor(sim["intensity"].astype(np.float16), device=device)])
+    out.count = torch.cat([inputs.count, torch.as_tensor(sim["count"].astype(np.int64), device=device)])
+    out.precursor = torch.cat([inputs.precursor, torch.as_tensor(sim["precursor"].astype(np.float32), device=device)])
+    out.cond = torch.cat([inputs.cond, torch.as_tensor(sim["cond"], device=device).to(inputs.cond.dtype)])
+    out.n_cols, out.device = inputs.n_cols, inputs.device
+    n_lib, n_sim = len(inputs.count), len(sim["count"])
+    target = torch.cat([row_target, torch.as_tensor(sim["pool_id"].astype(np.int64), device=device)])
+    return out, target, np.concatenate([train_rows, n_lib + np.arange(n_sim)]), n_sim
+
+
 def score_fold(model, csr, cond, pool_bits, queries, row_ids, cand_qidx, cand_pool, out, batch_size=8192):
     """Write the M2 score of every M1 candidate of `queries` into out (aligned with candidates.parquet)."""
     rows = [np.asarray(row_ids[q], np.int64) for q in queries.query_id]
@@ -86,6 +120,7 @@ def main():
     parser.add_argument("--resume", help="continue runs/m2_<UTC> with its saved settings")
     parser.add_argument("--config", default=str(paths.repo_root() / "configs" / "assets_v3.json"))
     parser.add_argument("--dev-per-stratum", type=int, default=2500)
+    parser.add_argument("--sim", help="scripts/simulate_spectra.py run whose fold_<k>.npz spectra join fold k's training rows")
     for field, value in TrainParams().as_dict().items():
         parser.add_argument(f"--{field.replace('_', '-')}", type=type(value), default=value)
     args = parser.parse_args()
@@ -93,6 +128,7 @@ def main():
         out = Path(args.resume)
         saved = read_json(out / "config.json")
         args.m1_run, args.folds, args.final, args.dev_per_stratum = saved["m1_run"], saved["folds"], saved["final"], saved["dev_per_stratum"]
+        args.sim = saved.get("sim")
         params = TrainParams(**saved["train_params"])
     else:
         if not args.m1_run:
@@ -108,7 +144,9 @@ def main():
     device = torch.device("cuda")
     started = time.monotonic()
     cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
-    dirs = run_cv.locate(cfg)
+    # the M1 run's assets (its CV design), as train_forward.py: run_cv.locate also demands the search view, whose code
+    # hash moved on 10-13 (a function added to retrieval/entropy.py) although M2 never reads it
+    dirs = {k: Path(v) for k, v in read_json(Path(args.m1_run) / "stage1.json")["dirs"].items()}
     s_spec = B.structures_spec(cfg)
     binned_dir = asset_dir("binned", B.binned_spec(cfg, B.library_spec(cfg, s_spec)))
     if not is_complete(binned_dir):
@@ -117,7 +155,7 @@ def main():
     if not args.resume:
         write_json_atomic(out / "config.json", {
             "m1_run": args.m1_run, "folds": ",".join(map(str, folds)), "final": bool(args.final),
-            "dev_per_stratum": args.dev_per_stratum, "dev_percent": DEV_PERCENT, "dev_seed": DEV_SEED,
+            "dev_per_stratum": args.dev_per_stratum, "dev_percent": DEV_PERCENT, "dev_seed": DEV_SEED, "sim": args.sim,
             "train_params": params.as_dict(), "binned_dir": str(binned_dir),
             "feature_spec": read_json(binned_dir / "manifest.json")["spec"], "dirs": {k: str(v) for k, v in dirs.items()},
             **run_cv.git_state()})
@@ -159,12 +197,7 @@ def main():
     jobs = [(f"fold_{k}", k) for k in folds] + ([("final", None)] if args.final else [])
     for name, fold in jobs:
         job_dir = out / name
-        allowed = usable.copy()
-        if fold is not None:
-            for seed in (0, 1):
-                keep, _ = library_mask(_meta_for_mask(dirs), structures, fold, seed)
-                allowed &= keep
-        train_rows = np.flatnonzero(allowed & ~dev_rows_flag)
+        allowed, train_rows = fold_rows(dirs, structures, usable, dev_rows_flag, fold)
         dev = build_dev(meta, allowed & dev_rows_flag, lib_pool, pool, args.dev_per_stratum,
                         seed=DEV_SEED + (99 if fold is None else fold))
         if not (job_dir / "done.json").is_file():
@@ -174,9 +207,16 @@ def main():
             peak_targets = None
             if params.peak_aux_weight > 0:
                 peak_targets = torch.as_tensor(np.load(Path(params.peak_targets) / "targets.npy")[:, :params.max_peaks], device=device)
-            history = train_model(inputs, cond, row_target, pool_bits, train_rows, dev, pool_bits, params, job_dir,
+            fit_inputs, fit_target, fit_rows = inputs, row_target, train_rows
+            if args.sim:
+                if params.arch != "transformer" or peak_targets is not None:
+                    raise SystemExit("--sim needs the transformer without the per-peak head")
+                fit_inputs, fit_target, fit_rows, n_sim = with_simulated(inputs, row_target, train_rows,
+                                                                         Path(args.sim) / f"{name}.npz", device)
+                print(f"[{name}] plus {n_sim:,} simulated spectra ({args.sim})", flush=True)
+            history = train_model(fit_inputs, cond, fit_target, pool_bits, fit_rows, dev, pool_bits, params, job_dir,
                                   resume=True, log=lambda msg: print(f"[{name}] {msg}", flush=True), peak_targets=peak_targets)
-            del peak_targets
+            del peak_targets, fit_inputs, fit_target
             best = max(history, key=lambda h: h["selection"])
             write_json_atomic(job_dir / "done.json", {"best_epoch": best["epoch"], "best": best, "epochs_run": len(history),
                                                       "train_rows": int(len(train_rows)), "dev_rows": int(len(dev.rows)),

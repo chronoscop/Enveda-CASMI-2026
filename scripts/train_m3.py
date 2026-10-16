@@ -41,9 +41,10 @@ from casmi.chem.pool import load_pool
 from casmi.evaluation.views import SELECT_F1, SELECT_F2, SELECT_F3, attach_density, markdown, markdown_paired, paired, report
 from casmi.data.library import Library
 from casmi.ranker.features import (CONSENSUS_BASES, CONSENSUS_FEATURES, FEATURES, FORWARD_FEATURES, FRAGMENT_FEATURES,
-                                   FAMILY_FEATURES, GENERATED_FEATURES, GEN_PARENT_FEATURES, MATCH_FEATURES, POPULARITY_FEATURES, PUBCHEM_FEATURES, REFERENCE_FEATURES, SOURCE_FEATURES, STRUCTURE_PRIOR_FEATURES, X3_DROPPED,
+                                   FAMILY_FEATURES, GENERATED_FEATURES, GEN_PARENT_FEATURES, MATCH_FEATURES, NOVELTY_FEATURES, POPULARITY_FEATURES, PUBCHEM_FEATURES, REFERENCE_FEATURES, SOURCE_FEATURES, STRUCTURE_PRIOR_FEATURES, X3_DROPPED,
                                    add_consensus_features, add_family_features, add_forward_features, add_fragment_features, add_popularity_features,
-                                   add_reference_features, add_source_features, add_structure_prior_features, apply_x3, build_features,
+                                   add_novelty_features, add_reference_features, add_source_features, add_structure_prior_features, apply_x3,
+                                   build_features,
                                    forward_feature_names)
 from casmi.ranker.pubchem import (AX_OFFSET, GEN_TWIN_OFFSET, TWIN_OFFSET, class1_twins, extended_pool, merge_candidates,
                                   pubchem_rows, select_pubchem, view_tables)
@@ -333,6 +334,9 @@ def main():
     parser.add_argument("--blend-m3", help="with --reuse-m3: a second M3 run whose fold models score the same candidates (its own "
                         "feature list); the two scores are z-scored within the query and added")
     parser.add_argument("--structure-prior", help="NP-likeness table (scripts/structure_prior.py): adds STRUCTURE_PRIOR_FEATURES")
+    parser.add_argument("--novelty", help="known-or-novel probabilities per view instance (scripts/probes/novelty_probe.py proba.parquet): "
+                        "adds NOVELTY_FEATURES")
+    parser.add_argument("--dump-features", help="write the assembled evidence columns of every candidate row to this parquet (probes)")
     parser.add_argument("--batch-masks", help="batch simulation (scripts/batch_sim.py masks_<density>.parquet): per base query, drop "
                         "the masked structures from its analogs ('analog'), pool candidates ('pool') and PubChem candidates ('pubchem')")
     parser.add_argument("--reuse-m3", help="load the fold models (fold_<k>.txt) of this M3 run instead of fitting them (same "
@@ -343,7 +347,7 @@ def main():
     dropped = [f for f in args.drop_features.split(",") if f]
     unknown = sorted(set(dropped) - set(FEATURES) - set(FORWARD_FEATURES) - set(forward_feature_names("gfwd")) - set(POPULARITY_FEATURES)
                      - set(FRAGMENT_FEATURES) - set(REFERENCE_FEATURES) - set(CONSENSUS_FEATURES) - set(SOURCE_FEATURES)
-                     - set(MATCH_FEATURES) - set(STRUCTURE_PRIOR_FEATURES))
+                     - set(MATCH_FEATURES) - set(STRUCTURE_PRIOR_FEATURES) - set(NOVELTY_FEATURES))
     if unknown:
         raise SystemExit(f"Unknown features: {unknown}")
     pi = args.pi if args.pubchem else 0.0
@@ -363,6 +367,8 @@ def main():
         used += [f for f in POPULARITY_FEATURES if f not in dropped]
     if args.structure_prior:
         used += [f for f in STRUCTURE_PRIOR_FEATURES if f not in dropped]
+    if args.novelty:
+        used += [f for f in NOVELTY_FEATURES if f not in dropped]
     if args.fragments:
         used += [f for f in FRAGMENT_FEATURES if f not in dropped]
     if args.reference:
@@ -506,7 +512,7 @@ def main():
     features = pd.read_parquet(cache) if cache.is_file() and not args.sample_queries else None
     late = (set(all_forward) | set(POPULARITY_FEATURES) | set(FRAGMENT_FEATURES) | set(REFERENCE_FEATURES) | set(CONSENSUS_FEATURES)
             | set(SOURCE_FEATURES) | set(MATCH_FEATURES) | set(GEN_PARENT_FEATURES) | set(FAMILY_FEATURES)
-            | set(STRUCTURE_PRIOR_FEATURES))   # these join after the cache
+            | set(STRUCTURE_PRIOR_FEATURES) | set(NOVELTY_FEATURES))   # these join after the cache
     cached_features = [f for f in used if f not in late]
     if features is not None and not set(cached_features) <= set(features.columns):
         log("Feature cache lacks", sorted(set(cached_features) - set(features.columns)), "- recomputing:", cache)
@@ -627,6 +633,19 @@ def main():
         log(f"Structure prior ({Path(args.structure_prior).name}): scored {np.isfinite(np_score).mean():.4f} of {len(features):,} rows")
         prior = sp_keys = np_score = None
         stage("structure prior")
+    if args.novelty:   # the known-or-novel discriminator's out-of-fold probabilities per view instance
+        nov = pd.read_parquet(args.novelty)
+        nov.columns = [int(c) for c in nov.columns]
+        add_novelty_features(features, nov)
+        log(f"Novelty probabilities ({Path(args.novelty).parent.name}) for {np.isfinite(features.nov_gen.to_numpy()).mean():.4f} of {len(features):,} rows")
+        nov = None
+        stage("novelty")
+    if args.dump_features:   # the assembled evidence of every candidate row, for query-level probes (same row order as oof.parquet)
+        wanted = ["qidx", "pool_id", "is_answer", "pubchem", "generated", "s_lib", "in_lib", "g", "m2", "m2_z", "mass_ppm",
+                  "fwd_ll", "gfwd_ll", "ffwd_ll", "msf_expl", "fam_parents", "pop_sid", "q_s_star", "q_top_analog", "q_n_candidates"]
+        features[[c for c in wanted if c in features]].to_parquet(args.dump_features, index=False)
+        log(f"Features dumped to {args.dump_features}")
+        stage("feature dump")
     q = queries.set_index("qidx")
     features["fold"] = q.fold.reindex(features.qidx).to_numpy()
     component = q.component_id.reindex(features.qidx).to_numpy()

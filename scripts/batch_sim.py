@@ -64,7 +64,7 @@ def make_batches(qidx, family_of, edges_of, density, rng):
     n_batches = max(1, int(np.ceil(len(qidx) / BATCH)))
     if density is None:
         order = rng.permutation(len(qidx))
-        return {qidx[i]: int(k % n_batches) for k, i in enumerate(order)}
+        return {qidx[i]: int(k % n_batches) for k, i in enumerate(order)}, n_batches
     groups = {}
     for q in qidx:
         if family_of.get(q) is not None:
@@ -89,10 +89,13 @@ def make_batches(qidx, family_of, edges_of, density, rng):
         chunks += [order[i:i + FAMILY_CAP] for i in range(0, len(order), FAMILY_CAP) if len(order[i:i + FAMILY_CAP]) >= 2]
     rng.shuffle(chunks)
     target = int(round(density * BATCH))
+    # the folds hold too few families to give every batch this density: concentrate them in the first n_dense batches
+    # (the "dense" batches, the ones evaluated), the others random
+    n_dense = max(1, min(n_batches, sum(len(c) for c in chunks) // max(target, 1)))
     batch_of, fill = {}, np.zeros(n_batches, int)
     k = 0
     for chunk in chunks:
-        open_batches = [b for b in range(n_batches) if fill[b] + len(chunk) <= target]
+        open_batches = [b for b in range(n_dense) if fill[b] + len(chunk) <= target]
         if not open_batches:
             break
         b = open_batches[k % len(open_batches)]
@@ -110,7 +113,7 @@ def make_batches(qidx, family_of, edges_of, density, rng):
         batch_of[q] = b
         fill[b] += 1
         b = (b + 1) % n_batches
-    return batch_of
+    return batch_of, n_dense
 
 
 def gate_table(oof_path):
@@ -135,6 +138,7 @@ def main():
     parser.add_argument("--top-parents", type=int, default=100)
     parser.add_argument("--precision", type=float, default=0.7)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--densities", default="d01,d09,d18", help="which of d01, d09, d18")
     args = parser.parse_args()
     out = paths.new_run_dir("batch")
     print("Run directory:", out, flush=True)
@@ -247,16 +251,23 @@ def main():
     report = ["# Batch propagation contexts", "", f"Gate: z gap >= {t} by the first candidate's source (pool / PubChem / generated; "
               f"top-1 precision >= {args.precision} at S1 weights).", ""]
     for name, density in DENSITIES.items():
-        batch_of = {}
+        if name not in args.densities.split(","):
+            continue
+        batch_of, dense = {}, {}
         for fold, block in queries.groupby("fold"):
             fold_family = {q: family_of[q] for q in block.qidx.astype(int) if q in family_of}
-            batch_of.update({q: (int(fold), b) for q, b in make_batches(block.qidx.astype(int), fold_family, edges_of, density, rng).items()})
+            assignment, n_dense = make_batches(block.qidx.astype(int), fold_family, edges_of, density, rng)
+            batch_of.update({q: (int(fold), b) for q, b in assignment.items()})
+            dense.update({q: b < n_dense for q, b in assignment.items()})
         queries["batch"] = [batch_of[int(q)][1] for q in queries.qidx]
+        queries["dense"] = [dense[int(q)] for q in queries.qidx]
         queries["has_relative"] = [any(batch_of.get(y) == batch_of[int(q)] for y in edges_of.get(int(q), ())) for q in queries.qidx]
-        queries[["qidx", "fold", "batch", "assigned", "has_relative"]].to_parquet(out / f"batches_{name}.parquet", index=False)
+        queries[["qidx", "fold", "batch", "dense", "assigned", "has_relative"]].to_parquet(out / f"batches_{name}.parquet", index=False)
         masks, extra, affected = [], [], []
         by_member = {m: g for m, g in preds.groupby("member")}
         for (fold, b), block in queries.groupby(["fold", "batch"]):
+            if not bool(block.dense.iloc[0]):   # only the dense batches are evaluated
+                continue
             members = block.qidx.astype(int).tolist()
             assigned = dict(zip(members, block.assigned))
             for x in members:
@@ -296,6 +307,7 @@ def main():
         masks = pd.DataFrame(masks, columns=["qidx", "scope", "official_key", "pool_id"])
         extra = pd.DataFrame(extra, columns=["qidx", "member", "rank", "official_key", "smiles", "mass"])
         affected = pd.DataFrame(affected, columns=["qidx", "analog", "parent", "candidate", "pubchem", "extra"])
+        affected = affected[affected.qidx.map(dense).astype(bool)].reset_index(drop=True)   # evaluate the dense batches only
         cand_keys = set(pair(pcc.qidx, pd.factorize(pcc.official_key)[0]).tolist()) if False else None   # PubChem masks are checked in train_m3
         del cand_keys
         masks.to_parquet(out / f"masks_{name}.parquet", index=False)
@@ -303,8 +315,8 @@ def main():
         affected.to_parquet(out / f"affected_{name}.parquet", index=False)
         any_aff = affected[["analog", "parent", "candidate", "extra"]].any(axis=1)
         report += [f"## {name}", "",
-                   f"- realised density (members with an in-batch one-edit relative): {queries.has_relative.mean():.4f} "
-                   f"(B queries {queries.has_relative[queries.view.eq('B')].mean():.4f})",
+                   f"- realised density (members with an in-batch one-edit relative), dense batches: {queries.has_relative[queries.dense].mean():.4f} "
+                   f"(B queries {queries.has_relative[queries.dense & queries.view.eq('B')].mean():.4f}; {int(queries.dense.sum()):,} queries in dense batches)",
                    f"- affected queries: {int(any_aff.sum()):,} ({any_aff.mean():.4f}); analogs masked {int(affected.analog.sum()):,}, parents masked "
                    f"{int(affected.parent.sum()):,}, pool candidates masked {int(affected.candidate.sum()):,}, extra parents {int(affected.extra.sum()):,} "
                    f"(rows {len(extra):,})", ""]
