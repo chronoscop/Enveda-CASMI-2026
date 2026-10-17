@@ -316,4 +316,5 @@ def load_fragforward(run_dir, device, weights="best.pt"):
     model = FragForward(ckpt["n_extra"], ckpt["dim"], ckpt["layers"], ckpt["frag_dim"], ckpt["hidden"], ckpt["dropout"],
                         ckpt["null_prior"], null_tau=ckpt["null_tau"]).to(device)
     model.load_state_dict(ckpt["model"])
+    model.support = ckpt.get("support", "v1")   # its fragment support (chem/fragments.fragment_sets; v2 since 2026-10-17)
     return model.eval()

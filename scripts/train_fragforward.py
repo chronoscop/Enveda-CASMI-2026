@@ -21,6 +21,7 @@ Outputs runs/ffwd_<UTC>/: best.pt, last.pt (every epoch; --resume continues it),
 """
 import argparse
 import concurrent.futures
+import functools
 import hashlib
 import json
 import math
@@ -47,16 +48,18 @@ from train_m2 import dev_components
 M1_RUN = "runs/m1_20261011T042236Z"
 
 
-def fragment_flat(pool_name, ids, smiles, workers):
-    """FragmentStore.flatten arrays of the pool structures ids (sorted), cached by the id set."""
+def fragment_flat(pool_name, ids, smiles, workers, support="v1"):
+    """FragmentStore.flatten arrays of the pool structures ids (sorted), cached by the id set (and the support, v2 since
+    2026-10-17: chem/fragments.fragment_sets(support=))."""
     ids = np.asarray(ids, np.int64)
-    cache = (paths.repo_root() / "artifacts" / "fragment_sets" / f"{pool_name}_{hashlib.sha256(ids.tobytes()).hexdigest()[:16]}.npz")
+    tag = "" if support == "v1" else f"_{support}"
+    cache = (paths.repo_root() / "artifacts" / "fragment_sets" / f"{pool_name}_{hashlib.sha256(ids.tobytes()).hexdigest()[:16]}{tag}.npz")
     if cache.is_file():
         z = np.load(cache)
         return z["n_frag"], z["sizes"], z["atoms"], z["counts"]
     limit_child_threads()
     with concurrent.futures.ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as ex:
-        flat = FragmentStore.flatten(list(ex.map(fragment_sets, smiles[ids].tolist(), chunksize=500)))
+        flat = FragmentStore.flatten(list(ex.map(functools.partial(fragment_sets, support=support), smiles[ids].tolist(), chunksize=500)))
     cache.parent.mkdir(parents=True, exist_ok=True)
     np.savez(cache.with_suffix(".tmp.npz"), n_frag=flat[0], sizes=flat[1], atoms=flat[2], counts=flat[3])
     cache.with_suffix(".tmp.npz").rename(cache)
@@ -149,6 +152,8 @@ def main():
     parser.add_argument("--epochs", type=int, default=8)
     parser.add_argument("--min-explained", type=float, default=0.5)
     parser.add_argument("--max-peaks", type=int, default=64, help="most intense peaks kept per spectrum (as the scorer)")
+    parser.add_argument("--support", default="v1", choices=["v1", "v2"], help="the pieces (v1) or v2: also structure-permitted losses "
+                        "and third cuts (chem/fragments.fragment_sets, 2026-10-17)")
     parser.add_argument("--dev-max", type=int, default=5000)
     parser.add_argument("--dev-decoys", type=int, default=49)
     parser.add_argument("--max-steps", type=int, default=0)
@@ -228,7 +233,7 @@ def main():
     t_frag = time.monotonic()
     smiles = pool.output_smiles.to_numpy()
     library = np.unique(lib_pool[lib_pool >= 0])
-    lib_flat = fragment_flat(dirs["pool"].name, library, smiles, args.workers)
+    lib_flat = fragment_flat(dirs["pool"].name, library, smiles, args.workers, args.support)
     has_pieces = np.zeros(len(pool), bool)
     has_pieces[library] = lib_flat[0] > 0
     usable &= has_pieces[np.maximum(structure, 0)]
@@ -257,7 +262,7 @@ def main():
     own = np.unique(structure[np.concatenate([train_idx, dev_idx])])
     decoys_all = np.union1d(np.unique(dev_dec[dev_ok].cpu().numpy()), decoy_ids)   # dev isomers (+ the fine-tune's decoys)
     extra = np.setdiff1d(decoys_all, library)
-    extra_flat = fragment_flat(dirs["pool"].name, extra, smiles, args.workers)
+    extra_flat = fragment_flat(dirs["pool"].name, extra, smiles, args.workers, args.support)
     used_lib = np.union1d(own, np.intersect1d(decoys_all, library))
     flat = FragmentStore.subset(lib_flat, np.searchsorted(library, used_lib))
     flat = tuple(np.concatenate([a, b]) for a, b in zip(flat, extra_flat))
@@ -271,7 +276,7 @@ def main():
         limit_child_threads()
         with concurrent.futures.ProcessPoolExecutor(max_workers=args.workers, mp_context=multiprocessing.get_context("spawn")) as ex:
             rel_graphs = list(ex.map(featurize, rel_smiles.tolist(), chunksize=500))
-            rel_flat = FragmentStore.flatten(list(ex.map(fragment_sets, rel_smiles.tolist(), chunksize=500)))
+            rel_flat = FragmentStore.flatten(list(ex.map(functools.partial(fragment_sets, support=args.support), rel_smiles.tolist(), chunksize=500)))
         flat = tuple(np.concatenate([a, b]) for a, b in zip(flat, rel_flat))
         compact[len(pool):] = len(order) + np.arange(len(rel_used))
         print(f"made-up relatives on the GPU: {len(rel_used):,}", flush=True)
@@ -414,7 +419,7 @@ def main():
         improved = metric > best or args.all_structures
         if improved:
             best = metric
-            torch.save({"model": model.state_dict(), "epoch": epoch, "encoder": "fragfwd", **settings}, out / "best.pt")
+            torch.save({"model": model.state_dict(), "epoch": epoch, "encoder": "fragfwd", "support": args.support, **settings}, out / "best.pt")
         torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(), "history": history,
                     "best": best, "step": step, "epoch": epoch}, out / "last.pt")
         (out / "history.json").write_text(json.dumps(history, indent=1), encoding="utf-8")

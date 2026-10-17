@@ -105,3 +105,18 @@ def test_score_many_in_calls_matches_one_call():
     assert [len(ll) for ll, _ in parts] == [len(ll) for ll, _ in whole] == [5, 3, 0]
     for (ll_a, m_a), (ll_b, m_b) in zip(whole, parts):
         assert np.allclose(ll_a, ll_b, atol=1e-5) and np.allclose(m_a, m_b, atol=1e-6)
+
+
+def test_fragment_support_v2_extends_v1():
+    from casmi.chem.decompose import INDEX
+    smiles = "COc1cc(C=CC(=O)OC2OC(CO)C(O)C(O)C2O)ccc1O"   # a glucosyl ester with a methoxy group and hydroxyls
+    a1, o1, c1 = fragment_sets(smiles)
+    a2, o2, c2 = fragment_sets(smiles, support="v2")
+    k = len(o1) - 1
+    assert np.array_equal(o2[:k + 1], o1) and np.array_equal(a2[:len(a1)], a1) and np.array_equal(c2[:k], c1)
+    assert len(o2) - 1 > k and (c2 >= 0).all()
+    first = a2[o2[k]:o2[k + 1]]   # the first secondary entry: the whole molecule after its first permitted loss, H2O
+    assert len(first) == int(a1.max()) + 1
+    assert c2[k][INDEX["O"]] == smiles.count("O") - 1
+    with pytest.raises(ValueError):
+        fragment_sets(smiles, support="v3")

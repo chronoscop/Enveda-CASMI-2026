@@ -182,8 +182,8 @@ def _structure_input(task):
     """(featurized graph, fragment set) or the graph alone of a SMILES (module level: worker processes pickle it by name)."""
     from ..chem.fragments import fragment_sets
     from ..models.graph import featurize
-    smiles, frag = task
-    return (featurize(smiles), fragment_sets(smiles)) if frag else featurize(smiles)
+    smiles, frag = task   # frag: False, True (pieces v1) or a FragForward support name
+    return (featurize(smiles), fragment_sets(smiles, support=frag if isinstance(frag, str) else "v1")) if frag else featurize(smiles)
 
 
 def forward_candidate_scores(scorer, candidates, molecule_rows, curated, adducts, cond, pool, extra, fingerprints, group=16, workers=0):
@@ -201,7 +201,7 @@ def forward_candidate_scores(scorer, candidates, molecule_rows, curated, adducts
     kind = getattr(scorer.model, "encoder_kind", "mlp")
     gnn = kind in ("gnn", "gnnfrag", "fragfwd")
     if gnn:   # graph encoder: structures from their SMILES (with their fragment sets for the fragment route / FragForward)
-        frag = kind in ("gnnfrag", "fragfwd")
+        frag = getattr(scorer.model, "support", "v1") if kind == "fragfwd" else kind == "gnnfrag"
         smiles = [pool.output_smiles.to_numpy()] + [e.output_smiles.to_numpy() for e in extra]
         graphs = {}
         if workers > 1 and len(candidates):

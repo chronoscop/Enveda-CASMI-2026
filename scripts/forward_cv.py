@@ -52,8 +52,8 @@ def encoder_of(run):
 
 def structure_input(task):
     """(featurized graph, fragment set) or the graph alone: what the gnn encoders take per structure."""
-    smiles, frag = task
-    return (featurize(smiles), fragment_sets(smiles)) if frag else featurize(smiles)
+    smiles, frag = task   # frag: False, True (pieces v1) or a FragForward support name
+    return (featurize(smiles), fragment_sets(smiles, support=frag if isinstance(frag, str) else "v1")) if frag else featurize(smiles)
 
 
 def main():
@@ -124,6 +124,11 @@ def main():
         raise SystemExit(f"Fold models mix encoders: {kinds}")
     gnn = bool(kinds & {"gnn", "gnnfrag", "fragfwd", "contrastive"})
     frag = bool(kinds & {"gnnfrag", "fragfwd"})
+    if kinds == {"fragfwd"}:   # the fold models' fragment support (train_fragforward.py --support; v1 before 2026-10-17)
+        supports = {read_json(Path(r) / "config.json").get("support", "v1") for r in models.values()}
+        if len(supports) != 1:
+            raise SystemExit(f"Fold models mix fragment supports: {supports}")
+        frag = supports.pop()
     pool = pd.read_parquet(dirs["pool"] / "pool.parquet", columns=["formula", "output_smiles"])
     pool_bits = None if gnn or args.base else unpack_fingerprints(np.load(dirs["pool"] / "ecfp4_2048.npy"), np.load(dirs["pool"] / "maccs167.npy"))   # host memory
     pool_formula, pool_smiles = pool.formula.to_numpy(), pool.output_smiles.to_numpy()
