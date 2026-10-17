@@ -47,6 +47,9 @@ def main():
                         "popularity_split block; export_popularity_dataset.py --split-table)")
     parser.add_argument("--accelerator", default="none", choices=["none", "NvidiaTeslaT4"],
                         help="Kaggle machine shape; T4 runs M2 and the forward models on the GPU")
+    parser.add_argument("--probe", help="leaderboard probe (an experiment approved by the user, never a final submission; "
+                        'docs/experiments.md): JSON passed to run(probe=...), e.g. {"statistic": "world", "threshold": 25}; '
+                        "give the probe its own --kernel-title and --out")
     args = parser.parse_args()
     package = ROOT / "src" / "casmi"
     sources = {str(p.relative_to(package)).replace("\\", "/"): p.read_text(encoding="utf-8")
@@ -85,9 +88,9 @@ def main():
             path.write_text(text, encoding="utf-8")
         sys.path.insert(0, str(PKG))
         """),
-        code_cell("""
+        code_cell(f"""
         from casmi.submission.v3 import run
-        SUMMARY = run(BUNDLE_DIR, DATA_DIR)
+        SUMMARY = run(BUNDLE_DIR, DATA_DIR{", probe=" + repr(json.loads(args.probe)) if args.probe else ""})
         SUMMARY
         """),
     ]

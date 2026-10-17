@@ -260,8 +260,27 @@ def validate_submission(submission, test, top_k=25):
     return {"rows": int(len(submission)), "mean_guesses": round(float(counts.mean()), 2)}
 
 
+def probe_value(probe, ranked, ranked_keys, config, popularity_dir=None):
+    """The aggregate statistic of a leaderboard probe over the whole test (docs/experiments.md, 2026-10-17 05:00 row; an
+    experiment approved by the user, never a final submission): "class1_share" = share of molecules whose best library
+    similarity is >= probe["sim"] (default 0.8); "world" = median PubChem deposit count of the top-1 candidate over molecules
+    with best library similarity < probe["sim"] (default 0.7) and a non-generated top-1."""
+    s = ranked.top1_library_sim.to_numpy(np.float64)
+    if probe["statistic"] == "class1_share":
+        return float(np.mean(s >= probe.get("sim", 0.8)))
+    if probe["statistic"] == "world":
+        from ..chem.popularity import Popularity
+        table = Popularity(find_popularity(config["popularity"], popularity_dir))
+        top1 = np.asarray([ranked_keys[m][0] if ranked_keys[m] else "" for m in ranked.molecule_id], dtype=object)
+        n_sid = table.lookup(top1)[:, 0].astype(np.float64)
+        generated = ranked.top1_generated.to_numpy(bool) if "top1_generated" in ranked else np.zeros(len(ranked), bool)
+        keep = (s < probe.get("sim", 0.7)) & ~generated
+        return float(np.median(n_sid[keep])) if keep.any() else 0.0
+    raise ValueError(f"unknown probe statistic {probe['statistic']!r}")
+
+
 def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tmp/casmi_work", top_k=25,
-        threads=None, mask_test_structures=False, mask_test_pool=False, pubchem_dir=None, popularity_dir=None):
+        threads=None, mask_test_structures=False, mask_test_pool=False, pubchem_dir=None, popularity_dir=None, probe=None):
     import numba
     timings, started = {}, time.monotonic()
     out_dir, work = Path(out_dir), Path(work_dir)
@@ -502,6 +521,12 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
         records.append(record)
     timings["ranking_seconds"] = round(time.monotonic() - t, 1)
     ranked = pd.DataFrame(records)
+    if probe:   # leaderboard probe (experiment only): the normal lists when the statistic is on the "normal" side, else reversed
+        value = probe_value(probe, ranked, ranked_keys, config, popularity_dir)
+        normal = value > probe["threshold"] if probe.get("normal_if", "above") == "above" else value <= probe["threshold"]
+        if not normal:
+            ranked["smiles"] = [";".join(s.split(";")[::-1]) for s in ranked.smiles]
+        print(f"probe {probe['statistic']}: value {value:.4f}, threshold {probe['threshold']}, normal output {normal}", flush=True)
     submission = ranked[["molecule_id", "smiles"]]
     report = validate_submission(submission, test, top_k)
     submission.to_csv(out_dir / "submission.csv", index=False)
