@@ -83,3 +83,25 @@ def test_detail_many_matches_score_many():
     w, _, _, support, _ = details[0][0]
     peak = int(np.argmin(np.abs(np.sort(spectra[0][0]) - benzoyl)))
     assert support[0, peak] and not support[1, peak]
+
+
+def test_score_many_in_calls_matches_one_call():
+    from rdkit import Chem
+    from rdkit.Chem.rdMolDescriptors import CalcMolFormula
+    from casmi.models.fragforward import FragForwardScorer
+    torch.manual_seed(0)
+    model = FragForward(n_extra=15 + 3, dim=32, layers=2, frag_dim=16, hidden=32).eval()
+    smiles = SMILES + ["OC(=O)CCc1ccc(O)cc1", "CN(C)CCOC(=O)C"]
+    structs = [(featurize(s), fragment_sets(s)) for s in smiles]
+    formulas = [CalcMolFormula(Chem.MolFromSmiles(s)) for s in smiles]
+    rng = np.random.default_rng(1)
+    spectra = [(np.sort(rng.uniform(40, 160, 10)), rng.uniform(5, 100, 10), 200.0, "[M+H]+", rng.normal(size=3)) for _ in range(2)]
+    items = [(structs, formulas, spectra), (structs[2:], formulas[2:], spectra[:1]), ([], [], spectra)]
+    whole = FragForwardScorer(model, torch.device("cpu")).score_many(items)
+    small = FragForwardScorer(model, torch.device("cpu"), max_call_pieces=25)
+    calls = small._calls(items)
+    assert len(calls) > 2 and all(b >= a for call in calls for _, a, b in call)
+    parts = small.score_many(items)
+    assert [len(ll) for ll, _ in parts] == [len(ll) for ll, _ in whole] == [5, 3, 0]
+    for (ll_a, m_a), (ll_b, m_b) in zip(whole, parts):
+        assert np.allclose(ll_a, ll_b, atol=1e-5) and np.allclose(m_a, m_b, atol=1e-6)

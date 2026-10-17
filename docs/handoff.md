@@ -1,8 +1,23 @@
-# 交接：当前状态与下一步（最新：2026-10-16 12:30 UTC = 亚利桑那 05:30，见第 0 节）
+# 交接：当前状态与下一步（最新：2026-10-17 01:15 UTC = 亚利桑那 10-16 18:15，见第 0 节）
 
 新会话先读：`CLAUDE.md` → 本文 → `docs/experiments.md`（全部实验数字）→ `docs/plan.md`（重点 §5、§9），以及 Claude 的记忆目录。用户在亚利桑那（UTC−7，无夏令时），日志和 pod 用 UTC。
 
 ## 0. 最新状态（2026-10-14 23:30 UTC = 亚利桑那 16:30；先读这一节，下面各节是此前的记录）
+
+**2026-10-16 白天到夜里（亚利桑那）——以这一段为准，下面的旧段落只作背景**（数字都在 experiments.md 10-16 / 10-17 各行，台账同）
+- **LB**：v16 **0.425**（最好；v15 0.418，读法内）。榜首 0.495，第 20 名 0.456。
+- **知名度世界改判（第三十三节）**：主格 S1 × dpm → **S1 × dm**（dpm 下界放宽到 −0.01）。依据：Enveda 示例 PubChem 存放中位 470，dpm 参照只有 8。
+- **v17 = v16 − `--popularity-weights`（popw_off）+ `--popularity-split`**（PubChem 存放者类别：vend_bio / vend / lit / db / screen 的不同来源数；spec、own、54 个审计出的有谱代理永不当特征；`artifacts/pubchem_popularity_split/9e71507dfb34b1e4`）。对 v16：主格 +0.0387（+0.0358..+0.0414），dpm −0.0086，A_np −0.011（用户 10-16 13:05 拍板选 A：A 门记录在案的例外），B_tims_np +0.152。干净切片（答案无谱库 / 代理登记）显示拆分对测试只值约 +0.002–0.003。最终模型 `runs/m3_20261016T213118Z{,_2,_3}`（种子 2 / 1 / 0；带 OOF），打包 `outputs/bundles/casmi-v3-v17`；拆分表单独成 Kaggle 数据集 `chronoscop/casmi-pubchem-popularity-split`（CLI 默认跳过子目录，所以不放进知名度数据集的 split/）。
+- **v17 提交步骤**（handoff 下文命令清单）：等价性检查（`runs/logs/v17_eq_m3.log`，21 进程）与干跑（`v17_dryrun.log`、`v17_stress.log`）并行 → `kaggle datasets version -p outputs/bundles/casmi-v3-v17` → `build_submission.py --bundle outputs/bundles/casmi-v3-v17 --pubchem-dataset chronoscop/casmi-pubchem-index --popularity-dataset chronoscop/casmi-pubchem-popularity --popularity-split-dataset chronoscop/casmi-pubchem-popularity-split --accelerator NvidiaTeslaT4` → `kernels push -p build --accelerator NvidiaTeslaT4` → 等价性检查 ≥ 99% 且 Kaggle 输出与本地干跑一致后再 `competitions submit`。最终两份：主 = v17，副 = v16 原样（对冲知名度世界）。v17 公榜读法已事先登记（≥ 0.445 与热门世界一致；0.405–0.445 看不出；< 0.39 查 bug）。
+- **提交路径修正（10-16）**：`m3_orders(..., workers)`——推理的类似物特征原来单核（Kaggle 上也是），现在用线程数个进程，值不变（单元测试）。
+- **关闭**：第①类拆解（timsTOF 第①类切片已 ≈ 0.94）；"出名 PubChem 候选保底"后处理（v15 上主格 −0.0046）。**暂缓 → 今晚在跑**：k_p 200。
+- **整夜队列 `scripts/chains/night_1017.sh`（screen night，17:46 起）**：离子先验表（`scripts/build_ion_prior.py`，`artifacts/ion_prior/725ae4b87760ccab`；负离子留出 AUC 0.90–0.91，正离子 0.81–0.86）→ arm ion_pol → v17 掩码压测 → 打包结束后 k_p 200 追加 + 三个正向模型后台重打分 → arm ion_add（+ 离子形态）→ k_p 200 碎片 + arm → 条件步骤（离子变体择优、与 k_p 200 组合、过了才训练 v18 候选最终模型 `v18f_m3_s*`）。日志 `runs/logs/night_1017.log`、`<arm>_scenario.log`。**队列跑完而用户没醒：按结果自己安排下一步，不停机。** **注意**：第 ⑦ 步的自动判断用旧判据（"All checks pass"），离子先验的判据 01:40 UTC 已改为以 Enveda 视图为主（experiments.md 该行）——ion_pol / ion_add 出表时手动按新判据判，与自动逻辑不一致就在第 ⑦ 步之前停掉队列、手动跑组合 / 最终模型（运行中的 bash 脚本不能改）。
+- **Fable 第三十四节（第二十四轮）**：第 1 条前提不成立——Kaggle 不给看评分运行（隐藏测试）的日志 / 诊断文件，只有分数；要量隐藏测试的输入分布只能走公榜探测（用户已同意做实验）。探测清单按价值：maxT / 第①类份额、候选知名度（世界）、正负模式比例、家族密度。第 7 条：**第二份提交改押 X3 轴（用户 10-16 18:35 同意）** = 主份配置去掉 `--x3`；v17-noX3 的 CV arm 排在整夜队列后（screen nox3）。**探测实验（用户同意，不限数量，每天 5 次）**：v17 出分后按清单逐个做，各自事先登记。8 周顺序：离子模式 → 测试输入测量（探测）→ 家族特征（FragForward 认近亲、候选特征、三档批密度验证）→ LLM 探针（半天，条件准确率 ≥ 0.6 才继续）→ 集成稳健性。
+- **家族传播前提**：Enveda np-examples 0.172 有 Tanimoto ≥ 0.7 近亲（随机 COCONUT 0.05–0.07）；CV 上限探针 `scripts/probes/family_propagation.py` 在跑 → 数字补进 `docs/fable_prompt_round24.md`（问题：离子先验怎么判、家族传播怎么在 CV 验证、开源 LLM 先验、B_clean 是否升门、notebook 内按测试分布自适应、两份对冲轴）→ 交用户转发 Fable。
+- **公榜探测实验（用户 10-16 18:10 拍板做，作为实验、不作为最终提交；用户自己在记忆 no-public-lb-tuning 里补规则）**：v17 原样出分后做。探测 1 = 热门 / 冷门世界（谱库无强匹配的分子里 v17 第一名候选的 PubChem 存放中位数，阈值 = CV 在 dm 与 dpm 下的中点；热门 → 维持主 v17 / 副 v16，冷门 → 主尺子回 dpm、主份换冷门版）；探测 2 = 第①类占比（谱库强匹配比例按 CV 各类命中率换算 f1，阈值 0.25）；可选探测 3 = 两种模式都测到的比例或家族密度。编码：整份测试上算统计量，过阈值输出正常结果，否则输出明显降级的结果（候选倒序），一次一比特。事先：CV 上标定（两个世界、不同类别比例下的取值，分不开就不做）→ 登记统计量 / 阈值 / 对应决策 → 用户确认 → 提交。
+- **私榜稳健性**：压测集 `runs/stress/data`（`scripts/stress_test_set.py`：稀有官方加合物、12–16 张谱、只有负离子、> 950 Da、单峰 / 空谱）；v17 干跑 + 掩码干跑。
+- **待做的工程**：离子先验进提交端（v3 现场算描述符 + 最终模型进打包 + 等价检查）只在 CV 过了之后；本地提交（b3441cc、bdc4519 已推；之后的改动待提交、请用户 push）。
+- **教训（10-16）**：打包 / 检查 / 干跑也要先看并行度、独立步骤并行跑，心跳带低利用率报警；但报警只是让我查原因，短暂的单线程启动期不用填；杀 screen 里链条的父进程会连带挂断子进程（丢过一次 31 分钟的等价检查）。
 
 **2026-10-16 夜（亚利桑那 10-15 23:00 – 10-16 05:30，用户授权全权）——以这一段为准**（数字都在 experiments.md 10-16 各行，台账同）
 - LB：v15 **0.418**（最好；`runs/m3_20261015T104126Z` + 两种子），v14 0.410；公开平台 0.44–0.451，榜首 0.48。用户约定：第①②类优先，第③类压轴但不拿①②换；**调超参数留到最后**（hp_probe 已撤并删除）。

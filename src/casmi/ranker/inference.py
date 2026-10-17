@@ -88,7 +88,7 @@ def fragment_candidate_scores(candidates, molecule_rows, curated, adducts, smile
 
 
 def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward=None, forward2=None, popularity=None,
-              fragments=None, reference=None, x3=False, forward3=None, family=None, structure_prior=None):
+              fragments=None, reference=None, x3=False, forward3=None, family=None, structure_prior=None, workers=1):
     """Ranked pool ids per query (list aligned with queries.qidx) and the feature table. forward / forward2: (ll, cosine)
     arrays aligned with candidates (models/forward.py ForwardScorer) when the ranker uses FORWARD_FEATURES (fwd_*) /
     the second forward model's gfwd_* features; popularity: [len(candidates), 3] PubChem counts (POPULARITY_FEATURES);
@@ -96,8 +96,8 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward
     (identity evidence from other-instrument references only, features.apply_x3); forward3: (ll, matched probability) of the
     fragment-level model (models/fragforward.FragForwardScorer) for its ffwd_* features; family: family_counts() of the
     candidates (FAMILY_FEATURES); structure_prior: NP-likeness of each candidate's structure (chem/np_likeness.py) for
-    STRUCTURE_PRIOR_FEATURES."""
-    features = build_features(queries, candidates, analogs, pool, ecfp, m2, log=lambda *a, **k: None)
+    STRUCTURE_PRIOR_FEATURES; workers: processes for the analog features (build_features; same values as one process)."""
+    features = build_features(queries, candidates, analogs, pool, ecfp, m2, log=lambda *a, **k: None, workers=workers)
     if forward is not None:
         add_forward_features(features, *forward)
     if forward2 is not None:

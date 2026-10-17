@@ -65,6 +65,11 @@ POPULARITY_SPLIT_FEATURES = ["pop_src", "pop_vbio", "pop_vend", "pop_lit", "pop_
 # A structure prior computed from each candidate's structure alone (allowed with safeguards since 2026-10-12: read on the B
 # and E views separately; review section 30): the RDKit natural-product-likeness score (Ertl et al. 2008, Contrib NP_Score).
 STRUCTURE_PRIOR_FEATURES = ["sp_np", "sp_np_rank", "sp_np_gap"]
+# The ionization-mode prior (train_m3.py --ion-prior; scripts/build_ion_prior.py, since 2026-10-17): Enveda measures every
+# molecule in both ionisation modes, so which modes / ion forms a query was observed in says something about its chemistry
+# (acids in negative mode, basic amines in positive). ion_ll is the log-likelihood of the query's observed pattern under the
+# candidate structure's predicted propensities; its gap and rank within the query; the negative / positive propensities.
+ION_FEATURES = ["ion_ll", "ion_gap", "ion_rank", "ion_pneg", "ion_ppos"]
 # The known-or-novel discriminator (review section 31, 1(b); scripts/probes/novelty_probe.py): the query-level probabilities
 # that the answer is a pool, a PubChem or a generated candidate, and the probability of each row's own source.
 NOVELTY_FEATURES = ["nov_pool", "nov_pc", "nov_gen", "nov_own"]
@@ -276,6 +281,25 @@ def add_popularity_features(f, counts):
     f["pop_rank"] = grouped.rank(ascending=False, method="min").astype(np.float32).to_numpy()
     by_source = score.groupby([f.qidx.to_numpy(), f.pubchem.to_numpy(), f.generated.to_numpy()], sort=False)
     f["pop_rank_src"] = by_source.rank(ascending=False, method="min").astype(np.float32).to_numpy()
+    return f
+
+
+def add_ion_features(f, probs, observed):
+    """Add ION_FEATURES; probs / observed: {target: per-row propensity of the row's structure (NaN when unknown) / whether
+    the row's query was observed in that mode or ion form}, same targets (scripts/build_ion_prior.py TARGETS, with
+    "neg" and "pos" among them)."""
+    ll = np.zeros(len(f))
+    for target, p in probs.items():
+        p = np.clip(np.asarray(p, np.float64), 1e-3, 1 - 1e-3)
+        o = np.asarray(observed[target], bool)
+        ll += np.where(o, np.log(p), np.log1p(-p))
+    score = pd.Series(ll, index=f.index)
+    grouped = score.groupby(f.qidx.to_numpy(), sort=False)
+    f["ion_ll"] = score.astype(np.float32).to_numpy()
+    f["ion_gap"] = (grouped.transform("max") - score).astype(np.float32).to_numpy()
+    f["ion_rank"] = grouped.rank(ascending=False, method="min").astype(np.float32).to_numpy()
+    f["ion_pneg"] = np.asarray(probs["neg"], np.float32)
+    f["ion_ppos"] = np.asarray(probs["pos"], np.float32)
     return f
 
 

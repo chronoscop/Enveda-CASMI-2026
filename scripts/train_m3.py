@@ -41,9 +41,9 @@ from casmi.chem.pool import load_pool
 from casmi.evaluation.views import SELECT_F1, SELECT_F2, SELECT_F3, attach_density, markdown, markdown_paired, paired, report
 from casmi.data.library import Library
 from casmi.ranker.features import (CONSENSUS_BASES, CONSENSUS_FEATURES, FEATURES, FORWARD_FEATURES, FRAGMENT_FEATURES,
-                                   FAMILY_FEATURES, GENERATED_FEATURES, GEN_PARENT_FEATURES, MATCH_FEATURES, NOVELTY_FEATURES, POPULARITY_FEATURES, POPULARITY_SPLIT_FEATURES, PUBCHEM_FEATURES, REFERENCE_FEATURES, SOURCE_FEATURES, STRUCTURE_PRIOR_FEATURES, X3_DROPPED,
+                                   FAMILY_FEATURES, GENERATED_FEATURES, GEN_PARENT_FEATURES, ION_FEATURES, MATCH_FEATURES, NOVELTY_FEATURES, POPULARITY_FEATURES, POPULARITY_SPLIT_FEATURES, PUBCHEM_FEATURES, REFERENCE_FEATURES, SOURCE_FEATURES, STRUCTURE_PRIOR_FEATURES, X3_DROPPED,
                                    add_consensus_features, add_family_features, add_forward_features, add_fragment_features, add_popularity_features,
-                                   add_novelty_features, add_reference_features, add_source_features, add_structure_prior_features, apply_x3,
+                                   add_ion_features, add_novelty_features, add_reference_features, add_source_features, add_structure_prior_features, apply_x3,
                                    build_features,
                                    forward_feature_names)
 from casmi.ranker.pubchem import (AX_OFFSET, GEN_TWIN_OFFSET, TWIN_OFFSET, class1_twins, extended_pool, merge_candidates,
@@ -336,6 +336,9 @@ def main():
     parser.add_argument("--blend-m3", help="with --reuse-m3: a second M3 run whose fold models score the same candidates (its own "
                         "feature list); the two scores are z-scored within the query and added")
     parser.add_argument("--structure-prior", help="NP-likeness table (scripts/structure_prior.py): adds STRUCTURE_PRIOR_FEATURES")
+    parser.add_argument("--ion-prior", help="ionization-mode prior (scripts/build_ion_prior.py): adds ION_FEATURES (polarity)")
+    parser.add_argument("--ion-adducts", action="store_true", help="with --ion-prior: the observed ion forms join the polarity "
+                        "in ion_ll ([M-H]-, [M+CH2O2-H]-, [M+H]+, [M+Na]+, [M+NH4]+)")
     parser.add_argument("--novelty", help="known-or-novel probabilities per view instance (scripts/probes/novelty_probe.py proba.parquet): "
                         "adds NOVELTY_FEATURES")
     parser.add_argument("--dump-features", help="write the assembled evidence columns of every candidate row to this parquet (probes)")
@@ -349,7 +352,7 @@ def main():
     dropped = [f for f in args.drop_features.split(",") if f]
     unknown = sorted(set(dropped) - set(FEATURES) - set(FORWARD_FEATURES) - set(forward_feature_names("gfwd")) - set(POPULARITY_FEATURES)
                      - set(POPULARITY_SPLIT_FEATURES) - set(FRAGMENT_FEATURES) - set(REFERENCE_FEATURES) - set(CONSENSUS_FEATURES) - set(SOURCE_FEATURES)
-                     - set(MATCH_FEATURES) - set(STRUCTURE_PRIOR_FEATURES) - set(NOVELTY_FEATURES))
+                     - set(MATCH_FEATURES) - set(STRUCTURE_PRIOR_FEATURES) - set(NOVELTY_FEATURES) - set(ION_FEATURES))
     if unknown:
         raise SystemExit(f"Unknown features: {unknown}")
     pi = args.pi if args.pubchem else 0.0
@@ -373,6 +376,8 @@ def main():
         used += [f for f in names if f not in dropped]
     if args.structure_prior:
         used += [f for f in STRUCTURE_PRIOR_FEATURES if f not in dropped]
+    if args.ion_prior:
+        used += [f for f in ION_FEATURES if f not in dropped]
     if args.novelty:
         used += [f for f in NOVELTY_FEATURES if f not in dropped]
     if args.fragments:
@@ -518,7 +523,7 @@ def main():
     features = pd.read_parquet(cache) if cache.is_file() and not args.sample_queries else None
     late = (set(all_forward) | set(POPULARITY_FEATURES) | set(POPULARITY_SPLIT_FEATURES) | set(FRAGMENT_FEATURES) | set(REFERENCE_FEATURES) | set(CONSENSUS_FEATURES)
             | set(SOURCE_FEATURES) | set(MATCH_FEATURES) | set(GEN_PARENT_FEATURES) | set(FAMILY_FEATURES)
-            | set(STRUCTURE_PRIOR_FEATURES) | set(NOVELTY_FEATURES))   # these join after the cache
+            | set(STRUCTURE_PRIOR_FEATURES) | set(NOVELTY_FEATURES) | set(ION_FEATURES))   # these join after the cache
     cached_features = [f for f in used if f not in late]
     if features is not None and not set(cached_features) <= set(features.columns):
         log("Feature cache lacks", sorted(set(cached_features) - set(features.columns)), "- recomputing:", cache)
@@ -639,6 +644,25 @@ def main():
         log(f"Structure prior ({Path(args.structure_prior).name}): scored {np.isfinite(np_score).mean():.4f} of {len(features):,} rows")
         prior = sp_keys = np_score = None
         stage("structure prior")
+    if args.ion_prior:   # ionization-mode prior: each row's structure under its query's fold model, and the query's observed pattern
+        ion_dir = Path(args.ion_prior)
+        targets = ["neg", "pos"] + (["mh_neg", "fa", "mh_pos", "na", "nh4"] if args.ion_adducts else [])
+        table = pd.read_parquet(ion_dir / "probs.parquet", columns=["official_key"] + [f"p_{t}_f{k}" for t in targets for k in range(5)])
+        table = table.drop_duplicates("official_key").set_index("official_key")
+        ion_keys = np.concatenate([pool.official_key.to_numpy(dtype=object)]
+                                  + ([structures.official_key.to_numpy(dtype=object)] if pc_run is not None else [])
+                                  + ([gen_structures.official_key.to_numpy(dtype=object)] if gen_run is not None else []))
+        ids, inverse = np.unique(features.pool_id.to_numpy(np.int64), return_inverse=True)
+        row_fold = queries.set_index("qidx").fold.reindex(features.qidx).to_numpy().astype(np.int64)   # the row's query fold
+        probs = {t: table[[f"p_{t}_f{k}" for k in range(5)]].reindex(ion_keys[ids]).to_numpy(np.float32)[inverse, row_fold] for t in targets}
+        observed_q = pd.read_parquet(ion_dir / "queries.parquet").set_index("query_id")
+        row_query = queries.set_index("qidx").query_id.reindex(features.qidx).to_numpy(dtype=object)
+        observed = {t: observed_q[f"obs_{t}"].reindex(row_query).fillna(False).to_numpy(bool) for t in targets}
+        add_ion_features(features, probs, observed)
+        log(f"Ion prior ({ion_dir.name}, targets {targets}): rows with a propensity {np.isfinite(probs['neg']).mean():.4f}; queries "
+            f"observed negative {observed_q.obs_neg.mean():.3f}")
+        table = ion_keys = probs = observed = observed_q = row_query = row_fold = None
+        stage("ion prior")
     if args.novelty:   # the known-or-novel discriminator's out-of-fold probabilities per view instance
         nov = pd.read_parquet(args.novelty)
         nov.columns = [int(c) for c in nov.columns]
@@ -864,6 +888,7 @@ def main():
                                                          **({"run3": forward_runs[2]} if len(forward_runs) > 2 else {})}
                                                         if forward_runs else None),
                                             "popularity": args.popularity, "popularity_split": args.popularity_split,
+                                            "ion_prior": args.ion_prior, "ion_adducts": bool(args.ion_adducts),
                                             "fragments": args.fragments, "reference": args.reference,
                                             "reference_predict": args.reference_predict, "match_features": bool(args.match_features), "x3": bool(args.x3), "seed": args.seed,
                                             "consensus": bool(args.consensus), "source_features": bool(args.source_features),

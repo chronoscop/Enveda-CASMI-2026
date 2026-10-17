@@ -148,10 +148,14 @@ class FragForwardScorer:
     adduct and condition vector; ll and the pieces' probability on the observed peaks are averaged over the bundle's
     spectra. A candidate whose ion formula cannot be formed under some spectrum's adduct gets -inf / 0."""
 
-    def __init__(self, model, device, floor=0.01, max_peaks=64, batch_rows=2048, batch_pieces=400_000, bf16=False):
+    def __init__(self, model, device, floor=0.01, max_peaks=64, batch_rows=2048, batch_pieces=400_000, bf16=False,
+                 max_call_pieces=3_000_000):
         self.model, self.device = model.eval(), device
         self.bf16 = bool(bf16) and device.type == "cuda"   # float32 by default, as ForwardScorer (the submission may score on the CPU)
         self.floor, self.max_peaks, self.batch_rows, self.batch_pieces = floor, int(max_peaks), int(batch_rows), int(batch_pieces)
+        # score_many embeds every structure of a call at once and keeps the embeddings on the device: calls hold at most about
+        # this many pieces (2026-10-16 stress test: 16 molecules above 950 Da asked for 21 GB on the GPU; a T4 has 16)
+        self.max_call_pieces = int(max_call_pieces)
         self._ions = {}
 
     def _slices(self, pieces):
@@ -232,10 +236,39 @@ class FragForwardScorer:
                 out = self.model.log_likelihood(emb, ion, cond, carrier, peak_row, peak_mz, peak_y, detail=detail)
             yield chunk, ok, [x.cpu().numpy() for x in out]
 
+    def _calls(self, items):
+        """score_many's work in calls of at most about max_call_pieces pieces: each call a list of (item, first candidate,
+        end candidate); an item is split only between candidates, a structure never."""
+        calls, current, total = [], [], 0
+        for k, (structs, _, _) in enumerate(items):
+            start = 0
+            for i, (_, f) in enumerate(structs):
+                n = len(f[1]) - 1
+                if total + n > self.max_call_pieces and (current or i > start):
+                    if i > start:
+                        current.append((k, start, i))
+                        start = i
+                    calls.append(current)
+                    current, total = [], 0
+                total += n
+            current.append((k, start, len(structs)))
+        return calls + ([current] if current else [])
+
     @torch.no_grad()
     def score_many(self, items):
         """items: list of (structures: list of (featurized graph, fragment set) pairs, n formulas, spectra: list of
-        (mz, intensity, precursor_mz, adduct, cond vector)). Returns a list of (ll, matched probability) numpy arrays."""
+        (mz, intensity, precursor_mz, adduct, cond vector)). Returns a list of (ll, matched probability) numpy arrays.
+        Large requests run in calls of at most max_call_pieces pieces (_calls); every candidate's values are the same."""
+        parts = [([], []) for _ in items]
+        for call in self._calls(items):
+            sub = [(items[k][0][a:b], items[k][1][a:b], items[k][2]) for k, a, b in call]
+            for (k, _, _), (ll, matched) in zip(call, self._score_call(sub)):
+                parts[k][0].append(ll)
+                parts[k][1].append(matched)
+        return [(np.concatenate(ll), np.concatenate(m)) for ll, m in parts]
+
+    def _score_call(self, items):
+        """score_many for one call (every structure embedded at once)."""
         prepared = self._rows(items)
         results = [[np.zeros(len(it[1])), np.zeros(len(it[1])), np.zeros(len(it[1]), bool)] for it in items]
         for chunk, ok, (ll, _, matched) in self._evaluate(prepared):
