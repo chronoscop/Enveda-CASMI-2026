@@ -7,6 +7,7 @@
 /artifacts/
 /outputs/
 /build/
+/build_probe_*/
 /.local_packages/
 
 # Large binaries anywhere
