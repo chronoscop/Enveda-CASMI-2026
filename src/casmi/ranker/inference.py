@@ -16,7 +16,8 @@ from ..retrieval.analog import bundle_analogs
 from ..retrieval.m1 import m2_candidate_scores
 from ..retrieval.rank import EVIDENCE_COLUMNS
 from .features import (SOURCE_FEATURES, add_consensus_features, add_family_features, add_forward_features, add_fragment_features, add_popularity_features,
-                       add_reference_features, add_source_features, add_structure_prior_features, apply_x3, build_features)
+                       add_ref_mismatch, add_reference_features, add_source_features, add_structure_prior_features, apply_x3,
+                       build_features)
 from .pubchem import extended_pool, merge_candidates, pubchem_rows, structures_from_records
 
 
@@ -110,7 +111,8 @@ def ranker_scores(model, features, used):
 
 
 def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward=None, forward2=None, popularity=None,
-              fragments=None, reference=None, x3=False, forward3=None, family=None, structure_prior=None, workers=1):
+              fragments=None, reference=None, x3=False, forward3=None, family=None, structure_prior=None, workers=1,
+              ref_mismatch=0.0):
     """Ranked pool ids per query (list aligned with queries.qidx) and the feature table. forward / forward2: (ll, cosine)
     arrays aligned with candidates (models/forward.py ForwardScorer) when the ranker uses FORWARD_FEATURES (fwd_*) /
     the second forward model's gfwd_* features; popularity: [len(candidates), 3] PubChem counts (POPULARITY_FEATURES);
@@ -118,7 +120,8 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward
     (identity evidence from other-instrument references only, features.apply_x3); forward3: (ll, matched probability) of the
     fragment-level model (models/fragforward.FragForwardScorer) for its ffwd_* features; family: family_counts() of the
     candidates (FAMILY_FEATURES); structure_prior: NP-likeness of each candidate's structure (chem/np_likeness.py) for
-    STRUCTURE_PRIOR_FEATURES; workers: processes for the analog features (build_features; same values as one process)."""
+    STRUCTURE_PRIOR_FEATURES; workers: processes for the analog features (build_features; same values as one process);
+    ref_mismatch: the threshold of train_m3.py --ref-mismatch (features.add_ref_mismatch; 0 = not used)."""
     features = build_features(queries, candidates, analogs, pool, ecfp, m2, log=lambda *a, **k: None, workers=workers)
     if forward is not None:
         add_forward_features(features, *forward)
@@ -138,8 +141,10 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward
         add_reference_features(features, reference)
         if x3:
             apply_x3(features, reference)
-    elif x3:
-        raise ValueError("an X3 ranker needs the reference evidence")
+        if ref_mismatch:
+            add_ref_mismatch(features, reference, ref_mismatch)
+    elif x3 or ref_mismatch:
+        raise ValueError("an X3 / ref-mismatch ranker needs the reference evidence")
     if any(name in SOURCE_FEATURES for name in used):    # source gating (SOURCE_FEATURES), from the forward / fragment columns
         add_source_features(features)
     if any(name.startswith("cons_") for name in used):   # candidate consensus (CONSENSUS_FEATURES), from the tables at hand

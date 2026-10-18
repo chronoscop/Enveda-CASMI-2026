@@ -136,6 +136,21 @@ def apply_x3(f, evidence):
     return f
 
 
+# Same-family mismatch (train_m3.py --ref-mismatch T; 2026-10-18 isomer oracle, runs/probes/isomer_oracle.md): X3 hides a
+# candidate's same-family references altogether, also their negative side. A candidate whose same-family references do not
+# match the query is unlikely to be its structure; MISMATCH_FEATURES keep only that side, max(0, T - ref_same) when such
+# references exist and 0 otherwise, so a same-family copy at similarity >= T reads exactly like a candidate without references
+# and the 'has a same-family reference = decoy' signature X3 removed does not come back.
+MISMATCH_FEATURES = ["ref_mismatch"]
+
+
+def add_ref_mismatch(f, evidence, threshold):
+    """Add MISMATCH_FEATURES from the raw evidence arrays (retrieval.rank.REFERENCE_COLUMNS: ref_same, ref_n_same)."""
+    same, n_same = np.asarray(evidence["ref_same"], np.float64), np.asarray(evidence["ref_n_same"], np.float64)
+    f["ref_mismatch"] = np.where(n_same > 0, np.maximum(0.0, float(threshold) - same), 0.0).astype(np.float32)
+    return f
+
+
 # With candidate consensus (train_m3.py --consensus): the mean ECFP4 Tanimoto of a candidate to the query's CONSENSUS_K
 # best other candidates by a base score (the forward models' ll, the M2 score) and the gap of the first to the query's
 # best. The consensus re-ranking of CASMI-era in-silico fragmenters: a structure close to the other well-scoring

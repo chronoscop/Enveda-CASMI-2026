@@ -170,3 +170,13 @@ def test_ranker_scores_blend_of_groups():
     expect = 0.5 * query_z(features.qidx, [2, 2, 2, 3, 4]) + 0.5 * query_z(features.qidx, [0, 1, 4, 2, 1])
     assert np.allclose(blended, expect)
     assert np.allclose(query_z(features.qidx, [2, 2, 2, 3, 4])[:3], 0.0)   # a constant query gets 0
+
+
+def test_ref_mismatch_keeps_only_the_negative_side_of_same_family_references():
+    from casmi.ranker.features import add_ref_mismatch
+
+    evidence = {"ref_same": np.array([0.0, 0.2, 0.55, 0.6, 0.95, 0.3]), "ref_n_same": np.array([0, 3, 1, 2, 4, 0])}
+    f = add_ref_mismatch(pd.DataFrame({"qidx": [0] * 6}), evidence, 0.6)
+    # no same-family reference, or one that matches (>= 0.6): 0, the value of a candidate without references
+    assert np.allclose(f.ref_mismatch, [0.0, 0.4, 0.05, 0.0, 0.0, 0.0])
+    assert f.ref_mismatch.dtype == np.float32

@@ -41,9 +41,9 @@ from casmi.chem.pool import load_pool
 from casmi.evaluation.views import SELECT_F1, SELECT_F2, SELECT_F3, attach_density, markdown, markdown_paired, paired, report
 from casmi.data.library import Library
 from casmi.ranker.features import (CONSENSUS_BASES, CONSENSUS_FEATURES, FEATURES, FORWARD_FEATURES, FRAGMENT_FEATURES,
-                                   FAMILY_FEATURES, GENERATED_FEATURES, GEN_PARENT_FEATURES, ION_FEATURES, MATCH_FEATURES, NOVELTY_FEATURES, POPULARITY_FEATURES, POPULARITY_SPLIT_FEATURES, PUBCHEM_FEATURES, REFERENCE_FEATURES, SOURCE_FEATURES, STRUCTURE_PRIOR_FEATURES, X3_DROPPED,
+                                   FAMILY_FEATURES, GENERATED_FEATURES, GEN_PARENT_FEATURES, ION_FEATURES, MATCH_FEATURES, MISMATCH_FEATURES, NOVELTY_FEATURES, POPULARITY_FEATURES, POPULARITY_SPLIT_FEATURES, PUBCHEM_FEATURES, REFERENCE_FEATURES, SOURCE_FEATURES, STRUCTURE_PRIOR_FEATURES, X3_DROPPED,
                                    add_consensus_features, add_family_features, add_forward_features, add_fragment_features, add_popularity_features,
-                                   add_ion_features, add_novelty_features, add_reference_features, add_source_features, add_structure_prior_features, apply_x3,
+                                   add_ion_features, add_novelty_features, add_ref_mismatch, add_reference_features, add_source_features, add_structure_prior_features, apply_x3,
                                    build_features,
                                    forward_feature_names)
 from casmi.ranker.pubchem import (AX_OFFSET, GEN_TWIN_OFFSET, TWIN_OFFSET, class1_twins, extended_pool, merge_candidates,
@@ -325,6 +325,8 @@ def main():
     parser.add_argument("--x3", action="store_true", help="with --reference: identity evidence (s_lib, in_lib, lib_gap, lib_rank, "
                         "q_s_star) from references of other instrument families only, without X3_DROPPED; class-2/3 queries of an "
                         "unknown instrument family do not train (cross-family is undefined for them)")
+    parser.add_argument("--ref-mismatch", type=float, default=0.0, help="with --reference: MISMATCH_FEATURES with this threshold "
+                        "(features.add_ref_mismatch: max(0, T - ref_same) for candidates with same-family references; 2026-10-18)")
     parser.add_argument("--reference-predict", help="with --reference: a second evidence run whose REFERENCE_FEATURES replace the "
                         "first one's at prediction only (reference_cv.py --as-family timstof: every query read as a timsTOF "
                         "query, as in the test; counterfactual check)")
@@ -355,7 +357,7 @@ def main():
     dropped = [f for f in args.drop_features.split(",") if f]
     unknown = sorted(set(dropped) - set(FEATURES) - set(FORWARD_FEATURES) - set(forward_feature_names("gfwd")) - set(POPULARITY_FEATURES)
                      - set(POPULARITY_SPLIT_FEATURES) - set(FRAGMENT_FEATURES) - set(REFERENCE_FEATURES) - set(CONSENSUS_FEATURES) - set(SOURCE_FEATURES)
-                     - set(MATCH_FEATURES) - set(STRUCTURE_PRIOR_FEATURES) - set(NOVELTY_FEATURES) - set(ION_FEATURES))
+                     - set(MATCH_FEATURES) - set(STRUCTURE_PRIOR_FEATURES) - set(NOVELTY_FEATURES) - set(ION_FEATURES) - set(MISMATCH_FEATURES))
     if unknown:
         raise SystemExit(f"Unknown features: {unknown}")
     pi = args.pi if args.pubchem else 0.0
@@ -395,6 +397,10 @@ def main():
         if not args.reference:
             raise SystemExit("--match-features needs --reference")
         used += [f for f in MATCH_FEATURES if f not in dropped]
+    if args.ref_mismatch:
+        if not args.reference:
+            raise SystemExit("--ref-mismatch needs --reference")
+        used += [f for f in MISMATCH_FEATURES if f not in dropped]
     if args.source_features:
         if len(forward_runs) < 2 or not args.fragments or not args.generated:
             raise SystemExit("--source-features needs two --forward runs, --fragments and --generated")
@@ -529,7 +535,7 @@ def main():
     features = pd.read_parquet(cache) if cache.is_file() and not args.sample_queries else None
     late = (set(all_forward) | set(POPULARITY_FEATURES) | set(POPULARITY_SPLIT_FEATURES) | set(FRAGMENT_FEATURES) | set(REFERENCE_FEATURES) | set(CONSENSUS_FEATURES)
             | set(SOURCE_FEATURES) | set(MATCH_FEATURES) | set(GEN_PARENT_FEATURES) | set(FAMILY_FEATURES)
-            | set(STRUCTURE_PRIOR_FEATURES) | set(NOVELTY_FEATURES) | set(ION_FEATURES))   # these join after the cache
+            | set(STRUCTURE_PRIOR_FEATURES) | set(NOVELTY_FEATURES) | set(ION_FEATURES) | set(MISMATCH_FEATURES))   # these join after the cache
     cached_features = [f for f in used if f not in late]
     if features is not None and not set(cached_features) <= set(features.columns):
         log("Feature cache lacks", sorted(set(cached_features) - set(features.columns)), "- recomputing:", cache)
@@ -598,6 +604,8 @@ def main():
             add_reference_features(features, evidence)
             if args.x3:
                 apply_x3(features, evidence)
+            if args.ref_mismatch:
+                add_ref_mismatch(features, evidence, args.ref_mismatch)
             if args.reference_predict:
                 reference_alt = add_reference_features(features[["qidx"]].copy(), evidence_of(args.reference_predict))[REFERENCE_FEATURES]
             stage("reference evidence")
@@ -898,7 +906,7 @@ def main():
                                             "popularity": args.popularity, "popularity_split": args.popularity_split,
                                             "ion_prior": args.ion_prior, "ion_adducts": bool(args.ion_adducts),
                                             "fragments": args.fragments, "reference": args.reference,
-                                            "reference_predict": args.reference_predict, "match_features": bool(args.match_features), "x3": bool(args.x3), "seed": args.seed,
+                                            "reference_predict": args.reference_predict, "match_features": bool(args.match_features), "x3": bool(args.x3), "ref_mismatch": args.ref_mismatch, "seed": args.seed,
                                             "consensus": bool(args.consensus), "source_features": bool(args.source_features),
                                             "class1_twins": args.class1_twins, "ax_variant": args.ax_variant, "ax_share": args.ax_share,
                                             "baseline_m3": args.baseline_m3,

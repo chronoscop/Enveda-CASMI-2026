@@ -124,7 +124,8 @@ def main():
             models, extra_runs = ["m3_model.txt"], [Path(r) for r in (args.m3_extra or "").split(",") if r]
             for k, run in enumerate(extra_runs, 1):   # more seeds of the same configuration: the submission averages their scores
                 other = json.loads((run / "config.json").read_text(encoding="utf-8"))
-                if other["features"] != m3_config["features"] or not (run / "final.txt").is_file():
+                if (other["features"] != m3_config["features"] or other.get("ref_mismatch", 0.0) != m3_config.get("ref_mismatch", 0.0)
+                    or not (run / "final.txt").is_file()):
                     raise SystemExit(f"{run}: not a final ranker with the same features as {m3_run}")
                 shutil.copyfile(run / "final.txt", out / f"m3_model_{k}.txt")
                 models.append(f"m3_model_{k}.txt")
@@ -133,14 +134,16 @@ def main():
                 blend = {"models": [], "runs": [], "weight": args.m3_blend_weight}
                 for k, run in enumerate([Path(r) for r in args.m3_blend.split(",") if r]):
                     other = json.loads((run / "config.json").read_text(encoding="utf-8"))
-                    if other["features"] != m3_config["features"] or not (run / "final.txt").is_file():
+                    if (other["features"] != m3_config["features"] or other.get("ref_mismatch", 0.0) != m3_config.get("ref_mismatch", 0.0)
+                    or not (run / "final.txt").is_file()):
                         raise SystemExit(f"{run}: not a final ranker with the same features as {m3_run}")
                     shutil.copyfile(run / "final.txt", out / f"m3_blend_{k}.txt")
                     blend["models"].append(f"m3_blend_{k}.txt")
                     blend["runs"].append(str(run))
             m1.update({"method": "m3", "m3": {"model": "m3_model.txt", **({"models": models, "runs": [str(m3_run)] + [str(r) for r in extra_runs]} if extra_runs else {}),
                                              **({"blend": blend} if blend else {}),
-                                             "features": m3_config["features"], "x3": bool(m3_config.get("x3", False)), "run": str(m3_run),
+                                             "features": m3_config["features"], "x3": bool(m3_config.get("x3", False)),
+                                             "ref_mismatch": float(m3_config.get("ref_mismatch", 0.0)), "run": str(m3_run),
                                              "best_iterations": m3_report.get("best_iterations")}})
             if any(f.startswith("sp_") for f in m3_config["features"]):   # NP-likeness structure prior: the scorer's model ships along
                 import gzip
