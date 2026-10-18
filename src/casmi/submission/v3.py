@@ -265,12 +265,15 @@ def probe_value(probe, ranked, ranked_keys, config, popularity_dir=None):
     experiment approved by the user, never a final submission): "class1_share" = share of molecules whose best library
     similarity is >= probe["sim"] (default 0.8); "world" = median PubChem deposit count of the top-1 candidate over molecules
     with best library similarity < probe["sim"] (default 0.7) and a non-generated top-1; "gen_share" = share of molecules whose
-    top-1 candidate is a generated structure (the class-3 probe, docs/experiments.md 2026-10-17 21:25 UTC row)."""
+    top-1 candidate is a generated structure (the class-3 probe, docs/experiments.md 2026-10-17 21:25 UTC row); "pc_share" =
+    share of molecules whose top-1 candidate comes from PubChem (the PubChem-only class-2 probe, 2026-10-18 00:25 UTC row)."""
     s = ranked.top1_library_sim.to_numpy(np.float64)
     if probe["statistic"] == "class1_share":
         return float(np.mean(s >= probe.get("sim", 0.8)))
     if probe["statistic"] == "gen_share":
         return float(np.mean(ranked.top1_generated.to_numpy(bool))) if "top1_generated" in ranked else 0.0
+    if probe["statistic"] == "pc_share":
+        return float(np.mean(ranked.top1_pubchem.to_numpy(bool))) if "top1_pubchem" in ranked else 0.0
     if probe["statistic"] == "world":
         from ..chem.popularity import Popularity
         table = Popularity(find_popularity(config["popularity"], popularity_dir))
