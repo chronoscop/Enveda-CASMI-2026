@@ -149,3 +149,24 @@ def test_build_features_analog_features_in_parallel_equal_the_serial_ones():
     serial = build_features(queries, candidates, analogs, pool, ecfp, log=quiet)
     parallel = build_features(queries, candidates, analogs, pool, ecfp, log=quiet, workers=4)
     pd.testing.assert_frame_equal(serial, parallel)
+
+
+def test_ranker_scores_blend_of_groups():
+    import numpy as np
+    import pandas as pd
+    from casmi.ranker.inference import query_z, ranker_scores
+
+    class Fixed:
+        def __init__(self, values):
+            self.values = np.asarray(values, np.float64)
+
+        def predict(self, _):
+            return self.values
+
+    features = pd.DataFrame({"qidx": [0, 0, 0, 1, 1], "f": [1.0, 2.0, 3.0, 4.0, 5.0]})
+    a1, a2, b = Fixed([1, 2, 3, 5, 5]), Fixed([3, 2, 1, 1, 3]), Fixed([0, 1, 4, 2, 1])
+    assert np.allclose(ranker_scores([a1, a2], features, ["f"]), [2, 2, 2, 3, 4])
+    blended = ranker_scores({"groups": [[a1, a2], [b]], "weights": [0.5, 0.5]}, features, ["f"])
+    expect = 0.5 * query_z(features.qidx, [2, 2, 2, 3, 4]) + 0.5 * query_z(features.qidx, [0, 1, 4, 2, 1])
+    assert np.allclose(blended, expect)
+    assert np.allclose(query_z(features.qidx, [2, 2, 2, 3, 4])[:3], 0.0)   # a constant query gets 0

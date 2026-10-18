@@ -87,6 +87,28 @@ def fragment_candidate_scores(candidates, molecule_rows, curated, adducts, smile
     return expl, npk
 
 
+def query_z(qidx, scores):
+    """Scores standardized within each query (mean 0, sample SD 1; a query whose scores are all equal gets 0)."""
+    df = pd.DataFrame({"q": np.asarray(qidx), "s": np.asarray(scores, np.float64)})
+    g = df.groupby("q", sort=False).s
+    std = g.transform("std").to_numpy()
+    z = (df.s.to_numpy() - g.transform("mean").to_numpy()) / np.where(std > 0, std, 1.0)
+    return np.where(std > 0, z, 0.0)
+
+
+def ranker_scores(model, features, used):
+    """M3 scores of a feature table: one LightGBM ranker, a list of them (seeds of one configuration: their mean score), or a
+    blend {"groups": [list of rankers, ...], "weights": [...]} (2026-10-17, scripts/probes/blend_rankers.py): each group's
+    mean score standardized within the query (query_z), then the weighted sum."""
+    if not len(features):
+        return np.zeros(0)
+    if isinstance(model, dict):
+        return sum(w * query_z(features.qidx.to_numpy(), ranker_scores(g, features, used))
+                   for g, w in zip(model["groups"], model["weights"]))
+    models = model if isinstance(model, (list, tuple)) else [model]
+    return np.mean([m.predict(features[used]) for m in models], axis=0)
+
+
 def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward=None, forward2=None, popularity=None,
               fragments=None, reference=None, x3=False, forward3=None, family=None, structure_prior=None, workers=1):
     """Ranked pool ids per query (list aligned with queries.qidx) and the feature table. forward / forward2: (ll, cosine)
@@ -122,8 +144,7 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward
         add_source_features(features)
     if any(name.startswith("cons_") for name in used):   # candidate consensus (CONSENSUS_FEATURES), from the tables at hand
         add_consensus_features(features, np.asarray(ecfp))
-    models = model if isinstance(model, (list, tuple)) else [model]   # several rankers (seeds): their mean score
-    scores = np.mean([m.predict(features[used]) for m in models], axis=0) if len(features) else np.zeros(0)
+    scores = ranker_scores(model, features, used)
     order = np.lexsort((features.pool_id.to_numpy(), features.mass_ppm.to_numpy(), -scores, features.qidx.to_numpy()))
     ordered = features.iloc[order]
     lists = {q: g.pool_id.to_numpy() for q, g in ordered.groupby("qidx", sort=False)}

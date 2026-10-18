@@ -58,6 +58,9 @@ def main():
     parser.add_argument("--m3-run", help="M3 run (runs/m3_<UTC>) whose final ranker the bundle uses (needs --m1-run, --m2-run)")
     parser.add_argument("--forward-final", help="forward model trained on all data (train_forward.py --fold -1) when the M3 run "
                                                 "uses forward features (train_m3.py --forward)")
+    parser.add_argument("--m3-blend", help="final rankers of a second configuration with the same features (comma separated): "
+                        "the submission adds the two groups' within-query z-scored mean scores (2026-10-17 blend)")
+    parser.add_argument("--m3-blend-weight", type=float, default=0.5, help="weight of the --m3-run group in the blend")
     parser.add_argument("--m3-extra", help="more final rankers of the same configuration (other seeds), comma separated: the "
                         "submission averages the rankers' scores")
     parser.add_argument("--forward2-final", help="the second forward model's all-data run when the M3 run used two (gfwd_*)")
@@ -125,7 +128,18 @@ def main():
                     raise SystemExit(f"{run}: not a final ranker with the same features as {m3_run}")
                 shutil.copyfile(run / "final.txt", out / f"m3_model_{k}.txt")
                 models.append(f"m3_model_{k}.txt")
+            blend = None
+            if args.m3_blend:   # another configuration's final rankers (same features), blended by within-query z-scores
+                blend = {"models": [], "runs": [], "weight": args.m3_blend_weight}
+                for k, run in enumerate([Path(r) for r in args.m3_blend.split(",") if r]):
+                    other = json.loads((run / "config.json").read_text(encoding="utf-8"))
+                    if other["features"] != m3_config["features"] or not (run / "final.txt").is_file():
+                        raise SystemExit(f"{run}: not a final ranker with the same features as {m3_run}")
+                    shutil.copyfile(run / "final.txt", out / f"m3_blend_{k}.txt")
+                    blend["models"].append(f"m3_blend_{k}.txt")
+                    blend["runs"].append(str(run))
             m1.update({"method": "m3", "m3": {"model": "m3_model.txt", **({"models": models, "runs": [str(m3_run)] + [str(r) for r in extra_runs]} if extra_runs else {}),
+                                             **({"blend": blend} if blend else {}),
                                              "features": m3_config["features"], "x3": bool(m3_config.get("x3", False)), "run": str(m3_run),
                                              "best_iterations": m3_report.get("best_iterations")}})
             if any(f.startswith("sp_") for f in m3_config["features"]):   # NP-likeness structure prior: the scorer's model ships along

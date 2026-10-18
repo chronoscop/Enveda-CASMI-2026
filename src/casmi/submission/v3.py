@@ -371,6 +371,10 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                            reference=use_reference)
         # several rankers (seeds of one configuration) average their scores (review round 14; checked on OOF scores)
         booster = [lgb.Booster(model_file=str(bundle / name)) for name in config["m3"].get("models", [config["m3"]["model"]])]
+        if config["m3"].get("blend"):   # a second configuration's rankers, blended by within-query z-scores (ranker.inference.ranker_scores)
+            blend = config["m3"]["blend"]
+            booster = {"groups": [booster, [lgb.Booster(model_file=str(bundle / name)) for name in blend["models"]]],
+                       "weights": [blend["weight"], 1.0 - blend["weight"]]}
         if "pubchem" in config:
             from ..retrieval.pubchem_channel import run_bundles
             t_pc = time.monotonic()
