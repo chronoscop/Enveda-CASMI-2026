@@ -61,6 +61,8 @@ def main():
     parser.add_argument("--m3-blend", help="final rankers of a second configuration with the same features (comma separated): "
                         "the submission adds the two groups' within-query z-scored mean scores (2026-10-17 blend)")
     parser.add_argument("--m3-blend-weight", type=float, default=0.5, help="weight of the --m3-run group in the blend")
+    parser.add_argument("--posthoc-veto", type=float, default=0.0, help="post-hoc veto threshold (ranker.features.posthoc_veto_mask; "
+                        "0 = none): pool candidates whose same-family references all stay below it go below every other candidate")
     parser.add_argument("--m3-extra", help="more final rankers of the same configuration (other seeds), comma separated: the "
                         "submission averages the rankers' scores")
     parser.add_argument("--forward2-final", help="the second forward model's all-data run when the M3 run used two (gfwd_*)")
@@ -143,7 +145,8 @@ def main():
             m1.update({"method": "m3", "m3": {"model": "m3_model.txt", **({"models": models, "runs": [str(m3_run)] + [str(r) for r in extra_runs]} if extra_runs else {}),
                                              **({"blend": blend} if blend else {}),
                                              "features": m3_config["features"], "x3": bool(m3_config.get("x3", False)),
-                                             "ref_mismatch": float(m3_config.get("ref_mismatch", 0.0)), "run": str(m3_run),
+                                             "ref_mismatch": float(m3_config.get("ref_mismatch", 0.0)), "posthoc_veto": float(args.posthoc_veto),
+                                             "run": str(m3_run),
                                              "best_iterations": m3_report.get("best_iterations")}})
             if any(f.startswith("sp_") for f in m3_config["features"]):   # NP-likeness structure prior: the scorer's model ships along
                 import gzip

@@ -51,6 +51,8 @@ def main():
     parser.add_argument("--blend-run", help="second configuration's M3 run (fold models, same features): check the blend")
     parser.add_argument("--blend-weight", type=float, default=0.5, help="weight of m3_run's group in the blend")
     parser.add_argument("--reference", help="run whose results.parquet holds the blended CV ranks (blend_rankers.py pseudo run)")
+    parser.add_argument("--veto", type=float, default=0.0, help="post-hoc veto threshold applied after the ranker (as the bundle's "
+                        "m3.posthoc_veto); --reference then holds the vetoed CV ranks (blend_rankers.py --veto)")
     args = parser.parse_args()
     if bool(args.blend_run) != bool(args.reference):
         parser.error("--blend-run and --reference go together")
@@ -237,7 +239,7 @@ def main():
             orders, features = m3_orders(booster, used, queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, forward, forward2,
                                          popularity, fragments, reference_candidate_evidence(tables[1], merged) if use_reference else None, x3=bool(m3_config.get("x3", False)),
                                          forward3=forward3, family=family, structure_prior=structure_prior, workers=available_cpus(),
-                                         ref_mismatch=float(m3_config.get("ref_mismatch", 0.0)))
+                                         ref_mismatch=float(m3_config.get("ref_mismatch", 0.0)), veto=args.veto)
             n_pc = len(pc_structures)
         else:
             forward = (forward_candidate_scores(scorer, tables[1], rows, fwd_inputs[0], fwd_inputs[1], fwd_inputs[2], pool, [], fps)
@@ -245,7 +247,7 @@ def main():
             popularity = pop_counts(tables[1], pool.official_key.to_numpy()) if pop_table is not None else None
             orders, features = m3_orders(booster, used, *tables, pool, fps["ecfp"], forward, None, popularity,
                                          reference=reference_candidate_evidence(tables[1], tables[1]) if use_reference else None, x3=bool(m3_config.get("x3", False)),
-                                         workers=available_cpus(), ref_mismatch=float(m3_config.get("ref_mismatch", 0.0)))
+                                         workers=available_cpus(), ref_mismatch=float(m3_config.get("ref_mismatch", 0.0)), veto=args.veto)
             n_pc = 0
         scores = ranker_scores(booster, features, used)   # as in m3_orders (features carry the forward columns)
         f_q, f_id = features.qidx.to_numpy(), features.pool_id.to_numpy()

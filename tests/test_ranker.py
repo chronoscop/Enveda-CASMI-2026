@@ -180,3 +180,10 @@ def test_ref_mismatch_keeps_only_the_negative_side_of_same_family_references():
     # no same-family reference, or one that matches (>= 0.6): 0, the value of a candidate without references
     assert np.allclose(f.ref_mismatch, [0.0, 0.4, 0.05, 0.0, 0.0, 0.0])
     assert f.ref_mismatch.dtype == np.float32
+
+
+def test_posthoc_veto_mask_only_hits_same_family_mismatches():
+    from casmi.ranker.features import posthoc_veto_mask
+
+    evidence = {"ref_same": np.array([0.0, 0.2, 0.59, 0.6, 0.95, 0.3]), "ref_n_same": np.array([0, 3, 1, 2, 4, 0])}
+    assert posthoc_veto_mask(evidence, 0.6).tolist() == [False, True, True, False, False, False]

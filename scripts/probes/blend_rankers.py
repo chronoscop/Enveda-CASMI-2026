@@ -37,12 +37,19 @@ def main():
     parser.add_argument("runs_a")
     parser.add_argument("runs_b")
     parser.add_argument("--weight", type=float, default=0.5, help="weight of side A")
+    parser.add_argument("--veto", help="post-hoc veto (2026-10-18): a scripts/probes/ref_mismatch.py scores run; its penalised candidates "
+                        "go below all others after the blend (pseudo run name gets _veto)")
     args = parser.parse_args()
+    vetoed = None
+    if args.veto:
+        pen = pd.read_parquet(Path(args.veto) / "scores.parquet")
+        pen = pen[pen.neg_penalty < 0]
+        vetoed = pd.Index((pen.qidx.to_numpy(np.int64) << 26) | (pen.source.to_numpy(np.int64) << 24) | pen.id.to_numpy(np.int64))
     out_root = paths.repo_root() / "runs" / "probes" / "blend"
     pseudo = []
     for a, b in zip(args.runs_a.split(","), args.runs_b.split(","), strict=True):
         a, b = Path(a), Path(b)
-        cols = ["qidx", "source", "id", "is_answer", "m3"]
+        cols = ["qidx", "qidx_base", "source", "id", "is_answer", "m3"]
         oa, ob = pd.read_parquet(a / "oof.parquet", columns=cols), pd.read_parquet(b / "oof.parquet", columns=cols)
         same = all(np.array_equal(oa[c].to_numpy(), ob[c].to_numpy()) for c in ("qidx", "source", "id", "is_answer"))
         if not same:
@@ -53,10 +60,13 @@ def main():
         ranked = res.rank_m3.to_numpy() > 0
         agree = float((own.to_numpy()[ranked] == res.rank_m3.to_numpy()[ranked]).mean())
         blend = args.weight * query_z(q, oa.m3.to_numpy(np.float64)) + (1 - args.weight) * query_z(q, ob.m3.to_numpy(np.float64))
+        if vetoed is not None:
+            hit = vetoed.get_indexer((oa.qidx_base.to_numpy(np.int64) << 26) | (oa.source.to_numpy(np.int64) << 24) | oa.id.to_numpy(np.int64)) >= 0
+            blend = np.where(hit, blend - 1e6, blend)
         new = answer_rank(q, blend, ans).reindex(res.qidx).to_numpy()
         rank = res.rank_m3.to_numpy().copy()
         rank[ranked] = np.nan_to_num(new[ranked], nan=0).astype(rank.dtype)
-        target = out_root / f"{a.name}_x_{b.name}_w{args.weight:g}"
+        target = out_root / f"{a.name}_x_{b.name}_w{args.weight:g}{'_veto' if vetoed is not None else ''}"
         target.mkdir(parents=True, exist_ok=True)
         res.assign(rank_m3=rank).to_parquet(target / "results.parquet", index=False)
         shutil.copy(a / "config.json", target / "config.json")

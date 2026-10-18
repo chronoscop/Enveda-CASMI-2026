@@ -151,6 +151,15 @@ def add_ref_mismatch(f, evidence, threshold):
     return f
 
 
+def posthoc_veto_mask(evidence, threshold):
+    """Candidates the post-hoc veto moves below every other candidate of their query (submission config m3.posthoc_veto;
+    2026-10-18, runs/logs/veto_scenario.log): pool candidates with same-family references whose best similarity stays below
+    threshold. Retraining with MISMATCH_FEATURES moved points from class 3 to classes 1-2; a veto on a fixed ranker did
+    not (in the CV it never hits an answer)."""
+    same, n_same = np.asarray(evidence["ref_same"], np.float64), np.asarray(evidence["ref_n_same"], np.float64)
+    return (n_same > 0) & (same < float(threshold))
+
+
 # With candidate consensus (train_m3.py --consensus): the mean ECFP4 Tanimoto of a candidate to the query's CONSENSUS_K
 # best other candidates by a base score (the forward models' ll, the M2 score) and the gap of the first to the query's
 # best. The consensus re-ranking of CASMI-era in-silico fragmenters: a structure close to the other well-scoring
