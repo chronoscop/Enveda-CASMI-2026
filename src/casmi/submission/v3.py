@@ -427,6 +427,12 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                                                 allowed=hidden if mask_test_pool else (), parents=learned,
                                                 count_known=bool(gen_config.get("count_known", False)))
                 gen_lists = [r for r, _ in generated_runs]
+                if "prerank" in gen_config:   # A1: learned pre-ranking (retrieval/prerank.py); family counts keep the full lists
+                    from ..retrieval.prerank import prune_lists
+                    record = gen_config["prerank"]
+                    if file_sha256(bundle / record["model"]) != record["sha256"]:
+                        raise AssertionError(f"{record['model']} differs from the bundle's record")
+                    gen_lists = prune_lists(gen_lists, lgb.Booster(model_file=str(bundle / record["model"])), int(record["top"]))
                 timings["generation_seconds"] = round(time.monotonic() - t_gen, 1)
             queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, structures, generated = add_pubchem(
                 tables, [r for r, _ in lists], pool, fingerprints["ecfp"], gen_lists)

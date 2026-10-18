@@ -205,6 +205,11 @@ def main():
                                                   "round": json.loads((prank / "config.json").read_text(encoding="utf-8")).get("round")}
                 if any(f.startswith("fam_") for f in m3_config["features"]):   # family consensus: count the known structures too
                     m1["generated"]["count_known"] = True
+                if gen_run_config.get("pruned_from"):   # A1: learned pre-ranking before the forward scorers (scripts/prune_generated.py)
+                    from casmi.chem.pubchem_blocks import file_sha256
+                    shutil.copyfile(Path(gen["run"]) / "prerank_final.txt", out / "prerank.txt")
+                    m1["generated"]["prerank"] = {"model": "prerank.txt", "top": int(gen_run_config["top"]), "run": gen["run"],
+                                                  "sha256": file_sha256(out / "prerank.txt")}
             if m3_config.get("forward"):     # ... and with forward-model scores of every candidate
                 if not args.forward_final:
                     raise SystemExit("The M3 run uses forward features: pass --forward-final runs/fwd_<UTC> (train_forward.py --fold -1)")
