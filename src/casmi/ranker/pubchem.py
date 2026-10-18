@@ -82,15 +82,21 @@ def drop_listed(gen, pc, pc_key, gen_key):
     return gen[~mine.isin(listed)]
 
 
-def select_pubchem(pc, k_m2, k_g, k_f=0, k_p=0):
+def select_pubchem(pc, k_m2, k_g, k_f=0, k_p=0, k_p_strong=None, strong_qidx=None):
     """Rows picked in pass 1 by the top k_m2 of s_m2, the top k_g of s_g, the top k_f of s_f or the top k_p by popularity
-    (a subset of a wider run)."""
+    (a subset of a wider run). k_p_strong (the class-1 gate, 2026-10-18): the popularity picks of the queries in strong_qidx
+    (those with a strong library match) stop at k_p_strong instead of k_p."""
     rank_m2, rank_g = pc.rank_m2.to_numpy(), pc.rank_g.to_numpy()
     keep = ((rank_m2 > 0) & (rank_m2 <= k_m2)) | ((rank_g > 0) & (rank_g <= k_g))
-    for k, column in ((k_f, "rank_f"), (k_p, "rank_p")):
-        if k > 0:
-            rank = pc[column].to_numpy()
-            keep |= (rank > 0) & (rank <= k)
+    if k_f > 0:
+        rank = pc.rank_f.to_numpy()
+        keep |= (rank > 0) & (rank <= k_f)
+    if k_p > 0:
+        rank = pc.rank_p.to_numpy()
+        k = np.full(len(pc), k_p, np.int64)
+        if k_p_strong is not None and strong_qidx is not None:
+            k[np.isin(pc.qidx.to_numpy(), np.asarray(list(strong_qidx), np.int64))] = k_p_strong
+        keep |= (rank > 0) & (rank <= k)
     return pc[keep]
 
 

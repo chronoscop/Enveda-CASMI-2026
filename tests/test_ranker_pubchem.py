@@ -150,3 +150,13 @@ def test_query_weights_e_twins():
     assert np.isclose((w[2] + w[5]) / w.sum(), 0.225 / 0.75)            # the B_pc view keeps its total weight
     plain = queries[~queries.pc_only].drop(columns="pc_only")           # runs without E twins are unaffected
     assert np.allclose(module.query_weights(plain, pi=0.5, f3=0.15, e_share=0.3), module.query_weights(plain, pi=0.5, f3=0.15))
+
+
+def test_select_pubchem_class1_gate():
+    from casmi.ranker.pubchem import select_pubchem
+    pc = pd.DataFrame({"qidx": [1, 1, 1, 2, 2, 2], "rank_m2": [1, 0, 0, 1, 0, 0], "rank_g": [0] * 6, "rank_f": [0] * 6,
+                       "rank_p": [0, 30, 120, 0, 30, 120]})
+    assert len(select_pubchem(pc, 100, 100, 0, 200)) == 6
+    assert len(select_pubchem(pc, 100, 100, 0, 50)) == 4
+    gated = select_pubchem(pc, 100, 100, 0, 200, 50, [2])   # query 2 has a strong library match: its picks stop at 50
+    assert gated.index.tolist() == [0, 1, 2, 3, 4]

@@ -286,6 +286,9 @@ def main():
                         "(at most the run's; default: the run's k_f, 0 for runs without it)")
     parser.add_argument("--pc-k-p", type=int, help="PubChem rows picked by the top k of PubChem popularity in pass 1 "
                         "(at most the run's; default: the run's k_p, 0 for runs without it)")
+    parser.add_argument("--pc-k-p-strong", type=int, help="the class-1 gate (2026-10-18): popularity picks stop at this k for queries "
+                        "whose best library similarity s_star is >= --pc-strong-sim (default: --pc-k-p for every query)")
+    parser.add_argument("--pc-strong-sim", type=float, default=0.8)
     parser.add_argument("--pi", type=float, default=0.5, help="with --pubchem: share of class 2's training weight on B_pc")
     parser.add_argument("--generated", help="generation CV run (scripts/generation_cv.py; needs --pubchem): class-3 candidates "
                                             "join as a third source; view C_gen")
@@ -481,7 +484,9 @@ def main():
         pc_k_p = run_k_p if args.pc_k_p is None else args.pc_k_p
         if pc_k_f > run_k_f or pc_k_p > run_k_p:
             raise SystemExit(f"--pc-k-f {pc_k_f} / --pc-k-p {pc_k_p} exceed the PubChem run's k_f {run_k_f} / k_p {run_k_p}")
-        pc = select_pubchem(pd.read_parquet(pc_run / "candidates.parquet"), args.pc_k_m2, args.pc_k_g, pc_k_f, pc_k_p)
+        strong = queries.qidx[queries.s_star.fillna(0.0) >= args.pc_strong_sim].to_numpy() if args.pc_k_p_strong is not None else None
+        pc = select_pubchem(pd.read_parquet(pc_run / "candidates.parquet"), args.pc_k_m2, args.pc_k_g, pc_k_f, pc_k_p,
+                            args.pc_k_p_strong, strong)
         pc = pc[pc.qidx.isin(queries.qidx)].reset_index(drop=True)
         if batch_masks is not None:   # C_gen members are not in PubChem either
             m = batch_masks[batch_masks.scope.eq("pubchem")]
@@ -512,6 +517,7 @@ def main():
         stage("extended pool")
         cache = pc_run / (f"m3_features_v{FEATURE_VERSION}_{tag}_k{args.pc_k_m2}g{args.pc_k_g}" + (f"f{pc_k_f}" if pc_k_f else "")
                           + (f"p{pc_k_p}" if pc_k_p else "")
+                          + (f"s{args.pc_k_p_strong}at{args.pc_strong_sim:g}" if args.pc_k_p_strong is not None else "")
                           + (f"_{gen_run.name}" if gen_run is not None else "")
                           + (f"_ax{Path(args.class1_twins).name}{args.ax_variant}" if args.class1_twins else "")
                           + (f"_bm{Path(args.batch_masks).parent.name}{Path(args.batch_masks).stem}" if args.batch_masks else "") + ".parquet")
@@ -882,6 +888,8 @@ def main():
                                             "generated": ({"run": str(gen_run), "f3": f3, "n_pc": int(n_structures)}
                                                           if gen_run is not None else None),
                                             "pubchem": ({"run": str(pc_run), "k_m2": args.pc_k_m2, "k_g": args.pc_k_g, "k_f": pc_k_f, "k_p": pc_k_p,
+                                                         **({"k_p_strong": args.pc_k_p_strong, "strong_sim": args.pc_strong_sim}
+                                                            if args.pc_k_p_strong is not None else {}),
                                                          "n_pool": n_pool}
                                                         if pc_run is not None else None),
                                             "forward": ({"run": forward_runs[0], **({"run2": forward_runs[1]} if len(forward_runs) > 1 else {}),
