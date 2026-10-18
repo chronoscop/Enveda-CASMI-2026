@@ -41,11 +41,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("runs", help="comma separated M3 runs with oof.parquet")
     parser.add_argument("--penalty", default="runs/probes/ref_mismatch_t06")
+    parser.add_argument("--suffix", default="_veto", help="pseudo-run name suffix")
     args = parser.parse_args()
     pen = pd.read_parquet(Path(args.penalty) / "scores.parquet")
     pen = pen[pen.neg_penalty < 0]
     vetoed_keys = pd.Index(key(pen.qidx, pen.source, pen.id))
-    t = json.loads((Path(args.penalty) / "config.json").read_text())["t"]
+    t = json.loads((Path(args.penalty) / "config.json").read_text()).get("t")
     for run in [Path(r) for r in args.runs.split(",") if r]:
         oof = ds.dataset(run / "oof.parquet").to_table(columns=["qidx", "qidx_base", "source", "id", "is_answer", "m3"]).to_pandas()
         q, ans, m3 = oof.qidx.to_numpy(), oof.is_answer.to_numpy(bool), oof.m3.to_numpy(np.float64)
@@ -58,7 +59,7 @@ def main():
         agree = float((check.to_numpy() == stored.to_numpy()).mean())
         if agree < 0.995:
             raise SystemExit(f"{run}: recomputed ranks agree with rank_m3 on only {agree:.4f} of the queries")
-        out = run.parent / f"{run.name}_veto"
+        out = run.parent / f"{run.name}{args.suffix}"
         out.mkdir(exist_ok=True)
         config = json.loads((run / "config.json").read_text())
         config.update(posthoc_veto={"penalty": args.penalty, "t": t, "source_run": str(run)})

@@ -12,7 +12,12 @@ similarity >= 0.99 to one of the query's spectra) are dropped for both sides ali
 query do not count. Control: the queries M3 gets right, with the runner-up as the leader. Categories (margin 0.05):
 the spectrum separates (d > m), ambiguous (|d| <= m), points the wrong way (d < -m); raw and density-weighted (w_B_all).
 
-    python scripts/probes/isomer_oracle.py --m3-run runs/m3_20261016T213118Z_3
+    python scripts/probes/isomer_oracle.py --m3-run runs/m3_20261016T213118Z_3 [--same-family] [--formula-only]
+
+--formula-only (2026-10-18, after the evidence-location probe found ~half of the separating intensity in peaks that are no
+sub-formula of the precursor): every spectrum (query and references) keeps only the peaks explained by a sub-formula of its
+own structure's precursor ion under its adduct (10 ppm / 0.003 Da; QTOF and unknown 20 ppm / 0.005 Da; low-resolution
+families unfiltered), so lab-specific background shared by a query and its own structure's references no longer counts.
 
 Writes runs/probes/isomer_oracle.md and runs/probes/isomer_oracle.parquet.
 """
@@ -25,6 +30,7 @@ import pandas as pd
 import pyarrow.dataset as ds
 
 from casmi import paths
+from casmi.chem.decompose import decompose_peaks, precursor_ion
 from casmi.retrieval.entropy import entropy_similarity
 
 MARGIN = 0.05
@@ -35,6 +41,7 @@ def main():
     parser.add_argument("--m3-run", default="runs/m3_20261016T213118Z_3")
     parser.add_argument("--m2-run", default="runs/m2_20261011T051116Z", help="its config gives the pool, library and CV design")
     parser.add_argument("--same-family", action="store_true", help="only references of the query's instrument family")
+    parser.add_argument("--formula-only", action="store_true", help="keep only peaks that are sub-formulas of the precursor ion")
     args = parser.parse_args()
     dirs = json.loads((Path(args.m2_run) / "config.json").read_text())["dirs"]
     res = pd.read_parquet(Path(args.m3_run) / "results.parquet",
@@ -54,7 +61,10 @@ def main():
     pool_keys = pd.read_parquet(Path(dirs["pool"]) / "pool.parquet", columns=["official_key"]).official_key.to_numpy()
     leader["lead_key"] = pool_keys[leader.id.to_numpy(np.int64)]
 
-    meta = pd.read_parquet(Path(dirs["library"]) / "spectra.parquet", columns=["official_key", "peak_hash", "instrument_type"])
+    meta = pd.read_parquet(Path(dirs["library"]) / "spectra.parquet", columns=["official_key", "peak_hash", "instrument_type", "adduct", "instrument_family"])
+    adducts, resolution = meta.adduct.astype(str).to_numpy(), meta.instrument_family.astype(str).to_numpy()
+    formula_of = pd.read_parquet(Path(dirs["pool"]) / "pool.parquet", columns=["official_key", "formula"]).set_index("official_key").formula
+    formula_of = formula_of[~formula_of.index.duplicated()]
     meta["row"] = np.arange(len(meta))
     rows_of = meta.groupby("official_key").row.apply(np.asarray).to_dict()
     family = meta.instrument_type.astype(str).str.lower().to_numpy()
@@ -64,9 +74,17 @@ def main():
     hashes = meta.peak_hash.to_numpy()
     cv_rows = pd.read_parquet(Path(dirs["cv"]) / "queries.parquet", columns=["query_id", "row_ids"]).set_index("query_id").row_ids
 
-    def peaks(r):
+    def peaks(r, key=None):
         lo, hi = int(offs[r]), int(offs[r + 1])
-        return np.asarray(mz[lo:hi], np.float64), np.asarray(inten[lo:hi], np.float64)
+        m, i = np.asarray(mz[lo:hi], np.float64), np.asarray(inten[lo:hi], np.float64)
+        if not args.formula_only or key is None or not len(m) or resolution[r] in ("iontrap", "qqq"):
+            return m, i
+        ion = precursor_ion(formula_of.get(key), adducts[r]) if key in formula_of.index else None
+        if ion is None:
+            return m, i
+        ppm, tabs = (10.0, 0.003) if resolution[r] in ("orbitrap_ft", "timstof") else (20.0, 0.005)
+        idx = np.unique(decompose_peaks(m, ion[0], ion[1], tol_ppm=ppm, tol_abs=tabs, max_hits=1)[0])
+        return m[idx], i[idx]
 
     def sim(a, b):
         return float(entropy_similarity(a[0], a[1], b[0], b[1], 0.02))
@@ -76,7 +94,8 @@ def main():
     for q, lead in leader.iterrows():
         r = res.loc[q]
         qrows = np.asarray(cv_rows[r.query_id], np.int64)
-        qpeaks = [peaks(x) for x in qrows if offs[x + 1] > offs[x]]
+        qpeaks = [peaks(x, r.official_key) for x in qrows if offs[x + 1] > offs[x]]
+        qpeaks = [p for p in qpeaks if len(p[0])]
         if not qpeaks:
             continue
         qhash = set(hashes[qrows])
@@ -88,8 +107,10 @@ def main():
                     continue
                 if args.same_family and family[x] != family[qrows[0]]:
                     continue
-                p = peaks(x)
-                if max(sim(p, qp) for qp in qpeaks) >= 0.99:
+                if max(sim(peaks(x), qp) for qp in [peaks(y) for y in qrows if offs[y + 1] > offs[y]]) >= 0.99:
+                    continue
+                p = peaks(x, key)
+                if not len(p[0]):
                     continue
                 keep.append(p)
             return keep
@@ -104,12 +125,13 @@ def main():
                     "d": s_ans - s_lead, "s_iso": s_iso, "n_ans_refs": len(a_refs), "n_lead_refs": len(l_refs),
                     "instrument": r.query_instrument})
     table = pd.DataFrame(out)
-    suffix = "_same_family" if args.same_family else ""
+    suffix = ("_same_family" if args.same_family else "") + ("_formula" if args.formula_only else "")
     table.to_parquet(paths.repo_root() / "runs" / "probes" / f"isomer_oracle{suffix}.parquet", index=False)
 
     n_err = int((res.rank_m3 > 1).sum())
     n_err_pool = int((~right).sum() - (top[~right].source != 0).sum())
-    lines = [f"# Isomer oracle: would measured spectra separate the answer from M3's leader? ({args.m3_run}{', same instrument family' if args.same_family else ''})", "",
+    lines = [f"# Isomer oracle: would measured spectra separate the answer from M3's leader? ({args.m3_run}{', same instrument family' if args.same_family else ''}"
+             f"{', formula-explained peaks only' if args.formula_only else ''})", "",
              f"B view: {len(res)} queries, M3 wrong on {n_err} ({n_err / len(res):.3f}); the wrong leader is a pool structure in {n_err_pool}; "
              f"both sides with usable references: {int((~table.m3_right).sum())} errors, {int(table.m3_right.sum())} controls.", "",
              "| group | n | separates (d > 0.05) | ambiguous | wrong way (d < -0.05) | separates, dm | ambiguous, dm | wrong way, dm | median S_iso | median d |",
