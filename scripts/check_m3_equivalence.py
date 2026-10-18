@@ -14,6 +14,10 @@ answer's rank must equal rank_m3 of the M3 results. M2 scores are summed on the 
 the CV, and PubChem / generated structure ids are numbered per run, so a rare near-tie may flip, and candidates with
 exactly equal M3 scores (ties go by mass error, then id) may swap. Each mismatch is printed with the answer's source and
 its live exact-score tie group; a CV rank inside that group counts as a tie flip. Agreement up to tie flips must be >= 99%.
+
+Blend (2026-10-17, export_bundle.py --m3-blend): --blend-run adds a second configuration's fold models (same features); each
+fold's scores are ranker.inference.ranker_scores of {"groups": [[this run's], [the blend run's]], "weights": [w, 1 - w]},
+and the ranks are compared with --reference, the blended CV ranks (scripts/probes/blend_rankers.py pseudo run, same w).
 """
 import argparse
 import json
@@ -31,7 +35,7 @@ from casmi.cv.design import library_mask
 from casmi.data.library import Library
 from casmi.models.fingerprint import TrainParams, library_inputs, load_model, predict_batch, predict_logits
 from casmi.ranker.inference import (add_pubchem, bundle_spectra, family_counts, forward_candidate_scores, fragment_candidate_scores,
-                                    m3_orders, m3_tables, pubchem_inputs, reference_candidate_evidence)
+                                    m3_orders, m3_tables, pubchem_inputs, ranker_scores, reference_candidate_evidence)
 from casmi.retrieval.pubchem_channel import forward_ranker
 from casmi.ranker.pubchem import GEN_TWIN_OFFSET, TWIN_OFFSET
 from casmi.retrieval.analog import AnalogParams
@@ -44,7 +48,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("m3_run")
     parser.add_argument("--per-stratum", type=int, default=50)
+    parser.add_argument("--blend-run", help="second configuration's M3 run (fold models, same features): check the blend")
+    parser.add_argument("--blend-weight", type=float, default=0.5, help="weight of m3_run's group in the blend")
+    parser.add_argument("--reference", help="run whose results.parquet holds the blended CV ranks (blend_rankers.py pseudo run)")
     args = parser.parse_args()
+    if bool(args.blend_run) != bool(args.reference):
+        parser.error("--blend-run and --reference go together")
     import numba
     numba.set_num_threads(max(1, min(available_cpus(), numba.config.NUMBA_NUM_THREADS)))
     started = time.monotonic()
@@ -55,7 +64,9 @@ def main():
     m1_run, m2_run = Path(m3_config["m1_run"]), Path(m3_config["m2_run"])
     stage1 = read_json(m1_run / "stage1.json")
     dirs = {k: Path(v) for k, v in stage1["dirs"].items()}
-    results = pd.read_parquet(m3_run / "results.parquet").set_index("qidx")
+    results = pd.read_parquet(Path(args.reference or m3_run) / "results.parquet").set_index("qidx")
+    if args.blend_run and read_json(Path(args.blend_run) / "config.json")["features"] != used:
+        raise SystemExit("--blend-run ranks with other features")
     queries = pd.read_parquet(m1_run / "queries.parquet")
     pubchem, generated = m3_config.get("pubchem"), m3_config.get("generated")
     if pubchem:   # B_pc twins (answer only through PubChem) and C_gen twins (only through generation)
@@ -146,6 +157,9 @@ def main():
         m1.set_keep(keep)
         m2_model = load_model(m2_run / f"fold_{fold}" / "best.pt", csr.n_cols, cond.shape[1], m2_params, device)
         booster = lgb.Booster(model_file=str(m3_run / f"fold_{fold}.txt"))
+        if args.blend_run:   # the submission's blend: within-query z-scores of the two groups, weighted
+            booster = {"groups": [[booster], [lgb.Booster(model_file=str(Path(args.blend_run) / f"fold_{fold}.txt"))]],
+                       "weights": [args.blend_weight, 1.0 - args.blend_weight]}
         scorer = scorer2 = None
         if forward_models:
             scorer = ForwardScorer(*load_forward(forward_models[int(fold)], device), device)
@@ -232,7 +246,7 @@ def main():
                                          reference=reference_candidate_evidence(tables[1], tables[1]) if use_reference else None, x3=bool(m3_config.get("x3", False)),
                                          workers=available_cpus())
             n_pc = 0
-        scores = booster.predict(features[used]) if len(features) else np.zeros(0)   # as in m3_orders (features carry the forward columns)
+        scores = ranker_scores(booster, features, used)   # as in m3_orders (features carry the forward columns)
         f_q, f_id = features.qidx.to_numpy(), features.pool_id.to_numpy()
         for i, (q, order) in enumerate(zip(block.itertuples(index=False), orders)):
             if pubchem:
