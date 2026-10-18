@@ -1,11 +1,12 @@
 #!/bin/bash
 # f3 retest after the gen12 probe (class 3 substantial): v17 configuration with --f3 0.32 instead of 0.25, three seeds x 9
-# threads, against the v17 finals (same CV ranks as v17's arm); started after the A1 premise chain (screen a1prem). Seed 0
+# threads, against the v17 finals (same CV ranks as v17's arm). Seed 0
 # starts first so that only one process builds a missing feature table; the other two follow once it trains fold 0.
 cd /root/Enveda-CASMI-2026 || exit 1
 source .venv/bin/activate
 log() { echo "[$(TZ=America/Phoenix date +%H:%M:%S)] $*"; }
-while screen -ls | grep -qE "\.a1prem|\.blendeq|\.kp200g"; do sleep 120; done
+# Started at 00:10 Arizona alongside the A1 premise chain (its FragForward scoring is GPU-bound, about 2 CPUs busy) and the
+# blend equivalence check (about 1.5 CPUs).
 GEN=runs/gen_20261015T043315Z
 V17="runs/m3_20261016T213118Z_3,runs/m3_20261016T213118Z_2,runs/m3_20261016T213118Z"
 CFG="--m1-run runs/m1_20261011T042236Z --m2-run runs/m2_20261011T051116Z --a-np-share 0.5 \

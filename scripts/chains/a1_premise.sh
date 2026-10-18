@@ -1,14 +1,14 @@
 #!/bin/bash
-# A1 premise (docs/experiments.md 2026-10-18 03:4x UTC): after the blend equivalence check (screen blendeq), generate the wide
+# A1 premise (docs/experiments.md 2026-10-18 03:4x UTC): generate the wide
 # products for the 500 truly new class-3 answers, score the generated rows with the FragForward fold models (--base copies the
 # pool / PubChem rows), and compare with the current generator.
 cd /root/Enveda-CASMI-2026 || exit 1
 source .venv/bin/activate
 log() { echo "[$(TZ=America/Phoenix date +%H:%M:%S)] $*"; }
-while screen -ls | grep -qE "\.blendeq|\.kp200g"; do sleep 120; done
+# Runs alongside the blend equivalence check (screen blendeq), which uses about 1.5 CPUs and part of the GPU.
 log "A1 premise: wide generation (learned parents top 300, edit set 2, stereo-free) on 500 truly new answers"
 python -u scripts/generation_cv.py --pubchem-run runs/pcx_20261011T154602Z --parents runs/prank_20261015T042015Z --top-parents 300 \
-  --edit-set 2 --stereo-free --queries runs/probes/product_search/queries.parquet --workers 25 > runs/logs/a1_gen.log 2>&1
+  --edit-set 2 --stereo-free --queries runs/probes/product_search/queries.parquet --chunk-size 10 --workers 22 > runs/logs/a1_gen.log 2>&1
 echo "exit $?" >> runs/logs/a1_gen.log
 grep -q "^exit 0" runs/logs/a1_gen.log || { log "generation failed"; exit 1; }
 GEN=$(grep -m1 "Run directory" runs/logs/a1_gen.log | awk '{print $3}')
