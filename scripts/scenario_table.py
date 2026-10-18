@@ -62,7 +62,15 @@ def main():
     parser.add_argument("--reps", type=int, default=2000)
     parser.add_argument("--seed-sd", type=float, default=None, help="ranker seed noise of one run's main cell (SD); default: the "
                         "pooled constant of the ledger for this scale (SEED_SD), or the spread within the two sides if they have it")
+    parser.add_argument("--shares", action="append", default=[], help="extra class-share row NAME=f1,f2pool,f2pc,f3 (repeatable; "
+                        "2026-10-17: shares measured by leaderboard probes), reported in the first table; the checks keep S1")
     args = parser.parse_args()
+    extra = {}
+    for spec in args.shares:
+        name, values = spec.split("=")
+        extra[name] = tuple(float(x) for x in values.split(","))
+        if len(extra[name]) != 4 or abs(sum(extra[name]) - 1.0) > 1e-6:
+            parser.error(f"--shares {spec}: four shares that sum to 1")
     new_runs, base_runs = [Path(x) for x in args.new.split(",")], [Path(x) for x in args.base.split(",")]
     new, base = new_runs[0], base_runs[0]   # several runs per side (ranker seeds): reciprocal ranks are averaged over them
     m1_run = Path(read_json(new / "config.json")["m1_run"])
@@ -162,7 +170,7 @@ def main():
             rows.append(f"| {s_name} {' / '.join(f'{x:.2f}' for x in shares[s_name])} | " + " | ".join(row) + " |")
         return rows, out
 
-    rows, cells = table(SHARES, 0.0)
+    rows, cells = table({**SHARES, **extra}, 0.0)
     lines += rows
     cells_ax = {}
     if paired_twins:
