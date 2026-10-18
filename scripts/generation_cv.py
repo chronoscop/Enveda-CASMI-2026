@@ -142,6 +142,7 @@ def main():
     parser.add_argument("--top-parents", type=int, default=0, help="also edit this many mass-compatible pool structures ranked by "
                         "the M2 score and the analog score (retrieval/generation.mass_parents; 0: spectral analogs only)")
     parser.add_argument("--max-queries", type=int, default=0, help="random subset of queries (smoke tests)")
+    parser.add_argument("--queries", help="parquet with a qidx column: only these queries (premise checks, 2026-10-17)")
     parser.add_argument("--b-share", type=float, default=1.0, help="keep every A query and this random share of the B queries "
                         "(a staged run: train_m3.py then works on these queries only)")
     parser.add_argument("--chunk-size", type=int, default=100)
@@ -177,7 +178,7 @@ def main():
     write_json_atomic(out / "config.json", {"pubchem_run": str(pc_run), "m1_run": pc_config["m1_run"], "m2_run": pc_config["m2_run"],
                                             "channel": channel_config, "max_queries": args.max_queries, "b_share": args.b_share, "chunk_size": args.chunk_size,
                                             "chunk_order": args.chunk_order, "batch": batch_config,
-                                            "parents": args.parents, "count_known": args.count_known,
+                                            "parents": args.parents, "count_known": args.count_known, "queries_file": args.queries,
                                             **run_cv.git_state()})
     m1_run = Path(pc_config["m1_run"])
     dirs = {k: Path(v) for k, v in read_json(m1_run / "stage1.json")["dirs"].items()}
@@ -188,6 +189,8 @@ def main():
     position = pd.Series(np.arange(len(queries)), index=queries.qidx.to_numpy())
     if args.max_queries:
         queries = queries.sample(min(args.max_queries, len(queries)), random_state=0).sort_values("qidx").reset_index(drop=True)
+    if args.queries:
+        queries = queries[queries.qidx.isin(pd.read_parquet(args.queries, columns=["qidx"]).qidx)].reset_index(drop=True)
     if args.b_share < 1.0:
         b = queries[queries.view.eq("B")]
         keep = pd.concat([queries[~queries.view.eq("B")], b.sample(frac=args.b_share, random_state=0)])
