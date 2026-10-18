@@ -15,7 +15,8 @@ run), with pre_score added to candidates.parquet.
 
     python scripts/prune_generated.py --gen-run runs/gen_<wide> [--top 350]
 
-Writes runs/gen_<UTC>/ (candidates, structures, queries, known, config.json, prerank_final.txt, report.md).
+Writes runs/gen_<UTC>/ (candidates, structures, queries, known, config.json, prerank_final.txt, prerank_fold<k>_s<seed>.txt,
+report.md).
 """
 import argparse
 import shutil
@@ -91,7 +92,9 @@ def main():
         rows = train_rows(cand, labelled & (fold != f), b_queries[b_queries != f].index.to_numpy(), args.train_queries, rng)
         test = fold == f
         for seed in range(args.seeds):
-            pred[test] += fit(cand, rows, seed, args.rounds, args.workers).predict(x_all[test]) / args.seeds
+            booster = fit(cand, rows, seed, args.rounds, args.workers)
+            booster.save_model(str(out / f"prerank_fold{f}_s{seed}.txt"))   # scripts/check_m3_equivalence.py prunes live with these
+            pred[test] += booster.predict(x_all[test]) / args.seeds
         print(f"fold {f}: trained on {cand.qidx.iloc[rows].nunique():,} queries, scored {test.sum():,} rows", flush=True)
     rows = train_rows(cand, labelled, b_queries.index.to_numpy(), args.train_queries, rng)
     final = fit(cand, rows, 0, args.rounds, args.workers)

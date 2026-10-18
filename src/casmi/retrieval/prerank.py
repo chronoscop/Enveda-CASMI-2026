@@ -27,13 +27,16 @@ def feature_matrix(frame):
 
 def prune_lists(gen_lists, booster, top):
     """The submission path: per molecule the generator's records (retrieval/generation.GenerationChannel.query order),
-    scored by the pre-ranker; each list keeps its `top` best records in their original order."""
+    scored by the pre-ranker (one booster, or a list whose mean is used: the CV's seeds); each list keeps its `top` best
+    records in their original order."""
     rows = [{"qidx": i, "list_rank": pos, **{k: rec[k] for k in ("m2", "gen_rank", "gen_sim", "gen_parents", "gen_edit", "mass_ppm", "heavy_atoms")}}
             for i, records in enumerate(gen_lists) for pos, rec in enumerate(records, 1)]
     if not rows:
         return [list(r) for r in gen_lists]
     frame = add_relative_features(pd.DataFrame(rows))
-    frame["score"] = booster.predict(feature_matrix(frame))
+    boosters = booster if isinstance(booster, (list, tuple)) else [booster]
+    x = feature_matrix(frame)
+    frame["score"] = np.mean([b.predict(x) for b in boosters], axis=0)
     frame["keep"] = frame.groupby("qidx", sort=False).score.rank(ascending=False, method="first") <= top
     keep = frame[frame.keep].groupby("qidx").list_rank.apply(lambda s: set(s.tolist())).to_dict()
     return [[rec for pos, rec in enumerate(records, 1) if pos in keep.get(i, ())] for i, records in enumerate(gen_lists)]

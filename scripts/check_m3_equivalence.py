@@ -213,6 +213,12 @@ def main():
                                                               pool_keys - allowed, gen_extra, count_known=count_known)
                     gen_lists.append(gen_records)
                     gen_runs.append((gen_records, gen_diag))
+            if generated and gen_run_config.get("pruned_from"):   # A1: the CV's cross-fitted pre-rankers of this fold (seeds averaged)
+                from casmi.retrieval.prerank import prune_lists
+                fold_models = sorted(Path(generated["run"]).glob(f"prerank_fold{fold}_s*.txt"))
+                if not fold_models:
+                    raise SystemExit(f"{generated['run']} has no prerank_fold{fold}_s*.txt: rerun scripts/prune_generated.py")
+                gen_lists = prune_lists(gen_lists, [lgb.Booster(model_file=str(m)) for m in fold_models], int(gen_run_config["top"]))
             queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, pc_structures, gen_structures = add_pubchem(
                 tables, lists, pool, fps["ecfp"], gen_lists)
             extra = [pc_structures] + ([gen_structures] if gen_structures is not None else [])
