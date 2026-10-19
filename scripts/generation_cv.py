@@ -94,7 +94,7 @@ def _chunk(task):
             cand.append({"qidx": qidx, **{k: rec[k] for k in STRUCTURE_COLUMNS}, **{k: rec[k] for k in GEN_COLUMNS[2:8]},
                          "in_answer_component": rec["official_key"] in allowed, "is_answer": is_answer, "list_rank": position})
         qrows.append({"qidx": qidx, "gen_products": diag["products"], "gen_listed": diag["listed"], "answer_list_rank": listed,
-                      "seconds": round(time.monotonic() - started, 3)})
+                      "seconds": round(time.monotonic() - started, 3), **({"budget_hit": diag["budget_hit"]} if "budget_hit" in diag else {})})
     return chunk_id, cand, qrows, known
 
 
@@ -135,6 +135,10 @@ def main():
     parser.add_argument("--edit-set", type=int, default=1, help="chem/edits.EDIT_SETS: 1 = the 16 edits, 2 = with the additions of 2026-10-13")
     parser.add_argument("--parents", help="a scripts/parent_lists.py run: the queries it covers edit the learned ranker's top "
                         "--top-parents parents instead of the M2 + G order (the others keep it)")
+    parser.add_argument("--relaxed-top", type=int, default=0, help="edit set 3: the relaxed edits act only on the first N parents "
+                        "(analogs first; 0 = all; GenerationChannel relaxed_top)")
+    parser.add_argument("--product-budget", type=int, default=0, help="no further parent is edited once a query has made this many "
+                        "products (0 = no budget; GenerationChannel product_budget)")
     parser.add_argument("--stereo-free", action="store_true", help="edit the parents' stereo-free SMILES (GenerationChannel stereo_free)")
     parser.add_argument("--count-known", action="store_true", help="also write known.parquet (qidx, official_key, n_parents): the pool "
                         "structures the parents yield, with their number of distinct parents (family consensus for known candidates; "
@@ -164,7 +168,9 @@ def main():
         raise SystemExit("Use a full PubChem run (its logits.npy covers every query)")
     batch_config = {"dir": args.batch_dir, "density": args.density, "arm": args.arm} if args.batch_dir else None
     channel_config = {"top_analogs": args.top_analogs, "ppm": 10.0, "top_parents": args.top_parents,
-                      **({"edit_set": args.edit_set} if args.edit_set != 1 else {}), **({"stereo_free": True} if args.stereo_free else {})}
+                      **({"edit_set": args.edit_set} if args.edit_set != 1 else {}), **({"stereo_free": True} if args.stereo_free else {}),
+                      **({"relaxed_top": args.relaxed_top} if args.relaxed_top else {}),
+                      **({"product_budget": args.product_budget} if args.product_budget else {})}
     if args.resume:
         out = Path(args.resume)
         previous = read_json(out / "config.json")

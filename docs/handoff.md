@@ -1,14 +1,15 @@
-# 交接：当前状态与下一步（最新：2026-10-19 07:50 UTC = 亚利桑那 00:50，见第 0 节开头）
+# 交接：当前状态与下一步（最新：2026-10-19 13:15 UTC = 亚利桑那 06:15，见第 0 节开头）
 
 新会话先读：`CLAUDE.md` → 本文 → `docs/experiments.md`（全部实验数字）→ `docs/plan.md`（重点 §5、§9），以及 Claude 的记忆目录。用户在亚利桑那（UTC−7，无夏令时），日志和 pod 用 UTC。
 
 ## 0. 最新状态（2026-10-14 23:30 UTC = 亚利桑那 16:30；先读这一节，下面各节是此前的记录）
 
-**2026-10-19 00:50（亚利桑那）——最新，先读这段**（用户睡了，全权；早上要一份简短报告）
-- **v21 作废、A1 数字作废，在重做**：v21 等价检查 205/244（线 99%）→ 查出 CV 的 NP-likeness 结构先验表缺加宽生成的产物（A1 arm 与 v21 最终模型日志 'scored 0.8608'，v17 是 1.0000），提交端现算 → 不一致；另 A1 arm 漏了 `--f3 0.25`（用了默认 0.15）。已补表（`structure_prior.py`，+688.8 万键；原表备份 `np_scores_before_a1.parquet`），`train_m3` 现在缺分就退出。**screen a1fix**（`scripts/chains/a1_fix.sh`，日志 `runs/logs/a1fix_chain.log`）：A1 三种子（与 v17 同配置，3 线程 / 种子）→ 情景表 → s* ≥ 0.8 门控伪运行（`scripts/probes/gate_runs.py`）→ 情景表；判据见 experiments.md 10-19 08:15 UTC。过 → 重做 v21 包（最终模型三种子 → export `--posthoc-veto 0.6` → 等价检查 → 干跑 → 压测 → Kaggle，命令同下段）；不过 → A1 不进主份。
-- **ICEBERG 前提不过，这一注关闭**（`runs/probes/dag_support.md`：学习剪枝 − cuts +0.009 / +0.007，线 +0.03）。CV 与公榜差距检查 ④⑤ 做完（加合物无落后；NP 示例比 CV 的 B 答案更靠近训练集，CV 不偏乐观）。
-- **screen set3**（第三套模板前提，00:00 起，不再等 v21）：生成 `runs/gen_20261019T065802Z`（每查询约 3,100 个产物，是第二套的 3 倍）→ FragForward → `product_rerank.py`（已加每组 ≤ 9,999 行的训练抽样）；判据 experiments.md 10-19 06:47 UTC。过 → 先用第三套标签重训母体排序器（`generation_reach.py` 要加 `--edit-set 3`）再全量，注意新产物要先补进 NP-likeness 表。
-- 调试工具：`check_m3_equivalence.py --qidx … --dump x.parquet`（逐候选导出 live 分与特征，对 `oof.parquet` 比）。
+**2026-10-19 06:15（亚利桑那）——最新，先读这段**（用户睡了，全权；醒来给简短报告，草稿在 scratchpad `day_report_1019.md`）
+- **A1 修正版：门控版全过 → v22 候选成立**（experiments.md 10-19 13:05 UTC）：上一版 CV 的 NP-likeness 表缺 A1 的产物（14% 行缺失，提交端现算，等价 86%）且漏设 f3；补表、`train_m3` 缺分即退出、与 v17 同配置重跑三种子 `runs/m3_20261019T075457Z{_3,_2,}`（种子 0 / 1 / 2，带 --final）。门控（s* ≥ 0.8 走 v17）对 v17：S1 dm **+0.0087**（+0.0071..+0.0104）、dpm **+0.0106**、A_np −0.0006；不门控 +0.0096 / +0.0115 但 A_np 下界 −0.0155 不过。
+- **在跑 screen v21b**（`scripts/chains/v21b_package.sh`：A1 修正版最终模型 → 包 `outputs/bundles/casmi-v3-v21b`（数据集 chronoscop/casmi-v3-v21b）→ 等价检查 `runs/logs/v21b_eq_m3.log` + 干跑 `v21b_dryrun.log` → 压测 `v21b_stress.log`）。过了（一致 ≥ 99% 含平局翻转、干跑 validated）→ `$K datasets create -p outputs/bundles/casmi-v3-v21b` → `build_submission.py --bundle outputs/bundles/casmi-v3-v21b --pubchem-dataset chronoscop/casmi-pubchem-index --popularity-dataset chronoscop/casmi-pubchem-popularity --popularity-split-dataset chronoscop/casmi-pubchem-popularity-split --accelerator NvidiaTeslaT4` → `$K kernels push -p build --accelerator NvidiaTeslaT4` → 输出与干跑第一名核对 → `competitions submit`（工程与校准：Kaggle 上 A1 生成耗时）。
+- **在跑 screen set3full**（`scripts/chains/set3_full.sh`，约 20+ 小时）：第三套模板（放宽位点）全量 arm，现母体、放宽编辑用于全部 300 个、20,000 产物预算作保险；生成后补 NP-likeness 表 → 剪枝 → 碎片 + 三正向 → 排序器三种子 → 对 v17 / 对 A1 修正版、不门控 / 门控四张表；判据 experiments.md 10-19 13:20 UTC。前提：生成内 MRR dm +0.047（+0.016..+0.089）。
+- **关闭**：ICEBERG 两半（深碎片 + 学习剪枝 +0.009 / +0.007，线 +0.03；碎片间 ISAB dev 0.8204 对 0.8194，线 0.8294）；第三套窗口 + 放宽编辑前 70 个母体（−0.018，切掉的代价大于新窗口的收益）。
+- 新代码：`GenerationChannel(relaxed_top, product_budget)`（默认关）；`parent_cv.py --edit-set / --queries`；`check_m3_equivalence.py --qidx / --dump`；`scripts/probes/gate_runs.py`；FragForward `--context`（ISAB，默认关）。提交端若采用第三套窗口，`v3.py` 的 `learned_parents` 要传 edit set（现在默认 1，与 CV 一致）。
 
 **2026-10-18 23:59（亚利桑那）——compact 后先读这段，再读 `docs/roadmap.md` 第八节**（用户把项目全权交给 Claude 领导，10-18 晚起；用户只做 push、Manual 批准、转发 Fable；每天简短汇报）。
 - **今天的结果**：A1 复活并全量 +0.0111 / +0.0152（S1 dm / dpm）；A_np −0.0072 没过 → **A1 门控**（s* ≥ 0.8 的查询走 v17、其余走 A1）全过：+0.0104 / +0.0141、A_np −0.0014 → **v22 候选（主份）**；第二份不含 A1（对冲'第③类 CV 增益不迁移'）。关掉：refmis 重训 + 偏移、FragForward 训 16 轮 / 扩容、跨族降级、换位编辑、化学家盲测（0.659）。A1 缺口拆解：最大一类是'现有模板质量差、位点不允许'（0.177 dm），不缺大修饰模板；放宽位点上限 +0.082 dm（近邻只有 38% 在学习母体前 300）。

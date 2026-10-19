@@ -20,11 +20,12 @@ from __future__ import annotations
 
 import numpy as np
 
-from ..chem.edits import EDIT_SETS, apply, edits_for
+from ..chem.edits import EDIT_SETS, RELAXED_EDITS, apply, edits_for
 from ..models.fingerprint import unpack_fingerprints
 from .pubchem_channel import RECORD_FIELDS, RecordCache, analog_g, m2_score
 
 EDIT_CODES = {edit.name: i + 1 for i, edit in enumerate(EDIT_SETS[max(EDIT_SETS)])}   # 0 = not generated; the first set keeps its codes
+RELAXED_NAMES = frozenset(edit.name for edit in RELAXED_EDITS)
 
 
 def mass_parents(masses, logits, analog_ids, analog_sims, pool_mass, pool_ecfp, pool_maccs, top, ppm=10.0, exclude_ids=None, edit_set=1):
@@ -62,18 +63,25 @@ def mass_parents(masses, logits, analog_ids, analog_sims, pool_mass, pool_ecfp, 
 
 
 class GenerationChannel:
-    def __init__(self, top_analogs=20, ppm=10.0, record_cache=50000, top_parents=0, edit_set=1, stereo_free=False):
+    def __init__(self, top_analogs=20, ppm=10.0, record_cache=50000, top_parents=0, edit_set=1, stereo_free=False, relaxed_top=0,
+                 product_budget=0):
         """stereo_free: edit the parents' stereo-free SMILES (2026-10-14 listing audit: on the stereo SMILES a bracketed
         stereocentre keeps its hydrogen count, so dehydrogenation / dehydration / alcohol oxidation there fail sanitization
-        and the product is silently dropped; the official identity removes stereo anyway)."""
+        and the product is silently dropped; the official identity removes stereo anyway).
+        relaxed_top (2026-10-19, edit set 3): the relaxed edits (chem/edits.RELAXED_EDITS, every site) act only on the first
+        relaxed_top parents of the list (analogs first), the other edits on all; product_budget: no further parent is edited
+        once a bundle has made this many products. Both deterministic (0 = off): one heavy molecule took hours without them."""
         self.top_analogs, self.ppm, self.top_parents, self.edit_set = int(top_analogs), float(ppm), int(top_parents), int(edit_set)
         self.stereo_free = bool(stereo_free)
+        self.relaxed_top, self.product_budget = int(relaxed_top), int(product_budget)
         self.record = RecordCache(record_cache)
         self._flat = {}
 
     def config(self):
         return {"top_analogs": self.top_analogs, "ppm": self.ppm, "top_parents": self.top_parents,
-                **({"edit_set": self.edit_set} if self.edit_set != 1 else {}), **({"stereo_free": True} if self.stereo_free else {})}
+                **({"edit_set": self.edit_set} if self.edit_set != 1 else {}), **({"stereo_free": True} if self.stereo_free else {}),
+                **({"relaxed_top": self.relaxed_top} if self.relaxed_top else {}),
+                **({"product_budget": self.product_budget} if self.product_budget else {})}
 
     def _editable(self, smiles):
         """The SMILES the edits act on: as stored, or stereo-free (cached)."""
@@ -110,12 +118,16 @@ class GenerationChannel:
         if extra_parents is not None:
             seen = {p[0] for p in parents}
             parents += [(s, float(m), float(g)) for s, m, g in zip(*extra_parents) if s not in seen]
-        best, makers, known, n_products = {}, {}, {}, 0   # makers: the parents (by position) that yield each listed product
+        best, makers, known, n_products, budget_hit = {}, {}, {}, 0, False   # makers: the parents (by position) yielding each product
         for rank, (smiles, parent_mass, sim) in enumerate(parents, 1):
+            if self.product_budget and n_products >= self.product_budget:
+                budget_hit = True
+                break
             edits = {}
             for mass in bundle:
                 for edit in edits_for(mass - parent_mass, mass * self.ppm * 1e-6, self.edit_set):
-                    edits[edit.name] = edit
+                    if not (self.relaxed_top and rank > self.relaxed_top and edit.name in RELAXED_NAMES):
+                        edits[edit.name] = edit
             editable = self._editable(smiles)
             for edit in edits.values():
                 for product in apply(editable, edit):
@@ -139,6 +151,8 @@ class GenerationChannel:
                 "gen_rank": rank, "gen_sim": sim, "gen_parents": len(makers[rec["official_key"]])} for rec, ppm, code, rank, sim in best.values()]
         out.sort(key=lambda r: (-r["m2"], r["gen_rank"], r["official_key"]))
         diagnostics = {"analogs": int(len(order)), "parents": len(parents), "products": int(n_products), "listed": len(out)}
+        if self.product_budget:
+            diagnostics["budget_hit"] = budget_hit
         if count_known:
             diagnostics["known"] = {key: len(ranks) for key, ranks in known.items()}
         return out, diagnostics
