@@ -97,13 +97,20 @@ def summary(rank, w):
 
 
 def main():
-    argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--base-gen", default=RUNS["base"][0])
+    parser.add_argument("--base-fwd", default=RUNS["base"][1])
+    parser.add_argument("--new-gen", default=RUNS["wide"][0])
+    parser.add_argument("--new-fwd", default=RUNS["wide"][1])
+    parser.add_argument("--out", default="product_rerank", help="report name under runs/probes/")
+    args = parser.parse_args()
+    runs = {"base": (args.base_gen, args.base_fwd), "wide": (args.new_gen, args.new_fwd)}
     sample = pd.read_parquet(SAMPLE, columns=["qidx", "w_B_all"])
-    folds = pd.read_parquet(Path(RUNS["wide"][0]) / "queries.parquet", columns=["qidx", "fold"]).set_index("qidx").fold
+    folds = pd.read_parquet(Path(runs["wide"][0]) / "queries.parquet", columns=["qidx", "fold"]).set_index("qidx").fold
     qidx = sample.qidx.to_numpy()
     w = sample.w_B_all.to_numpy(np.float64)
     rows, rrs = [], {}
-    for name, (gen_run, fwd_run) in RUNS.items():
+    for name, (gen_run, fwd_run) in runs.items():
         cand = load(gen_run, fwd_run, qidx)
         print(f"{name}: {len(cand):,} rows, {cand.qidx.nunique()} queries, answer listed in {cand.groupby('qidx').is_answer.any().mean():.3f}",
               flush=True)
@@ -123,7 +130,7 @@ def main():
         boot.append(np.average(d[i], weights=w[i]))
     diff, lo, hi = np.average(d, weights=w), *np.quantile(boot, [0.025, 0.975])
     passed = diff >= 0.015 and lo > 0
-    lines = ["# A1 re-check: learned pre-ranker for the generated products", "",
+    lines = [f"# Learned pre-ranker for the generated products: {runs['wide'][0]} against {runs['base'][0]}", "",
              f"500 truly new class-3 answers (A1 premise sample); generated candidates only; cross-fitted by CV fold, {len(SEEDS)} seeds.", "",
              "| list | order | MRR@25 raw | MRR@25 dm | top 25 | top 100 | top 200 | top 350 |", "|---|---|---:|---:|---|---|---|---|"]
     lines += [f"| {r['list']} | {r['order']} | {r['mrr_raw']:.4f} | {r['mrr_dm']:.4f} | {r['top25']} | {r['top100']} | {r['top200']} | {r['top350']} |"
@@ -132,7 +139,7 @@ def main():
               f"**Gate** (learned order, MRR@25 dm, wide - base >= +0.015 with CI lower bound > 0): {diff:+.4f} ({lo:+.4f}..{hi:+.4f}) -> "
               f"**{'PASS: A1 reopens' if passed else 'FAIL: A1 stays closed'}**"]
     text = "\n".join(lines) + "\n"
-    (paths.repo_root() / "runs" / "probes" / "product_rerank.md").write_text(text, encoding="utf-8")
+    (paths.repo_root() / "runs" / "probes" / f"{args.out}.md").write_text(text, encoding="utf-8")
     print(text, flush=True)
 
 

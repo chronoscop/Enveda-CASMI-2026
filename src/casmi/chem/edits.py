@@ -44,7 +44,7 @@ EDITS = (
 
 # Second edit set (2026-10-13; external review round 13, template gap of scripts/probes/template_gap.py on the answers that
 # are absent from PubChem): the commonest differences to a close pool structure that no edit above makes. New names keep
-# the codes of the first set stable (retrieval/generation.EDIT_CODES); a generation channel opts in with edit_set = 2.
+# the codes of the first set stable (retrieval/generation.EDIT_CODES); a generation channel opts in with edit_set = 2 (or 3).
 EXTRA_EDITS = (
     Edit("methoxylation", 30.01056, ("[cH:1]>>[c:1]OC",)),
     Edit("demethoxylation", -30.01056, ("[c:1]-[OX2]-[CH3]>>[c:1]",)),
@@ -63,7 +63,33 @@ EXTRA_EDITS = (
     Edit("carboxylation", 43.98983, ("[cH:1]>>[c:1]C(=O)O",)),
     Edit("decarboxylation", -43.98983, ("[#6:1]-[CX3](=O)-[OX2H1]>>[*:1]",)),
 )
-EDIT_SETS = {1: EDITS, 2: EDITS + EXTRA_EDITS}
+# Relaxed sites (2026-10-19, docs/experiments.md 07:45 UTC): of the truly new answers the second set misses, 0.08 (density-weighted)
+# are one of its mass changes away from a close pool neighbour but at a site its templates exclude (aliphatic methyl, a CH2 in a
+# chain or ring, OH on any carbon, an ether O, ...). The same mass changes at every eligible atom or bond; the generator's learned
+# pruning (scripts/prune_generated.py) keeps the list length.
+RELAXED_EDITS = (
+    Edit("x_methyl_any", 14.01565, ("[*;!H0;!#1:1]>>[*:1]C",)),
+    Edit("x_ch2_insert", 14.01565, ("[*;!#1:1]-[*;!#1:2]>>[*:1]C[*:2]",)),
+    Edit("x_methyl_remove", -14.01565, ("[*:1]-[CH3]>>[*:1]",)),
+    Edit("x_ch2_contract", -14.01565, ("[*:1]-[CH2;D2]-[*:2]>>[*:1]-[*:2]",)),
+    Edit("x_oh_any", 15.99491, ("[#6;!H0:1]>>[#6:1]O",)),
+    Edit("x_o_insert", 15.99491, ("[#6:1]-[#6:2]>>[#6:1]O[#6:2]",)),
+    Edit("x_oh_remove", -15.99491, ("[#6:1]-[OX2H1]>>[#6:1]",)),
+    Edit("x_o_extrude", -15.99491, ("[#6:1]-[OX2]-[#6:2]>>[#6:1]-[#6:2]",)),
+    Edit("x_ethyl_any", 28.0313, ("[*;!H0;!#1:1]>>[*:1]CC",)),
+    Edit("x_c2_insert", 28.0313, ("[*;!#1:1]-[*;!#1:2]>>[*:1]CC[*:2]",)),
+    Edit("x_ethyl_remove", -28.0313, ("[*:1]-[CH2]-[CH3]>>[*:1]",)),
+    Edit("x_ome_any", 30.01056, ("[*;!H0;!#1:1]>>[*:1]OC", "[*;!H0;!#1:1]>>[*:1]CO")),
+    Edit("x_ome_remove", -30.01056, ("[*:1]-[OX2]-[CH3]>>[*:1]", "[*:1]-[CH2]-[OX2H1]>>[*:1]")),
+    Edit("x_desaturate", -2.01565, ("[*;!H0:1]-[*;!H0:2]>>[*:1]=[*:2]",)),
+    Edit("x_saturate", 2.01565, ("[*:1]=[*:2]>>[*:1]-[*:2]",)),
+    Edit("x_ch2_to_co", 13.97926, ("[#6;H2:1]>>[#6:1]=O",)),
+    Edit("x_co_to_ch2", -13.97926, ("[#6:1]=[OX1]>>[#6:1]",)),
+    Edit("x_cooh_any", 43.98983, ("[#6;!H0:1]>>[#6:1]C(=O)O",)),
+    Edit("x_acetyl_any", 42.01057, ("[*;!H0;!#1:1]>>[*:1]C(C)=O",)),
+    Edit("x_acetyl_remove", -42.01057, ("[*:1]-[CX3](=O)-[CH3]>>[*:1]",)),
+)
+EDIT_SETS = {1: EDITS, 2: EDITS + EXTRA_EDITS, 3: EDITS + EXTRA_EDITS + RELAXED_EDITS}
 
 _REACTIONS = {}
 
