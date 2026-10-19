@@ -1,8 +1,13 @@
-# 交接：当前状态与下一步（最新：2026-10-18 18:30 UTC = 亚利桑那 11:30，见第 0 节开头）
+# 交接：当前状态与下一步（最新：2026-10-19 07:00 UTC = 亚利桑那 10-18 23:59，见第 0 节开头）
 
 新会话先读：`CLAUDE.md` → 本文 → `docs/experiments.md`（全部实验数字）→ `docs/plan.md`（重点 §5、§9），以及 Claude 的记忆目录。用户在亚利桑那（UTC−7，无夏令时），日志和 pod 用 UTC。
 
 ## 0. 最新状态（2026-10-14 23:30 UTC = 亚利桑那 16:30；先读这一节，下面各节是此前的记录）
+
+**2026-10-18 23:59（亚利桑那）——compact 后先读这段，再读 `docs/roadmap.md` 第八节**（用户把项目全权交给 Claude 领导，10-18 晚起；用户只做 push、Manual 批准、转发 Fable；每天简短汇报）。
+- **今天的结果**：A1 复活并全量 +0.0111 / +0.0152（S1 dm / dpm）；A_np −0.0072 没过 → **A1 门控**（s* ≥ 0.8 的查询走 v17、其余走 A1）全过：+0.0104 / +0.0141、A_np −0.0014 → **v22 候选（主份）**；第二份不含 A1（对冲'第③类 CV 增益不迁移'）。关掉：refmis 重训 + 偏移、FragForward 训 16 轮 / 扩容、跨族降级、换位编辑、化学家盲测（0.659）。A1 缺口拆解：最大一类是'现有模板质量差、位点不允许'（0.177 dm），不缺大修饰模板；放宽位点上限 +0.082 dm（近邻只有 38% 在学习母体前 300）。
+- **在跑**：screen v21pkg（v21 = v17 配置 + A1 + 同族降级；最终模型 `runs/m3_20261019T043824Z{_2,_3,}` 完成；包 `outputs/bundles/casmi-v3-v21`，数据集 id 已改为 **chronoscop/casmi-v3-v21**（新建，不覆盖 v17 的 casmi-v3-m0）；等价检查 `runs/logs/v21_eq_m3.log`、干跑 `v21_dryrun.log` / `v21_stress.log`）。通过后：`$K datasets create -p outputs/bundles/casmi-v3-v21` → `build_submission.py --bundle outputs/bundles/casmi-v3-v21 --pubchem-dataset chronoscop/casmi-pubchem-index --popularity-dataset chronoscop/casmi-pubchem-popularity --popularity-split-dataset chronoscop/casmi-pubchem-popularity-split --accelerator NvidiaTeslaT4` → `$K kernels push -p build --accelerator NvidiaTeslaT4` → 跑完核对输出与干跑第一名 → `competitions submit`（工程与校准，不按公榜调参）。screen set3（第三套模板 = 放宽位点，`chem/edits.py` RELAXED_EDITS；等 v21 检查完自动在 500 个样本上生成 → FragForward 打分 → `product_rerank.py --out set3_rerank`；判据 experiments.md 10-19 08:00 UTC：生成内 MRR dm +0.010 且下界 > 0 → 全量）。
+- **之后**：第三套过 → 全量 arm（同 A1 流程：生成 → `prune_generated.py` → 碎片 + 三正向打分（**forward_cv 要带 --workers**）→ v17 配置三种子 → 情景表）；用放宽编辑标签重训母体排序器；A1 后 f3 = 0.32 重扫；ICEBERG 式新正向族（Fable：1–2 周、第 5 天第 0 折叠加 + 打乱对照 < +0.002 停）；v22 提交端按 s* 分流两套模型（等价检查覆盖两条支路）；最后两周：集成（CatBoost、平均版）、6 对 6 种子、最终两份。Fable 第二十七轮与 b 已答（`docs/fable_review_2026-10-12.md` 三十七 / 三十七 b）。
 
 **2026-10-18 11:30（亚利桑那）——compact 后先读 `docs/roadmap.md` 第八节**。用户 10-18 全天休息、全权交给 Claude（含 Kaggle 提交；git push 被系统自动审核拦，留给用户）。A1 复查过线后重开（学习预排 +0.039），在跑三条链：screen refmis2（约 12:30 出）、ffwd16 / ffwd16s2（FragForward 16 epoch 第 0 折 → dev 线 → 叠加探针）、a1full（加宽生成全量 → 剪枝 → 打分 → 排序器三种子，明早出）。判据都在 experiments.md 10-18 各行；当天汇报草稿在 scratchpad `day_report_1018.md`。
 
