@@ -4,6 +4,23 @@
 
 ## 0. 最新状态（2026-10-14 23:30 UTC = 亚利桑那 16:30；先读这一节，下面各节是此前的记录）
 
+**磁盘清理（2026-10-19 15:45 亚利桑那，用户要求；44 → 71 GB 可用）**：删了已完成干跑的 `_work*` 临时目录（stress_v21b、dryrun_v22_gpu 两支、dryrun_v21b_gpu、dryrun_blendveto_gpu）、作废的 `outputs/dryrun_v21_gpu` 与 `outputs/bundles/casmi-v3-v21`、失败实验的权重（`runs/fwd_20261019T193243Z`、`runs/ffwd_20261018T193033Z`、`runs/ffwd_20261019T074733Z` 的 .pt；config / history 保留）、作废运行的 oof.parquet（`runs/m3_20261019T043824Z{,_2,_3}`、`runs/m3_20261019T022320Z{,_2,_3}`；results.parquet 保留）、中止的运行（`runs/m3_20261019T074255Z{,_2,_3}`、`runs/gen_20261019T091903Z`）与 `runs/probes/popsplit_work`（成品在 artifacts）。
+
+**版本对照（2026-10-19，给用户看的简表）**
+
+| 版本 | 是什么 | 押哪一侧 | CV（对 v17，S1 dm / dpm） | 公榜 |
+|---|---|---|---|---|
+| v16 | v15 + NP-likeness 结构先验，知名度加权训练 | 冷门 | — | **0.425**（最好） |
+| v17 | v16 去掉知名度加权 + 知名度按存放者拆分 | 热门 | 基准 | 0.394 |
+| v18 | 'v16 + 拆分'（保留加权 + 拆分） | 冷门 | — | 0.414 |
+| v19 | v17 与 v18 的分数平均 | 两边折中 | — | 0.411 |
+| v21b | v17 + A1（加宽生成 + 学习剪枝）+ 同族降级，不分流 | 热门 | +0.0138 / +0.0160（A_np 没过安全线） | 待出 |
+| **v22** | s* ≥ 0.8 走 v17 + 降级，其余 A1 + 降级 | 热门（**主份候选**） | +0.0127 / +0.0149（检查全过） | Kaggle 在跑 |
+| （在做）冷门 A1 | 'v16 + 拆分' + A1（分流） | 冷门（第二份候选） | 待出 | — |
+| （在做）set3 | A1 的模板换成第三套（放宽位点） | 两边都可装 | 前提 +0.047（生成内），全量待出 | — |
+
+**2026-10-19 13:55（亚利桑那）——补充**：13:44 左右 pod 重启（uptime 归零、内核 134 → 138），screen 全没了，磁盘完好；Kaggle 上的 v22 运行（13:02 起）与 v21b 评分不受影响。已续跑：set3full（`GEN_RESUME=runs/gen_20261019T130950Z bash scripts/chains/set3_full.sh`，从 376 块续）、A1 冷门一侧（`scripts/chains/a1_popw_reuse.sh`：种子 0 / 1 用 `--reuse-m3` 由已存的五折模型重建 OOF，种子 2 已完成；最终模型过了判据再补）、GNN 768（`GNN_RESUME=runs/fwd_20261019T193243Z bash scripts/chains/gnn768.sh`）。v21b 已提交 57403751（等分）；v22 kernel `chronoscop/casmi26-v22-gated` 跑完 → 核对第一名与本地分流干跑 `outputs/dryrun_v22_gpu` → 提交。
+
 **2026-10-19 06:15（亚利桑那）——最新，先读这段**（用户睡了，全权；醒来给简短报告，草稿在 scratchpad `day_report_1019.md`）
 - **A1 修正版：门控版全过 → v22 候选成立**（experiments.md 10-19 13:05 UTC）：上一版 CV 的 NP-likeness 表缺 A1 的产物（14% 行缺失，提交端现算，等价 86%）且漏设 f3；补表、`train_m3` 缺分即退出、与 v17 同配置重跑三种子 `runs/m3_20261019T075457Z{_3,_2,}`（种子 0 / 1 / 2，带 --final）。门控（s* ≥ 0.8 走 v17）对 v17：S1 dm **+0.0087**（+0.0071..+0.0104）、dpm **+0.0106**、A_np −0.0006；不门控 +0.0096 / +0.0115 但 A_np 下界 −0.0155 不过。
 - **在跑 screen v21b**（`scripts/chains/v21b_package.sh`：A1 修正版最终模型 → 包 `outputs/bundles/casmi-v3-v21b`（数据集 chronoscop/casmi-v3-v21b）→ 等价检查 `runs/logs/v21b_eq_m3.log` + 干跑 `v21b_dryrun.log` → 压测 `v21b_stress.log`）。过了（一致 ≥ 99% 含平局翻转、干跑 validated）→ `$K datasets create -p outputs/bundles/casmi-v3-v21b` → `build_submission.py --bundle outputs/bundles/casmi-v3-v21b --pubchem-dataset chronoscop/casmi-pubchem-index --popularity-dataset chronoscop/casmi-pubchem-popularity --popularity-split-dataset chronoscop/casmi-pubchem-popularity-split --accelerator NvidiaTeslaT4` → `$K kernels push -p build --accelerator NvidiaTeslaT4` → 输出与干跑第一名核对 → `competitions submit`（工程与校准：Kaggle 上 A1 生成耗时）。

@@ -42,6 +42,11 @@ from ..retrieval.rank import Ranker, neutral_mass
 
 BUNDLE_MARKER = "casmi_bundle.json"
 FALLBACK_SMILES = "C"
+# The competition's test.parquet before the scoring rerun: 1,213 copies of enveda-180 training spectra (400 molecules). A Kaggle
+# commit run on it only smoke-tests every stage on SMOKE_MOLECULES molecules (2026-10-19, the user: the full pipeline was already
+# dry-run locally; the GPU quota goes to the scoring rerun, which replaces the file with the hidden test and runs in full).
+PLACEHOLDER_SHA256 = "2fa29c4aa06e93b48e0cd6619fd2de3f4e956f0019d242141678b7287f2b43e0"
+SMOKE_MOLECULES = 20
 _DEVICE = None
 
 
@@ -286,7 +291,9 @@ def probe_value(probe, ranked, ranked_keys, config, popularity_dir=None):
 
 
 def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tmp/casmi_work", top_k=25,
-        threads=None, mask_test_structures=False, mask_test_pool=False, pubchem_dir=None, popularity_dir=None, probe=None):
+        threads=None, mask_test_structures=False, mask_test_pool=False, pubchem_dir=None, popularity_dir=None, probe=None, smoke=None):
+    """smoke: rank only the first N molecules (sorted ids), the others get FALLBACK_SMILES; None = SMOKE_MOLECULES when this is a
+    Kaggle run on the placeholder test (sha256), else 0 (local dry runs always run in full unless asked)."""
     import numba
     timings, started = {}, time.monotonic()
     out_dir, work = Path(out_dir), Path(work_dir)
@@ -317,6 +324,14 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     pool = pd.read_parquet(bundle / "pool.parquet")
     ranker = Ranker(pool, library, view, params.tolerance_da, window_ppm=float(config["window_ppm"]))
     test = pd.read_parquet(data / "test.parquet")
+    all_ids = sorted(set(test.molecule_id.astype(str)))
+    if smoke is None:
+        from ..chem.pubchem_blocks import file_sha256 as test_sha256   # (run() imports file_sha256 itself further down)
+        smoke = SMOKE_MOLECULES if Path("/kaggle/input").is_dir() and test_sha256(data / "test.parquet") == PLACEHOLDER_SHA256 else 0
+    if smoke:
+        test = test[test.molecule_id.astype(str).isin(set(all_ids[:smoke]))].reset_index(drop=True)
+        print(f"Smoke run: {test.molecule_id.nunique()} of {len(all_ids)} molecules through every stage, the others get the fallback",
+              flush=True)
     spectra, hashes, removed, curated = _test_bundles(test, params)
     keep, masked, hidden = None, 0, set()
     if mask_test_structures or mask_test_pool:  # dry runs only: hide the placeholder's own structures
@@ -546,11 +561,15 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
         if not normal:
             ranked["smiles"] = [";".join(s.split(";")[::-1]) for s in ranked.smiles]
         print(f"probe {probe['statistic']}: value {value:.4f}, threshold {probe['threshold']}, normal output {normal}", flush=True)
+    if smoke:   # the molecules left out of a smoke run: fallback rows (no library hit: the gated merge sends them to its low branch)
+        missing = [m for m in all_ids if m not in set(ranked.molecule_id)]
+        ranked = pd.concat([ranked, pd.DataFrame({"molecule_id": missing, "smiles": FALLBACK_SMILES, "route": "smoke_fallback"})],
+                           ignore_index=True)
     submission = ranked[["molecule_id", "smiles"]]
-    report = validate_submission(submission, test, top_k)
+    report = validate_submission(submission, pd.DataFrame({"molecule_id": all_ids}), top_k)
     submission.to_csv(out_dir / "submission.csv", index=False)
     ranked.drop(columns=["smiles"]).to_csv(out_dir / "submission_diagnostics.csv", index=False)
-    summary = {"method": method, "bundle": config, "rdkit": rdkit, "validation": report,
+    summary = {"method": method, "bundle": config, "rdkit": rdkit, "validation": report, "smoke": int(smoke),
                "test_spectra": int(len(test)), "test_molecules": int(len(rows_by_molecule)),
                "test_peaks_removed_above_precursor_plus_2da": removed,
                "windows": ranked.window.value_counts().to_dict(), "routes": ranked.route.value_counts().to_dict(),

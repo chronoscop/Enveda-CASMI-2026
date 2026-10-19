@@ -12,7 +12,7 @@ V17=runs/m3_20261016T213118Z_3,runs/m3_20261016T213118Z_2,runs/m3_20261016T21311
 A1=$(cat runs/logs/a1fix_runs.txt)
 log "set 3 full: wide generation over all CV queries"
 python -u scripts/generation_cv.py --pubchem-run runs/pcx_20261011T154602Z --parents runs/prank_20261015T042015Z --top-parents 300 \
-  --edit-set 3 --stereo-free --count-known --product-budget 20000 --chunk-size 10 --workers 18 > runs/logs/set3full_gen.log 2>&1
+  --edit-set 3 --stereo-free --count-known --product-budget 20000 --chunk-size 10 --workers 25 ${GEN_RESUME:+--resume $GEN_RESUME} >> runs/logs/set3full_gen.log 2>&1
 echo "exit $?" >> runs/logs/set3full_gen.log
 grep -q "^exit 0" runs/logs/set3full_gen.log || { log "generation failed"; exit 1; }
 WIDE=$(grep -m1 "Run directory" runs/logs/set3full_gen.log | awk '{print $3}')

@@ -32,3 +32,28 @@ def test_bundle_slug_is_matched_as_a_folder(tmp_path):
         (tmp_path / slug / "casmi_bundle.json").write_text("{}")
     assert find_bundle_by_slug("casmi-v3-v17v", tmp_path).name == "casmi-v3-v17v"
     assert find_bundle_by_slug("casmi-v3-v17", tmp_path).name == "casmi-v3-v17"
+
+
+def test_branch_runs_in_its_own_process(tmp_path):
+    """run_branch: the target runs in a child process that imports this casmi package; its manifest comes back."""
+    from casmi.submission.gated import run_branch
+    (tmp_path / "fake_runner.py").write_text(
+        "import json, os\nfrom pathlib import Path\n"
+        "def run(bundle, data_dir, out_dir, work_dir, **kwargs):\n"
+        "    import casmi\n"
+        "    Path(out_dir).mkdir(parents=True, exist_ok=True)\n"
+        "    Path(out_dir, 'submission_manifest.json').write_text(json.dumps({'bundle': bundle, 'pid': os.getpid(), 'kwargs': kwargs,\n"
+        "        'casmi': casmi.__file__}))\n")
+    summary = run_branch("b1", None, tmp_path / "out", tmp_path / "work", {"top_k": 25, "threads": 2}, target="fake_runner:run",
+                         extra_path=tmp_path)
+    assert summary["bundle"] == "b1" and summary["kwargs"] == {"top_k": 25, "threads": 2}
+    assert summary["pid"] != __import__("os").getpid()
+    import casmi
+    assert summary["casmi"] == casmi.__file__
+
+
+def test_failed_branch_raises(tmp_path):
+    from casmi.submission.gated import run_branch
+    (tmp_path / "bad_runner.py").write_text("def run(*a, **k):\n    raise SystemExit(3)\n")
+    with pytest.raises(RuntimeError):
+        run_branch("b", None, tmp_path / "o", tmp_path / "w", {}, target="bad_runner:run", extra_path=tmp_path)

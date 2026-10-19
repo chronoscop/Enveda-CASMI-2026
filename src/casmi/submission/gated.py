@@ -3,18 +3,45 @@ library best similarity s* is at least the threshold take the "high" bundle's li
 molecules, where A1's wider generation costs a little), every other molecule the "low" bundle's (A1 + veto).
 
 Each pipeline runs on every molecule exactly as it was validated alone (its own equivalence check and dry runs), into its own
-output folder; s* is the shared M1 quantity (the diagnostics' top1_library_sim, the CV's s_star), checked equal in both
-branches before the lists are merged. The CV pseudo-runs of the gate take the same rule (scripts/probes/gate_runs.py).
+output folder and in its own Python process (Kaggle, 2026-10-19: in one process the second branch hit CUDA out of memory next
+to the 13 GB the first one still held); s* is the shared M1 quantity (the diagnostics' top1_library_sim, the CV's s_star),
+checked equal in both branches before the lists are merged. The CV pseudo-runs of the gate take the same rule
+(scripts/probes/gate_runs.py).
 """
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 
 import numpy as np
 import pandas as pd
 
-from .v3 import BUNDLE_MARKER, find_competition_dir, run, validate_submission
+from .v3 import BUNDLE_MARKER, find_competition_dir, validate_submission
+
+_BRANCH = ("import importlib, json, sys\n"
+           "a = json.loads(sys.argv[1])\n"
+           "module, name = a['target'].split(':')\n"
+           "getattr(importlib.import_module(module), name)(a['bundle'], a['data_dir'], a['out_dir'], a['work_dir'], **a['kwargs'])\n")
+
+
+def run_branch(bundle, data_dir, out_dir, work_dir, kwargs, target="casmi.submission.v3:run", extra_path=None):
+    """target(bundle, data_dir, out_dir, work_dir, **kwargs) in a fresh Python process that sees this casmi package (its output
+    lines are printed here as they come); returns the branch's submission_manifest.json. A failed branch raises."""
+    import casmi
+    paths = [str(Path(casmi.__file__).resolve().parent.parent)] + ([str(extra_path)] if extra_path else [])
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(paths + [os.environ.get("PYTHONPATH", "")]).rstrip(os.pathsep)}
+    args = json.dumps({"target": target, "bundle": str(bundle), "data_dir": None if data_dir is None else str(data_dir),
+                       "out_dir": str(out_dir), "work_dir": str(work_dir), "kwargs": kwargs})
+    with subprocess.Popen([sys.executable, "-u", "-c", _BRANCH, args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                          env=env, bufsize=1) as proc:
+        for line in proc.stdout:
+            print(line, end="", flush=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"branch {bundle} failed with exit code {proc.returncode}")
+    return json.loads((Path(out_dir) / "submission_manifest.json").read_text(encoding="utf-8"))
 
 
 def find_bundle_by_slug(slug, root="/kaggle/input"):
@@ -50,7 +77,7 @@ def run_gated(high_bundle=None, low_bundle=None, data_dir=None, out_dir="/kaggle
     out = Path(out_dir)
     bundles = {"high": Path(high_bundle) if high_bundle else find_bundle_by_slug(high_slug),
                "low": Path(low_bundle) if low_bundle else find_bundle_by_slug(low_slug)}
-    summaries = {name: run(bundle, data_dir, out / f"branch_{name}", f"{work_dir}_{name}", top_k=top_k, **kwargs)
+    summaries = {name: run_branch(bundle, data_dir, out / f"branch_{name}", f"{work_dir}_{name}", {"top_k": top_k, **kwargs})
                  for name, bundle in bundles.items()}
 
     def read(name, file):
