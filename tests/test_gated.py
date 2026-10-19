@@ -1,0 +1,34 @@
+import numpy as np
+import pandas as pd
+import pytest
+
+from casmi.submission.gated import find_bundle_by_slug, merge_gated
+
+
+def _frames():
+    high = pd.DataFrame({"molecule_id": ["a", "b", "c"], "smiles": ["H1", "H2", "H3"]})
+    low = pd.DataFrame({"molecule_id": ["c", "a", "b"], "smiles": ["L3", "L1", "L2"]})
+    diag = pd.DataFrame({"molecule_id": ["a", "b", "c"], "top1_library_sim": [0.95, 0.8, np.nan]})
+    return high, low, diag
+
+
+def test_merge_takes_the_high_list_at_or_above_the_threshold():
+    high, low, diag = _frames()
+    merged, take_high = merge_gated(high, low, diag, diag.iloc[::-1], 0.8)
+    assert merged.smiles.tolist() == ["H1", "H2", "L3"]          # 0.95 and 0.8 high; no library hit (NaN) low
+    assert take_high.tolist() == [True, True, False]
+
+
+def test_merge_refuses_branches_that_disagree_on_s_star():
+    high, low, diag = _frames()
+    other = diag.assign(top1_library_sim=[0.95, 0.79, np.nan])
+    with pytest.raises(AssertionError):
+        merge_gated(high, low, diag, other, 0.8)
+
+
+def test_bundle_slug_is_matched_as_a_folder(tmp_path):
+    for slug in ("casmi-v3-v17", "casmi-v3-v17v"):
+        (tmp_path / slug).mkdir()
+        (tmp_path / slug / "casmi_bundle.json").write_text("{}")
+    assert find_bundle_by_slug("casmi-v3-v17v", tmp_path).name == "casmi-v3-v17v"
+    assert find_bundle_by_slug("casmi-v3-v17", tmp_path).name == "casmi-v3-v17"

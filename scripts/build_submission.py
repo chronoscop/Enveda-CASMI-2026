@@ -34,6 +34,11 @@ def markdown_cell(source):
             "source": source.splitlines(keepends=True)}
 
 
+def _slug(bundle):
+    """The Kaggle dataset slug of a bundle folder (its dataset-metadata.json id after the owner)."""
+    return json.loads((Path(bundle) / "dataset-metadata.json").read_text(encoding="utf-8"))["id"].split("/")[1]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", default=str(ROOT / "build" / "kaggle_submission.ipynb"))
@@ -50,7 +55,12 @@ def main():
     parser.add_argument("--probe", help="leaderboard probe (an experiment approved by the user, never a final submission; "
                         'docs/experiments.md): JSON passed to run(probe=...), e.g. {"statistic": "world", "threshold": 25}; '
                         "give the probe its own --kernel-title and --out")
+    parser.add_argument("--gated-low", help="query-gated submission (casmi.submission.gated, 2026-10-19): this bundle ranks the "
+                        "molecules whose M1 best library similarity is below --gate, --bundle the others; both are attached")
+    parser.add_argument("--gate", type=float, default=0.8)
     args = parser.parse_args()
+    if args.gated_low and args.probe:
+        parser.error("--gated-low and --probe are separate notebooks")
     package = ROOT / "src" / "casmi"
     sources = {str(p.relative_to(package)).replace("\\", "/"): p.read_text(encoding="utf-8")
                for p in sorted(package.rglob("*.py"))}
@@ -89,6 +99,10 @@ def main():
         sys.path.insert(0, str(PKG))
         """),
         code_cell(f"""
+        from casmi.submission.gated import run_gated
+        SUMMARY = run_gated(high_slug={_slug(args.bundle)!r}, low_slug={_slug(args.gated_low)!r}, data_dir=DATA_DIR, threshold={args.gate!r})
+        SUMMARY
+        """) if args.gated_low else code_cell(f"""
         from casmi.submission.v3 import run
         SUMMARY = run(BUNDLE_DIR, DATA_DIR{", probe=" + repr(json.loads(args.probe)) if args.probe else ""})
         SUMMARY
@@ -107,6 +121,12 @@ def main():
     if args.bundle:
         bundle_id = json.loads((Path(args.bundle) / "dataset-metadata.json").read_text(encoding="utf-8"))["id"]
         datasets = [bundle_id, args.rdkit_dataset]
+        if args.gated_low:   # the second bundle (its PubChem / popularity datasets are the first one's: checked)
+            low = json.loads((Path(args.gated_low) / "casmi_bundle.json").read_text(encoding="utf-8"))
+            high = json.loads((Path(args.bundle) / "casmi_bundle.json").read_text(encoding="utf-8"))
+            if {k for k in ("pubchem", "popularity", "popularity_split") if k in low} - {k for k in ("pubchem", "popularity", "popularity_split") if k in high}:
+                raise SystemExit("--gated-low uses a PubChem / popularity block that --bundle does not")
+            datasets.insert(1, json.loads((Path(args.gated_low) / "dataset-metadata.json").read_text(encoding="utf-8"))["id"])
         if "pubchem" in json.loads((Path(args.bundle) / "casmi_bundle.json").read_text(encoding="utf-8")):
             if not args.pubchem_dataset:
                 raise SystemExit("The bundle uses the PubChem channel: pass --pubchem-dataset <owner>/<slug>")

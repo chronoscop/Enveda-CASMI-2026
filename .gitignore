@@ -8,6 +8,7 @@
 /outputs/
 /build/
 /build_probe_*/
+/build_gated/
 /.local_packages/
 
 # Large binaries anywhere

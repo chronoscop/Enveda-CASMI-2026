@@ -1,0 +1,26 @@
+#!/usr/bin/env python
+"""Local dry run of the query-gated submission (casmi.submission.gated.run_gated): both bundles on the competition files,
+each into its own branch folder, then the merged submission.csv.
+
+    python scripts/predict_gated.py --high outputs/bundles/casmi-v3-v17v --low outputs/bundles/casmi-v3-v21b --out outputs/dryrun_v22_gpu
+"""
+import argparse
+
+from casmi import paths
+from casmi.submission.gated import run_gated
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--high", required=True, help="bundle for molecules with s* >= --gate")
+    parser.add_argument("--low", required=True, help="bundle for the others")
+    parser.add_argument("--gate", type=float, default=0.8)
+    parser.add_argument("--out", default=str(paths.repo_root() / "outputs" / "dryrun_gated"))
+    parser.add_argument("--data-dir", default=str(paths.data_dir()))
+    parser.add_argument("--threads", type=int)
+    args = parser.parse_args()
+    run_gated(args.high, args.low, args.data_dir, out_dir=args.out, work_dir=f"{args.out}/_work", threshold=args.gate, threads=args.threads)
+
+
+if __name__ == "__main__":
+    main()
