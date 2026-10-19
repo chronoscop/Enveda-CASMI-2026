@@ -51,12 +51,43 @@ def ragged(starts, counts):
     return starts[owner] + (torch.arange(int(counts.sum()), device=counts.device) - offsets[owner]), owner
 
 
+class MAB(nn.Module):
+    """Multihead attention block of the Set Transformer (Lee et al. 2019): queries attend to a set, then a feed-forward layer."""
+
+    def __init__(self, dim, heads, dropout):
+        super().__init__()
+        self.attn = nn.MultiheadAttention(dim, heads, dropout=dropout, batch_first=True)
+        self.ln1, self.ln2 = nn.LayerNorm(dim), nn.LayerNorm(dim)
+        self.ff = nn.Sequential(nn.Linear(dim, 2 * dim), nn.SiLU(), nn.Linear(2 * dim, dim))
+
+    def forward(self, q, kv, pad=None):
+        h = self.ln1(q + self.attn(q, kv, kv, key_padding_mask=pad, need_weights=False)[0])
+        return self.ln2(h + self.ff(h))
+
+
+class ISAB(nn.Module):
+    """Induced set attention block (Set Transformer): a structure's pieces exchange information through `inducing` learned
+    summaries, at a cost linear in the number of pieces (ICEBERG predicts intensities with a set transformer over the
+    fragments: a piece's share depends on the others)."""
+
+    def __init__(self, dim, inducing=16, heads=4, dropout=0.1):
+        super().__init__()
+        self.inducing = nn.Parameter(torch.randn(1, inducing, dim) * dim ** -0.5)
+        self.summarize, self.broadcast = MAB(dim, heads, dropout), MAB(dim, heads, dropout)
+
+    def forward(self, x, pad):
+        """x [structures, pieces, dim] padded; pad [structures, pieces] True where padding."""
+        return self.broadcast(x, self.summarize(self.inducing.expand(len(x), -1, -1).to(x.dtype), x, pad))
+
+
 class FragForward(nn.Module):
     encoder_kind = "fragfwd"
 
     def __init__(self, n_extra, dim=512, layers=8, frag_dim=128, hidden=512, dropout=0.1, null_prior=0.45, ppm=10.0,
-                 tol_abs=0.002, null_tau=0.05):
+                 tol_abs=0.002, null_tau=0.05, context=0, inducing=16):
         super().__init__()
+        # piece context (2026-10-19): ISAB blocks over each structure's pieces before scoring (0 = the original model)
+        self.piece_context = nn.ModuleList(ISAB(frag_dim, inducing, 4, dropout) for _ in range(context))
         self.encoder = GraphEncoder(dim, layers, dropout)
         self.node_proj = nn.Linear(dim, frag_dim)
         self.frag_mlp = nn.Sequential(nn.Linear(2 * frag_dim + 1 + len(MASSES), hidden), nn.SiLU(), nn.Linear(hidden, frag_dim))
@@ -87,7 +118,25 @@ class FragForward(nn.Module):
         feats = torch.cat([inside / size[:, None], (total[f_owner] - inside) / (whole - size).clamp_min(1.0)[:, None],
                            torch.log(size / whole)[:, None], torch.log1p(counts.float())], dim=1)
         n_frag = torch.bincount(f_owner, minlength=n)
-        return FragEmb(pooled[inverse], inverse, torch.cumsum(n_frag, 0) - n_frag, n_frag, self.frag_mlp(feats), counts)
+        phi = self.frag_mlp(feats)
+        if len(self.piece_context):
+            phi = self._piece_context(phi, n_frag)
+        return FragEmb(pooled[inverse], inverse, torch.cumsum(n_frag, 0) - n_frag, n_frag, phi, counts)
+
+    def _piece_context(self, phi, n_frag):
+        """phi [pieces, frag_dim] (structure by structure, as FragmentStore.batch) after the ISAB blocks, each structure padded
+        to the longest; structures without pieces contribute no rows."""
+        counts = n_frag[n_frag > 0]
+        if not len(counts):
+            return phi
+        owner = torch.repeat_interleave(torch.arange(len(counts), device=phi.device), counts)
+        pos = torch.arange(len(phi), device=phi.device) - (torch.cumsum(counts, 0) - counts)[owner]
+        x = phi.new_zeros((len(counts), int(counts.max()), phi.shape[1]))
+        x[owner, pos] = phi
+        pad = torch.arange(x.shape[1], device=phi.device)[None, :] >= counts[:, None]
+        for block in self.piece_context:
+            x = block(x, pad)
+        return x[owner, pos]
 
     def log_probs(self, emb, ion, cond):
         """(row of each (row, piece) pair [M], its piece (index into emb.phi) [M], log p [M, N_SHIFT], log p of the null [R])."""
@@ -314,7 +363,8 @@ def load_fragforward(run_dir, device, weights="best.pt"):
     from pathlib import Path
     ckpt = torch.load(Path(run_dir) / weights, map_location=device, weights_only=False)
     model = FragForward(ckpt["n_extra"], ckpt["dim"], ckpt["layers"], ckpt["frag_dim"], ckpt["hidden"], ckpt["dropout"],
-                        ckpt["null_prior"], null_tau=ckpt["null_tau"]).to(device)
+                        ckpt["null_prior"], null_tau=ckpt["null_tau"], context=ckpt.get("context", 0),
+                        inducing=ckpt.get("inducing", 16)).to(device)
     model.load_state_dict(ckpt["model"])
     model.support = ckpt.get("support", "v1")   # its fragment support (chem/fragments.fragment_sets; v2 since 2026-10-17)
     return model.eval()

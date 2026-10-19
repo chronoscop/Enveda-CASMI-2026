@@ -145,6 +145,9 @@ def main():
     parser.add_argument("--frag-dim", type=int, default=128)
     parser.add_argument("--hidden", type=int, default=512)
     parser.add_argument("--dropout", type=float, default=0.1)
+    parser.add_argument("--context", type=int, default=0, help="ISAB blocks over each structure's pieces before scoring (2026-10-19; "
+                        "0 = the original model)")
+    parser.add_argument("--inducing", type=int, default=16, help="learned summaries per ISAB block")
     parser.add_argument("--null-prior", type=float, default=0.45, help="the null entry's share before training")
     parser.add_argument("--null-tau", type=float, default=0.05, help="the null's share of a peak falls as exp(-intensity / tau)")
     parser.add_argument("--lr", type=float, default=1e-3)
@@ -303,7 +306,8 @@ def main():
     del peak_mz, peak_y
     n_extra = ion.shape[1] + cond_all.shape[1]
     settings = {"n_extra": n_extra, "dim": args.dim, "layers": args.gnn_layers, "frag_dim": args.frag_dim, "hidden": args.hidden,
-                "dropout": args.dropout, "null_prior": args.null_prior, "null_tau": args.null_tau}
+                "dropout": args.dropout, "null_prior": args.null_prior, "null_tau": args.null_tau, "context": args.context,
+                "inducing": args.inducing}
     model = FragForward(**settings).to(device)
     if args.init:   # the isomer fine-tune starts from the base run's weights
         model.load_state_dict(torch.load(Path(args.init) / "best.pt", map_location=device, weights_only=False)["model"])

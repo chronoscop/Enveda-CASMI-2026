@@ -51,6 +51,9 @@ def main():
     parser.add_argument("--blend-run", help="second configuration's M3 run (fold models, same features): check the blend")
     parser.add_argument("--blend-weight", type=float, default=0.5, help="weight of m3_run's group in the blend")
     parser.add_argument("--reference", help="run whose results.parquet holds the blended CV ranks (blend_rankers.py pseudo run)")
+    parser.add_argument("--qidx", help="debugging: check only these CV qidx (comma list) instead of the stratified sample")
+    parser.add_argument("--dump", help="debugging: write the live candidates (identity, score, features) of the checked queries "
+                        "to this parquet, to compare with the run's oof.parquet")
     parser.add_argument("--veto", type=float, default=0.0, help="post-hoc veto threshold applied after the ranker (as the bundle's "
                         "m3.posthoc_veto); --reference then holds the vetoed CV ranks (blend_rankers.py --veto)")
     args = parser.parse_args()
@@ -86,6 +89,8 @@ def main():
         stratum = stratum.loc[queries.index]
     sample = (queries.groupby(stratum, group_keys=False)
               .apply(lambda g: g.sample(min(args.per_stratum, len(g)), random_state=2)).sort_values("qidx"))
+    if args.qidx:
+        sample = queries[queries.qidx.isin([int(x) for x in args.qidx.split(",")])].sort_values("qidx")
     sample["qidx_base"] = results.qidx_base.reindex(sample.qidx).to_numpy()   # the base query (a twin's generated list and parents)
     pool, ecfp, maccs = load_pool(dirs["pool"])
     fps = {"ecfp": np.asarray(ecfp), "maccs": np.asarray(maccs)}
@@ -153,7 +158,7 @@ def main():
     def pop_counts(candidates, keys):
         ids, inverse = np.unique(candidates.pool_id.to_numpy(np.int64), return_inverse=True)
         return pop_table.lookup(np.asarray(keys, dtype=object)[ids])[inverse]
-    compared, agree, tie_flips, mismatches = 0, 0, 0, []
+    compared, agree, tie_flips, mismatches, dumps = 0, 0, 0, [], []
     for (seed, fold), block in sample.groupby(["role_seed", "fold"]):
         keep, _ = library_mask(meta, structures, fold, seed)
         m1.set_keep(keep)
@@ -257,6 +262,14 @@ def main():
             n_pc = 0
         scores = ranker_scores(booster, features, used)   # as in m3_orders (features carry the forward columns)
         f_q, f_id = features.qidx.to_numpy(), features.pool_id.to_numpy()
+        if args.dump:
+            frame = features[["qidx", "pool_id"] + [c for c in used if c in features]].copy()
+            frame["cv_qidx"] = block.qidx.to_numpy()[f_q]
+            frame["view"] = block.view.to_numpy()[f_q]
+            frame["score"] = scores
+            frame["source"] = np.where(f_id < len(pool), "pool", np.where(f_id < len(pool) + n_pc, "pubchem", "generated"))
+            frame["official_key"] = ext_keys[f_id] if pubchem else pool.official_key.to_numpy()[f_id]
+            dumps.append(frame)
         for i, (q, order) in enumerate(zip(block.itertuples(index=False), orders)):
             if pubchem:
                 hits = np.flatnonzero(ext_keys[np.asarray(order, np.int64)] == q.official_key)
@@ -282,6 +295,9 @@ def main():
                 mismatches.append(detail)
         print(f"seed {seed} fold {fold}: {len(block)} queries; agree {agree}/{compared} (+{tie_flips} exact-score tie flips)",
               flush=True)
+    if args.dump and dumps:
+        pd.concat(dumps, ignore_index=True).to_parquet(args.dump, index=False)
+        print(f"live candidates written to {args.dump}", flush=True)
     out = {"compared": compared, "rank_agrees": agree, "share": round(agree / max(compared, 1), 4),
            "exact_score_tie_flips": tie_flips, "share_up_to_ties": round((agree + tie_flips) / max(compared, 1), 4),
            "mismatch_examples": mismatches, "minutes": round((time.monotonic() - started) / 60, 1)}

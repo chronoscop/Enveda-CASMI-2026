@@ -216,8 +216,9 @@ def frame_of(qidx, win, scores, feas):
                          "n_edits": np.array([f[0] for f in feas], np.int64), "n_products": np.array([f[1] for f in feas], np.int64)})
 
 
-def _feasibility_chunk(pairs):
-    return feasibility(pairs)
+def _feasibility_chunk(item):
+    pairs, edit_set = item
+    return feasibility(pairs, edit_set)
 
 
 def learned_parents(bundles, pool, pool_ecfp, pool_maccs, scorer, booster, top, workers=0, hidden=None, edit_set=1, group=4,
@@ -245,7 +246,7 @@ def learned_parents(bundles, pool, pool_ecfp, pool_maccs, scorer, booster, top, 
     if len(union):
         limit_child_threads()
         tasks = [(smiles[p], True) for p in union]
-        chunks = [[(smiles[p], d) for p, d in pairs[i:i + 2000]] for i in range(0, len(pairs), 2000)]
+        chunks = [([(smiles[p], d) for p, d in pairs[i:i + 2000]], edit_set) for i in range(0, len(pairs), 2000)]
         if workers > 1:
             with concurrent.futures.ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as ex:
                 feats.update(zip(union.tolist(), ex.map(_structure_input, tasks, chunksize=64)))

@@ -45,6 +45,10 @@ def main():
     parser.add_argument("--features-tag", help="write the features (no ranking) under this tag for parent_lists.py")
     parser.add_argument("--round", type=int, default=None, help="with --features-tag: table_features digits (8: precise path)")
     parser.add_argument("--audit", default="runs/probes/generation_reach_full.parquet", help="labels of the B queries (fwd_pairs)")
+    parser.add_argument("--edit-set", type=int, default=1, choices=(1, 2, 3), help="chem/edits.EDIT_SETS of the parent window (mass "
+                        "differences) and the feasibility counts (2026-10-19: the ranker was trained with set 1; sets 2 and 3 share 28 "
+                        "mass changes, 12 more than set 1)")
+    parser.add_argument("--queries", help="parquet with a qidx column: only these queries (of --views)")
     args = parser.parse_args()
     if not args.features_tag and not args.prank:
         raise SystemExit("pass --prank (ranking) or --features-tag (features for parent_lists.py)")
@@ -59,6 +63,8 @@ def main():
     keep = ((queries.view.eq("A") & ("A" in wanted)) | (queries.view.eq("B") & pc_only & ("pc_only" in wanted))
             | (queries.view.eq("B") & ~pc_only & ("B" in wanted)))
     queries = queries[keep]
+    if args.queries:
+        queries = queries[queries.qidx.isin(pd.read_parquet(args.queries, columns=["qidx"]).qidx)]
     if args.max_queries:
         queries = queries.groupby("fold", group_keys=False)[queries.columns].apply(lambda g: g.head(args.max_queries))
     dirs = {k: Path(v) for k, v in read_json(Path(M1_RUN) / "stage1.json")["dirs"].items()}
@@ -97,7 +103,8 @@ def main():
         if args.features_tag:
             part = out / f"features_fold{int(fold)}.parquet"
             if not part.is_file():
-                _, table = learned_parents(bundles, pool, ecfp, maccs, scorer, None, args.top, workers=workers, hidden=hidden, digits=args.round)
+                _, table = learned_parents(bundles, pool, ecfp, maccs, scorer, None, args.top, workers=workers, hidden=hidden, digits=args.round,
+                                           edit_set=args.edit_set)
                 table["qidx"] = block.qidx.to_numpy()[table.qidx.to_numpy()]
                 table[["qidx", "pool_id", "delta", "m2", "g", "mix_rank", *SCORES[2:], "n_edits", "n_products"]].to_parquet(part, index=False)
             frames.append(pd.read_parquet(part))
@@ -105,7 +112,7 @@ def main():
         else:
             booster = lgb.Booster(model_file=str(prank / f"fold_{int(fold)}.txt"))
             ranked, _ = learned_parents(bundles, pool, ecfp, maccs, scorer, booster, args.top, workers=workers, hidden=hidden,
-                                        digits=read_json(prank / "config.json").get("round"))
+                                        digits=read_json(prank / "config.json").get("round"), edit_set=args.edit_set)
             ranked["qidx"] = block.qidx.to_numpy()[ranked.qidx.to_numpy()]
             frames.append(ranked)
             print(f"fold {fold}: {len(block):,} queries ranked; {(time.monotonic() - started) / 60:.1f} min", flush=True)

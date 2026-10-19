@@ -72,13 +72,30 @@ def answer_rank(cand, score):
     return pd.Series(out)
 
 
+MAX_GROUP = 9999   # LightGBM lambdarank allows at most 10,000 rows per query (edit set 3 lists reach ~3,000 on average)
+
+
+def capped(cand, rng):
+    """bool [rows]: every row of a query up to MAX_GROUP rows; a larger query keeps its answer rows and random others (training
+    only; the features are computed before, the predictions cover every row)."""
+    keep = np.ones(len(cand), bool)
+    for _, idx in cand.groupby("qidx", sort=False).indices.items():
+        if len(idx) > MAX_GROUP:
+            ans = idx[cand.is_answer.to_numpy()[idx]]
+            rest = rng.choice(idx[~cand.is_answer.to_numpy()[idx]], MAX_GROUP - len(ans), replace=False)
+            keep[idx] = False
+            keep[np.concatenate([ans, rest])] = True
+    return keep
+
+
 def learned_scores(cand, fold_of):
     fold = cand.qidx.map(fold_of).to_numpy()
     pred = np.zeros(len(cand))
     x = cand[FEATURES].astype(np.float64).to_numpy()
     y = cand.is_answer.to_numpy().astype(np.int32)
+    cap = capped(cand, np.random.default_rng(0))
     for f in sorted(set(fold)):
-        tr, te = fold != f, fold == f
+        tr, te = (fold != f) & cap, fold == f
         groups = cand.loc[tr].groupby("qidx", sort=False).size().to_numpy()
         for seed in SEEDS:
             booster = lgb.train({**PARAMS, "seed": seed}, lgb.Dataset(x[tr], y[tr], group=groups, feature_name=FEATURES,

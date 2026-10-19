@@ -654,6 +654,10 @@ def main():
                                  + ([gen_structures.official_key.to_numpy(dtype=object)] if gen_run is not None else []))
         ids, inverse = np.unique(features.pool_id.to_numpy(np.int64), return_inverse=True)
         np_score = prior.reindex(sp_keys[ids]).to_numpy(np.float64)[inverse]
+        if not np.isfinite(np_score).all():   # the submission scores every candidate: a key missing here is a CV-only signal
+            raise SystemExit(f"--structure-prior: {int((~np.isfinite(np_score)).sum()):,} of {len(np_score):,} rows have no NP-likeness "
+                             "score (2026-10-19: the table lacked a generation run's products); extend it with scripts/structure_prior.py "
+                             "--tables <the generation / PubChem run's structures.parquet>")
         add_structure_prior_features(features, np_score)
         log(f"Structure prior ({Path(args.structure_prior).name}): scored {np.isfinite(np_score).mean():.4f} of {len(features):,} rows")
         prior = sp_keys = np_score = None
