@@ -52,10 +52,27 @@ def fit(cand, rows, seed, rounds, threads):
     return lgb.train({**PARAMS, "seed": seed, "num_threads": threads}, data, rounds)
 
 
+MAX_GROUP = 9999   # LightGBM lambdarank allows at most 10,000 rows per query
+
+
 def train_rows(cand, train_mask, query_pool, n_queries, rng):
-    """Row positions (grouped by query) of up to n_queries B queries drawn from query_pool, labelled rows only."""
+    """Row positions (grouped by query) of up to n_queries B queries drawn from query_pool, labelled rows only; a query with
+    more than MAX_GROUP rows keeps its answer rows and a random subset of the others (features were computed on all rows)."""
     chosen = query_pool if len(query_pool) <= n_queries else rng.choice(query_pool, n_queries, replace=False)
-    return np.flatnonzero(train_mask & cand.qidx.isin(chosen).to_numpy())
+    rows = np.flatnonzero(train_mask & cand.qidx.isin(chosen).to_numpy())
+    q = cand.qidx.to_numpy()[rows]
+    starts = np.flatnonzero(np.r_[True, q[1:] != q[:-1]])
+    ends = np.r_[starts[1:], len(rows)]
+    keep = []
+    answer = cand.is_answer.to_numpy(bool)
+    for s, e in zip(starts, ends):
+        group = rows[s:e]
+        if len(group) <= MAX_GROUP:
+            keep.append(group)
+            continue
+        pos, neg = group[answer[group]], group[~answer[group]]
+        keep.append(np.sort(np.concatenate([pos, rng.choice(neg, MAX_GROUP - len(pos), replace=False)])))
+    return np.concatenate(keep) if keep else rows
 
 
 def main():
