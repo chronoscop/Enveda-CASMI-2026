@@ -4,6 +4,8 @@
 
 ## 0. 最新状态（2026-10-14 23:30 UTC = 亚利桑那 16:30；先读这一节，下面各节是此前的记录）
 
+**磁盘清理（2026-10-20 13:20 亚利桑那，用户要求'清多一点'；62 → 106 GB 可用，删 47 GB）**：关闭实验的 FragForward 支持集 v2 碎片缓存（`artifacts/fragment_sets/*_v2.npz`，16.6 GB；生产用 v1 的保留）、旧版知名度拆分表 `artifacts/pubchem_popularity_split/d310e188981254ef`、与 artifacts 原件重复的数据集副本 `outputs/datasets/`（要出新版本时从 artifacts 复制）、作废模型包 `outputs/bundles/casmi-v3-{blend,blendveto,v16,v17}`（Kaggle 上都有数据集）、k_p 200 的 PubChem 运行 `runs/pcx_20261018T013055Z` 与它的 `runs/fwdcv_20261018T02*`、精确第三套宽生成的大表（`runs/gen_20261019T130950Z/{structures,candidates}.parquet`；小文件保留）、两个旧特征缓存（gen_20261015T185348Z、gen_20261020T034716Z）、母体排序探针的中间表（`runs/probes/parent_rank_scores_*`、`parent_feasibility_*` 等）、已关闭 / 被取代运行的 oof.parquet（m3_20261017T112800Z*、m3_20261018T164910Z*）与重启截断的 `runs/m3_20261019T160120Z_{2,3}`（已由 m3_20261019T205114Z 重建取代）。清单：草稿区 delete_1020.txt。
+
 **2026-10-20 02:00（亚利桑那）——最新，compact 后先读这段**（我全权领导；用户只 push / 批准 / 转发 Fable；回复中文、简短；compact 后若用户还没说话，只悄悄重挂监视器，不开新调查）
 - **第三套过线**（experiments.md 10-20 08:48 UTC）：门控对 v17 S1 dm +0.0155、对 A1 门控 +0.0067，登记判据全过 → 第三套替代第二套（热门主份）。代价 E_pc −0.006（合成答案）。
 - **v22 公榜 0.405**（v21b 0.404），读法内。两步编辑两版都不过（≤ 0.3% dm），关闭。
