@@ -163,10 +163,12 @@ def family_counts(candidates, keys, generated_runs):
     """Per candidate row (qidx = query position, pool_id = extended id; keys: official key per extended id), the distinct
     parents of its query's generator that yield its structure: a generated record's gen_parents (also those dropped from the
     list as duplicates of a PubChem candidate) or a known structure's count from the diagnostics (GenerationChannel.query
-    with count_known), 0 otherwise. As train_m3.py --family on the CV."""
+    with count_known), 0 otherwise; a two-stage generator's lists are pruned, so its diagnostics' "family" counts every listed product
+    (GenerationChannel.two_stage). As train_m3.py --family on the CV."""
     counts = []
     for records, diagnostics in generated_runs:
-        c = {rec["official_key"]: rec["gen_parents"] for rec in records}
+        c = dict(diagnostics.get("family", {}))
+        c.update({rec["official_key"]: rec["gen_parents"] for rec in records})
         c.update(diagnostics.get("known", {}))
         counts.append(c)
     q, k = candidates.qidx.to_numpy(np.int64), np.asarray(keys, dtype=object)[candidates.pool_id.to_numpy(np.int64)]

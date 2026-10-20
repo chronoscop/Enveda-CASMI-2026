@@ -12,6 +12,12 @@ rows (in_answer_component), so one run serves views A and B (rows of the compone
 (the answer can only come from generation; train_m3.py builds the twins).
 Outputs runs/gen_<UTC>/: candidates.parquet, structures.parquet (one row per official key: record fields,
 fingerprints, gen_id), queries.parquet, report.md, config.json.
+
+Two-stage generation (--canon-top N --prune-top 350 --prerank-run runs/gen_<pruned>, 2026-10-20; GenerationChannel.two_stage):
+each query is pruned by its own fold's cross-fitted pre-rankers of a pruned run (prerank_fold<k>_s*.txt, scripts/prune_generated.py),
+as scripts/prune_generated.py prunes a one-stage run, but only the pre-ranker's top N products are canonicalized. The run is then
+a pruned run (candidates = the kept lists) and also writes family.parquet (qidx, official_key, n_parents: every listed product,
+raw keys where not canonicalized), which train_m3.py --family reads in place of the full lists.
 """
 import argparse
 import concurrent.futures
@@ -37,11 +43,17 @@ GEN_COLUMNS = ["qidx", "official_key", "m2", "mass_ppm", "gen_edit", "gen_rank",
                "is_answer", "list_rank"]
 
 
-def _init(pool_dir, channel_config, parents_path=None, count_known=False):
+def _init(pool_dir, channel_config, parents_path=None, count_known=False, prerank_run=None):
     from casmi.retrieval.generation import GenerationChannel
     from casmi.retrieval.pubchem_channel import init_worker
     init_worker()
     _W["channel"] = GenerationChannel(**channel_config)
+    if prerank_run:   # two-stage generation: each fold's cross-fitted pre-rankers (seeds averaged)
+        import lightgbm as lgb
+        _W["prerank"] = {}
+        for model in sorted(Path(prerank_run).glob("prerank_fold*_s*.txt")):
+            fold = int(model.stem.split("_")[1][len("fold"):])
+            _W["prerank"].setdefault(fold, []).append(lgb.Booster(model_file=str(model)))
     _W["count_known"] = bool(count_known)
     pool = pd.read_parquet(Path(pool_dir) / "pool.parquet", columns=["official_key", "output_smiles", "exact_mass"])
     _W["keys"] = frozenset(pool.official_key)
@@ -57,8 +69,8 @@ def _init(pool_dir, channel_config, parents_path=None, count_known=False):
 
 def _chunk(task):
     chunk_id, items = task
-    cand, qrows, known = [], [], []
-    for qidx, masses, logits, analog_ids, analog_sims, allowed, answer_key, masked, batch_parents in items:
+    cand, qrows, known, family = [], [], [], []
+    for qidx, masses, logits, analog_ids, analog_sims, allowed, answer_key, masked, batch_parents, fold in items:
         started = time.monotonic()
         ids = np.asarray(analog_ids, np.int64)
         channel, extra = _W["channel"], None
@@ -85,8 +97,10 @@ def _chunk(task):
                 (np.concatenate([b_smiles, np.asarray(extra[0], dtype=object)]), np.concatenate([b_mass, np.asarray(extra[1], np.float64)]),
                  np.concatenate([b_g, np.asarray(extra[2], np.float64)]))
         out, diag = channel.query(masses, logits, analog_sims, _W["smiles"][ids], _W["mass"][ids],
-                                  _Exclude(_W["keys"], frozenset(allowed) | frozenset(masked)), extra, count_known=_W["count_known"])
+                                  _Exclude(_W["keys"], frozenset(allowed) | frozenset(masked)), extra, count_known=_W["count_known"],
+                                  prerank=_W["prerank"][fold] if "prerank" in _W else None)
         known += [(qidx, key, n) for key, n in diag.get("known", {}).items()]
+        family += [(qidx, key, n) for key, n in diag.get("family", {}).items()]
         listed = 0
         for position, rec in enumerate(out, 1):
             is_answer = rec["official_key"] == answer_key
@@ -94,8 +108,9 @@ def _chunk(task):
             cand.append({"qidx": qidx, **{k: rec[k] for k in STRUCTURE_COLUMNS}, **{k: rec[k] for k in GEN_COLUMNS[2:8]},
                          "in_answer_component": rec["official_key"] in allowed, "is_answer": is_answer, "list_rank": position})
         qrows.append({"qidx": qidx, "gen_products": diag["products"], "gen_listed": diag["listed"], "answer_list_rank": listed,
-                      "seconds": round(time.monotonic() - started, 3), **({"budget_hit": diag["budget_hit"]} if "budget_hit" in diag else {})})
-    return chunk_id, cand, qrows, known
+                      "seconds": round(time.monotonic() - started, 3), **({"budget_hit": diag["budget_hit"]} if "budget_hit" in diag else {}),
+                      **({"gen_canonicalized": diag["canonicalized"]} if "canonicalized" in diag else {})})
+    return chunk_id, cand, qrows, known, family
 
 
 def report(out, qres, candidates, structures, density):
@@ -140,6 +155,11 @@ def main():
     parser.add_argument("--product-budget", type=int, default=0, help="no further parent is edited once a query has made this many "
                         "products (0 = no budget; GenerationChannel product_budget)")
     parser.add_argument("--stereo-free", action="store_true", help="edit the parents' stereo-free SMILES (GenerationChannel stereo_free)")
+    parser.add_argument("--canon-top", type=int, default=0, help="two-stage generation: canonicalize only the pre-ranker's N best products "
+                        "(GenerationChannel canon_top; needs --prune-top and --prerank-run)")
+    parser.add_argument("--prune-top", type=int, default=0, help="two-stage generation: each list keeps its N best (GenerationChannel prune_top)")
+    parser.add_argument("--prerank-run", help="two-stage generation: a pruned run (scripts/prune_generated.py) whose fold pre-rankers "
+                        "prerank_fold<k>_s*.txt score each query (the query's own fold, seeds averaged)")
     parser.add_argument("--count-known", action="store_true", help="also write known.parquet (qidx, official_key, n_parents): the pool "
                         "structures the parents yield, with their number of distinct parents (family consensus for known candidates; "
                         "the generated candidates are unchanged)")
@@ -170,12 +190,16 @@ def main():
     channel_config = {"top_analogs": args.top_analogs, "ppm": 10.0, "top_parents": args.top_parents,
                       **({"edit_set": args.edit_set} if args.edit_set != 1 else {}), **({"stereo_free": True} if args.stereo_free else {}),
                       **({"relaxed_top": args.relaxed_top} if args.relaxed_top else {}),
-                      **({"product_budget": args.product_budget} if args.product_budget else {})}
+                      **({"product_budget": args.product_budget} if args.product_budget else {}),
+                      **({"canon_top": args.canon_top, "prune_top": args.prune_top} if args.canon_top else {})}
+    if args.canon_top and not (args.prune_top > 0 and args.prerank_run and sorted(Path(args.prerank_run).glob("prerank_fold*_s*.txt"))):
+        raise SystemExit("--canon-top needs --prune-top and a --prerank-run with prerank_fold<k>_s*.txt")
     if args.resume:
         out = Path(args.resume)
         previous = read_json(out / "config.json")
         if (previous["channel"], previous["max_queries"], previous.get("b_share", 1.0), previous.get("chunk_size"), previous.get("chunk_order", "qidx"),
-                previous.get("batch")) != (channel_config, args.max_queries, args.b_share, args.chunk_size, args.chunk_order, batch_config):
+                previous.get("batch"), previous.get("prerank_run")) != (channel_config, args.max_queries, args.b_share, args.chunk_size,
+                                                                        args.chunk_order, batch_config, args.prerank_run if args.canon_top else None):
             raise SystemExit("--resume: the interrupted run used other arguments")
     else:
         out = paths.new_run_dir("gen")
@@ -185,6 +209,7 @@ def main():
                                             "channel": channel_config, "max_queries": args.max_queries, "b_share": args.b_share, "chunk_size": args.chunk_size,
                                             "chunk_order": args.chunk_order, "batch": batch_config,
                                             "parents": args.parents, "count_known": args.count_known, "queries_file": args.queries,
+                                            **({"prerank_run": args.prerank_run, "top": args.prune_top} if args.canon_top else {}),
                                             **run_cv.git_state()})
     m1_run = Path(pc_config["m1_run"])
     dirs = {k: Path(v) for k, v in read_json(m1_run / "stage1.json")["dirs"].items()}
@@ -240,34 +265,36 @@ def main():
                 a_ids, a_sims = a_ids[keep], a_sims[keep]
             masked, b_parents = batch[0].get(int(q.qidx), frozenset()), batch[2].get(int(q.qidx), ())
         items.append((int(q.qidx), masses[i], np.asarray(logits[position[q.qidx]]), a_ids, a_sims, list(allowed), q.official_key,
-                      masked, b_parents))
+                      masked, b_parents, int(q.fold)))
     if args.chunk_order == "mass":   # longest tasks first: no tail of a few workers on the heaviest chunk (results do not depend on it)
         items = sorted(items, key=lambda item: -max(item[1], default=0.0))
     chunks = [items[s:s + args.chunk_size] for s in range(0, len(items), args.chunk_size)]
     print(f"{len(items):,} queries in {len(chunks)} chunks", flush=True)
     workers = args.workers or available_cpus()
     limit_child_threads()
-    cand, qrows, known = [], [], []
+    cand, qrows, known, family = [], [], [], []
     with concurrent.futures.ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"),
                                                 initializer=_init, initargs=(str(dirs["pool"]), channel_config,
                                                                              str(Path(args.parents) / "parents.parquet") if args.parents else None,
-                                                                             args.count_known)) as ex:
+                                                                             args.count_known, args.prerank_run if args.canon_top else None)) as ex:
         done = {int(f.stem) for f in (out / "chunks").glob("*.pkl")}
         for k in sorted(done):
             c, q, *kn = pickle.loads((out / "chunks" / f"{k}.pkl").read_bytes())
             cand += c
             qrows += q
             known += kn[0] if kn else []
+            family += kn[1] if len(kn) > 1 else []
         if done:
             print(f"{len(done)} chunks from the interrupted run", flush=True)
         futures = [ex.submit(_chunk, (k, chunk)) for k, chunk in enumerate(chunks) if k not in done]
         for n, future in enumerate(concurrent.futures.as_completed(futures), len(done) + 1):
-            k, c, q, kn = future.result()
-            (out / "chunks" / f"{k}.tmp").write_bytes(pickle.dumps((c, q, kn), protocol=4))
+            k, c, q, kn, fam = future.result()
+            (out / "chunks" / f"{k}.tmp").write_bytes(pickle.dumps((c, q, kn, fam), protocol=4))
             (out / "chunks" / f"{k}.tmp").rename(out / "chunks" / f"{k}.pkl")
             cand += c
             qrows += q
             known += kn
+            family += fam
             if n % 20 == 0 or n == len(chunks):
                 print(f"chunk {n}/{len(chunks)} done; {(time.monotonic() - started) / 60:.1f} min", flush=True)
     cand = pd.DataFrame(cand, columns=[*GEN_COLUMNS[:2], *STRUCTURE_COLUMNS[1:], *GEN_COLUMNS[2:]]) if cand else \
@@ -287,6 +314,10 @@ def main():
     if args.count_known:
         _write_parquet(pd.DataFrame(known, columns=["qidx", "official_key", "n_parents"]).sort_values(["qidx", "official_key"])
                        .reset_index(drop=True), out / "known.parquet")
+    if args.canon_top:   # two-stage: the family counts of every listed product (train_m3.py --family)
+        _write_parquet(pd.DataFrame(family, columns=["qidx", "official_key", "n_parents"]).sort_values(["qidx", "official_key"])
+                       .reset_index(drop=True), out / "family.parquet")
+        del family
     density = pd.read_parquet(m1_run / "answer_density.parquet", columns=["qidx", "w_B_all"]).set_index("qidx").w_B_all
     report(out, qres, candidates, structures, density)
     for f in (out / "chunks").glob("*.pkl"):   # the tables are written: the chunk checkpoints are no longer needed

@@ -176,6 +176,11 @@ def main():
         if forward_models3:
             from casmi.models.fragforward import FragForwardScorer, load_fragforward
             scorer3 = FragForwardScorer(load_fragforward(forward_models3[int(fold)], device), device)
+        gen_prerank = None
+        if generated and gen_run_config.get("prerank_run"):   # two-stage generation: this fold's cross-fitted pre-rankers (seeds averaged)
+            gen_prerank = [lgb.Booster(model_file=str(m)) for m in sorted(Path(gen_run_config["prerank_run"]).glob(f"prerank_fold{fold}_s*.txt"))]
+            if not gen_prerank:
+                raise SystemExit(f"{gen_run_config['prerank_run']} has no prerank_fold{fold}_s*.txt")
         pass1_scorer = None
         if pass1_models:
             from casmi.models.forward import ForwardScorer as _Scorer, load_forward as _load
@@ -215,7 +220,7 @@ def main():
                         gen_extra = gen_channel.parents_by_mass(masses, bundle_logits, a_ids, a_sim, pool_smiles, pool_mass, fps["ecfp"],
                                                                 fps["maccs"], hidden)
                     gen_records, gen_diag = gen_channel.query(masses, bundle_logits, a_sim, pool_smiles[a_ids], pool_mass[a_ids],
-                                                              pool_keys - allowed, gen_extra, count_known=count_known)
+                                                              pool_keys - allowed, gen_extra, count_known=count_known, prerank=gen_prerank)
                     gen_lists.append(gen_records)
                     gen_runs.append((gen_records, gen_diag))
             if generated and gen_run_config.get("pruned_from"):   # A1: the CV's cross-fitted pre-rankers of this fold (seeds averaged)
