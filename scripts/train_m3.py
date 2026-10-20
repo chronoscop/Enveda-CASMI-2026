@@ -345,7 +345,8 @@ def main():
                         "q_tims=1: every query flagged timsTOF as in the test; counterfactual check of the instrument flag)")
     parser.add_argument("--blend-m3", help="with --reuse-m3: a second M3 run whose fold models score the same candidates (its own "
                         "feature list); the two scores are z-scored within the query and added")
-    parser.add_argument("--structure-prior", help="NP-likeness table (scripts/structure_prior.py): adds STRUCTURE_PRIOR_FEATURES")
+    parser.add_argument("--structure-prior", help="adds STRUCTURE_PRIOR_FEATURES: 'smiles' = NP-likeness of each row's own SMILES (as the "
+                        "submission computes it; 2026-10-20), else an NP-likeness table by official key (scripts/structure_prior.py)")
     parser.add_argument("--ion-prior", help="ionization-mode prior (scripts/build_ion_prior.py): adds ION_FEATURES (polarity)")
     parser.add_argument("--ion-adducts", action="store_true", help="with --ion-prior: the observed ion forms join the polarity "
                         "in ion_ll ([M-H]-, [M+CH2O2-H]-, [M+H]+, [M+Na]+, [M+NH4]+)")
@@ -652,20 +653,32 @@ def main():
         log(f"Popularity ({Path(args.popularity).name}): candidates in PubChem {(counts[:, 0] > 0).mean():.4f}, "
             f"answers in PubChem {(counts[features.is_answer.to_numpy(bool), 0] > 0).mean():.4f}")
     stage("popularity")
-    if args.structure_prior:   # NP-likeness of each candidate's structure, by official key (scripts/structure_prior.py)
-        prior = pd.read_parquet(args.structure_prior, columns=["official_key", "np_score"]).drop_duplicates("official_key").set_index("official_key").np_score
-        sp_keys = np.concatenate([pool.official_key.to_numpy(dtype=object)]
-                                 + ([structures.official_key.to_numpy(dtype=object)] if pc_run is not None else [])
-                                 + ([gen_structures.official_key.to_numpy(dtype=object)] if gen_run is not None else []))
+    if args.structure_prior:   # NP-likeness of each candidate's structure
         ids, inverse = np.unique(features.pool_id.to_numpy(np.int64), return_inverse=True)
-        np_score = prior.reindex(sp_keys[ids]).to_numpy(np.float64)[inverse]
-        if not np.isfinite(np_score).all():   # the submission scores every candidate: a key missing here is a CV-only signal
-            raise SystemExit(f"--structure-prior: {int((~np.isfinite(np_score)).sum()):,} of {len(np_score):,} rows have no NP-likeness "
-                             "score (2026-10-19: the table lacked a generation run's products); extend it with scripts/structure_prior.py "
-                             "--tables <the generation / PubChem run's structures.parquet>")
+        if args.structure_prior == "smiles":
+            # From each row's own SMILES, as the submission scores its candidates (2026-10-20: NP_Score reads the SMILES as written,
+            # so tautomeric forms of one key score differently; the table holds the form first seen, and 1.6% of a two-stage
+            # generation run's structures were first seen in another form -- the v23 equivalence check's mismatches)
+            from casmi.chem.np_likeness import np_scores_parallel
+            sp_smiles = np.concatenate([pool.output_smiles.to_numpy(dtype=object)]
+                                       + ([structures.output_smiles.to_numpy(dtype=object)] if pc_run is not None else [])
+                                       + ([gen_structures.output_smiles.to_numpy(dtype=object)] if gen_run is not None else []))
+            np_score = np_scores_parallel(sp_smiles[ids].tolist(), workers=available_cpus()).astype(np.float64)[inverse]
+            sp_smiles = None
+        else:   # by official key (scripts/structure_prior.py)
+            prior = pd.read_parquet(args.structure_prior, columns=["official_key", "np_score"]).drop_duplicates("official_key").set_index("official_key").np_score
+            sp_keys = np.concatenate([pool.official_key.to_numpy(dtype=object)]
+                                     + ([structures.official_key.to_numpy(dtype=object)] if pc_run is not None else [])
+                                     + ([gen_structures.official_key.to_numpy(dtype=object)] if gen_run is not None else []))
+            np_score = prior.reindex(sp_keys[ids]).to_numpy(np.float64)[inverse]
+            prior = sp_keys = None
+            if not np.isfinite(np_score).all():   # the submission scores every candidate: a key missing here is a CV-only signal
+                raise SystemExit(f"--structure-prior: {int((~np.isfinite(np_score)).sum()):,} of {len(np_score):,} rows have no NP-likeness "
+                                 "score (2026-10-19: the table lacked a generation run's products); extend it with scripts/structure_prior.py "
+                                 "--tables <the generation / PubChem run's structures.parquet>, or use --structure-prior smiles")
         add_structure_prior_features(features, np_score)
         log(f"Structure prior ({Path(args.structure_prior).name}): scored {np.isfinite(np_score).mean():.4f} of {len(features):,} rows")
-        prior = sp_keys = np_score = None
+        np_score = None
         stage("structure prior")
     if args.ion_prior:   # ionization-mode prior: each row's structure under its query's fold model, and the query's observed pattern
         ion_dir = Path(args.ion_prior)
