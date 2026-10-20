@@ -11,6 +11,7 @@
 - **v22 公榜 0.405**（v21b 0.404），读法内。两步编辑两版都不过（≤ 0.3% dm），关闭。
 - **在跑 screen `set3ts`**（`scripts/chains/set3_two_stage.sh`，01:48 起）：两段式第三套生成（约 4 小时）→ 碎片 + 三正向 → 排序器三种子（--final）→ 表 `runs/logs/set3ts_{vs_exact,gated_vs_exactgated,gated_vs_v17}.log`（判据在脚本头：对精确第三套 S1 dm ≥ −0.002、A_np ≥ −0.003、B dm ≥ −0.003、12 格下界 ≥ −0.003，生成 CPU ≤ 45%）。
 - **过了就**：`bash scripts/chains/v23_package.sh`（导出 `outputs/bundles/casmi-v3-s3ts`、等价检查、本地分流干跑 `outputs/dryrun_v23_gpu`、压测）→ 上传数据集 chronoscop/casmi-v3-s3ts → `build_submission.py --bundle outputs/bundles/casmi-v3-v17v --gated-low outputs/bundles/casmi-v3-s3ts --gate 0.8 …` → Kaggle 冒烟 → 提交 v23。耗时：CV 里天然产物每查询生成 第二套 A1 14.4 秒 / 精确第三套 40.0 秒 / 两段式约 13 秒（待 set3ts 实测）→ 与 v22 相当（v22 版本 3 两支全跑已在时限内）。
+- **排队（用户 10-20 16:50 同意，等手头的做完）**：公榜平台从 0.436–0.449（10-08）升到 0.463–0.471（第 6–20 名，10-19/20 提交），前三 0.493–0.495；读最新的高分公开 notebook 找结构性差异（外部谱库 / 候选来源 / 打分方式），常数一律 [待验]、回 CV 重测。
 - **之后**：冷门侧 `bash scripts/chains/coldside_oof.sh`（'v16 + 拆分' OOF 重建 + 门控 + 两侧降级），冷门 A1 种子 0/1 最终模型；冷门侧是否也换第三套另议。
 
 **2026-10-19 22:50（亚利桑那）（上一段）**（我全权领导；用户只 push / 批准 / 转发 Fable；回复中文、简短；compact 后若用户还没说话，只悄悄重挂监视器，不开新调查）
