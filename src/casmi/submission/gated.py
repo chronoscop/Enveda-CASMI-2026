@@ -70,26 +70,78 @@ def merge_gated(high, low, high_diagnostics, low_diagnostics, threshold):
     return merged, take_high
 
 
+def merge_split(ids, high, low, high_ids, low_ids, s_star, high_diagnostics, low_diagnostics):
+    """Split mode: each molecule's list from the branch that ranked it (fallback rows elsewhere), after checking that each branch's
+    own s* of its molecules equals the pre-pass s* (their M1 library search is the same)."""
+    pre = s_star.assign(molecule_id=s_star.molecule_id.astype(str)).set_index("molecule_id").s_star.astype(np.float64)
+    for name, diagnostics, own in (("high", high_diagnostics, high_ids), ("low", low_diagnostics, low_ids)):
+        if not own or diagnostics is None:
+            continue
+        mine = diagnostics.assign(molecule_id=diagnostics.molecule_id.astype(str)).set_index("molecule_id").top1_library_sim \
+            .astype(np.float64).reindex(list(own)).to_numpy()
+        if not np.allclose(mine, pre.reindex(list(own)).to_numpy(), rtol=0.0, atol=1e-9, equal_nan=True):
+            raise AssertionError(f"the {name} branch's s* differs from the pre-pass (their M1 library search must be the same)")
+    pick = {}
+    for frame, own in ((high, high_ids), (low, low_ids)):
+        if frame is not None:
+            lists = frame.assign(molecule_id=frame.molecule_id.astype(str)).set_index("molecule_id").smiles
+            pick.update({m: lists[m] for m in own})
+    from .v3 import FALLBACK_SMILES
+    return pd.DataFrame({"molecule_id": ids, "smiles": [pick.get(m, FALLBACK_SMILES) for m in ids]})
+
+
 def run_gated(high_bundle=None, low_bundle=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tmp/casmi_work", threshold=0.8,
-              high_slug=None, low_slug=None, top_k=25, **kwargs):
-    """Both pipelines on every test molecule (out_dir/branch_high, out_dir/branch_low), then out_dir/submission.csv with each
-    molecule's list chosen by s* >= threshold. Bundles by folder or, on Kaggle, by dataset slug; kwargs go to v3.run."""
+              high_slug=None, low_slug=None, top_k=25, split=True, **kwargs):
+    """The query-gated submission: out_dir/submission.csv with each molecule's list from the high bundle when s* >= threshold, else
+    from the low bundle. split (default, 2026-10-20): a pre-pass computes s* of every molecule (M1 only, minutes), then each branch
+    ranks only its own molecules (one A1 run instead of A1 plus v17 on every molecule: the hidden test's natural products make A1's
+    generation ~4x slower than the placeholder's, so two full branches could near the 9-hour limit); split=False runs both on
+    every molecule. On the placeholder test (a Kaggle commit, or smoke=N) each branch smoke-tests half of the smoke molecules
+    whatever their s* (all placeholder molecules have s* = 1). Bundles by folder or, on Kaggle, by dataset slug; kwargs go to
+    v3.run."""
+    from .v3 import PLACEHOLDER_SHA256, SMOKE_MOLECULES
     out = Path(out_dir)
     bundles = {"high": Path(high_bundle) if high_bundle else find_bundle_by_slug(high_slug),
                "low": Path(low_bundle) if low_bundle else find_bundle_by_slug(low_slug)}
-    summaries = {name: run_branch(bundle, data_dir, out / f"branch_{name}", f"{work_dir}_{name}", {"top_k": top_k, **kwargs})
-                 for name, bundle in bundles.items()}
+    data = find_competition_dir(data_dir)
+    test = pd.read_parquet(data / "test.parquet", columns=["molecule_id"])
+    ids = sorted(set(test.molecule_id.astype(str)))
+    common = {"top_k": top_k, **{k: v for k, v in kwargs.items() if k != "smoke"}}
 
     def read(name, file):
-        return pd.read_csv(out / f"branch_{name}" / file, dtype={"molecule_id": str})
+        path = out / f"branch_{name}" / file
+        return pd.read_csv(path, dtype={"molecule_id": str}) if path.is_file() else None
 
-    merged, take_high = merge_gated(read("high", "submission.csv"), read("low", "submission.csv"),
-                                    read("high", "submission_diagnostics.csv"), read("low", "submission_diagnostics.csv"), threshold)
-    test = pd.read_parquet(find_competition_dir(data_dir) / "test.parquet", columns=["molecule_id"])
+    if not split:
+        summaries = {name: run_branch(bundle, data_dir, out / f"branch_{name}", f"{work_dir}_{name}", {"top_k": top_k, **kwargs})
+                     for name, bundle in bundles.items()}
+        merged, take_high = merge_gated(read("high", "submission.csv"), read("low", "submission.csv"),
+                                        read("high", "submission_diagnostics.csv"), read("low", "submission_diagnostics.csv"), threshold)
+        gate = {"mode": "both branches on every molecule", "high_share": round(float(take_high.mean()), 4)}
+    else:
+        smoke = kwargs.get("smoke")
+        if smoke is None:
+            from ..chem.pubchem_blocks import file_sha256
+            smoke = SMOKE_MOLECULES if Path("/kaggle/input").is_dir() and file_sha256(data / "test.parquet") == PLACEHOLDER_SHA256 else 0
+        pre = run_branch(bundles["high"], data_dir, out / "s_star", f"{work_dir}_s_star", {"top_k": top_k, "s_star_only": True, "smoke": 0,
+                                                                                           **{k: v for k, v in common.items() if k != "top_k"}})
+        s_star = pd.read_csv(out / "s_star" / "s_star.csv", dtype={"molecule_id": str})
+        if smoke:   # exercise both branches on the placeholder, whatever s*
+            high_ids, low_ids = ids[:smoke // 2], ids[smoke // 2:smoke]
+        else:
+            high_set = set(s_star.molecule_id[s_star.s_star.astype(np.float64) >= threshold])   # NaN (no library hit) -> low, as in the CV
+            high_ids, low_ids = [m for m in ids if m in high_set], [m for m in ids if m not in high_set]
+        summaries = {"s_star": pre}
+        for name, own in (("high", high_ids), ("low", low_ids)):
+            if own:
+                summaries[name] = run_branch(bundles[name], data_dir, out / f"branch_{name}", f"{work_dir}_{name}", {**common, "molecules": own})
+        merged = merge_split(ids, read("high", "submission.csv"), read("low", "submission.csv"), high_ids, low_ids, s_star,
+                             read("high", "submission_diagnostics.csv"), read("low", "submission_diagnostics.csv"))
+        gate = {"mode": "split" + (f" (smoke {smoke})" if smoke else ""), "high_share": round(len(high_ids) / max(len(ids), 1), 4),
+                "high_molecules": len(high_ids), "low_molecules": len(low_ids)}
     report = validate_submission(merged, test, top_k)
     merged.to_csv(out / "submission.csv", index=False)
-    summary = {"gate": {"threshold": threshold, "high_share": round(float(take_high.mean()), 4),
-                        "bundles": {name: str(path) for name, path in bundles.items()}},
+    summary = {"gate": {"threshold": threshold, **gate, "bundles": {name: str(path) for name, path in bundles.items()}},
                "validation": report,
                "branches": {name: {key: s.get(key) for key in ("validation", "placeholder_check", "timings")} for name, s in summaries.items()}}
     (out / "submission_manifest.json").write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")

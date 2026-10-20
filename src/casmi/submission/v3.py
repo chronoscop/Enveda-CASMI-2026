@@ -291,9 +291,12 @@ def probe_value(probe, ranked, ranked_keys, config, popularity_dir=None):
 
 
 def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tmp/casmi_work", top_k=25,
-        threads=None, mask_test_structures=False, mask_test_pool=False, pubchem_dir=None, popularity_dir=None, probe=None, smoke=None):
+        threads=None, mask_test_structures=False, mask_test_pool=False, pubchem_dir=None, popularity_dir=None, probe=None, smoke=None,
+        molecules=None, s_star_only=False):
     """smoke: rank only the first N molecules (sorted ids), the others get FALLBACK_SMILES; None = SMOKE_MOLECULES when this is a
-    Kaggle run on the placeholder test (sha256), else 0 (local dry runs always run in full unless asked)."""
+    Kaggle run on the placeholder test (sha256), else 0 (local dry runs always run in full unless asked). molecules: rank only
+    these molecule ids (the query-gated submission's branches, casmi.submission.gated; overrides smoke). s_star_only: stop after
+    the M1 tables and write s_star.csv (molecule_id, s_star) to out_dir (the gate's pre-pass; method m3)."""
     import numba
     timings, started = {}, time.monotonic()
     out_dir, work = Path(out_dir), Path(work_dir)
@@ -325,6 +328,10 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     ranker = Ranker(pool, library, view, params.tolerance_da, window_ppm=float(config["window_ppm"]))
     test = pd.read_parquet(data / "test.parquet")
     all_ids = sorted(set(test.molecule_id.astype(str)))
+    if molecules is not None:   # an explicit subset (a gated branch): no smoke detection of its own
+        smoke = 0
+        test = test[test.molecule_id.astype(str).isin(set(map(str, molecules)))].reset_index(drop=True)
+        print(f"Molecule subset: {test.molecule_id.nunique()} of {len(all_ids)} molecules, the others get the fallback", flush=True)
     if smoke is None:
         from ..chem.pubchem_blocks import file_sha256 as test_sha256   # (run() imports file_sha256 itself further down)
         smoke = SMOKE_MOLECULES if Path("/kaggle/input").is_dir() and test_sha256(data / "test.parquet") == PLACEHOLDER_SHA256 else 0
@@ -384,6 +391,14 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
         tables = m3_tables(m1, molecule_bundles, [analog_rows[rows] for rows in molecule_rows],
                            [analog_sims[rows] for rows in molecule_rows], molecule_logits, [family[rows[0]] for rows in molecule_rows],
                            reference=use_reference)
+        if s_star_only:   # the gate's pre-pass: the M1 library best similarity of every molecule, nothing heavier
+            s_star = pd.DataFrame({"molecule_id": list(rows_by_molecule.keys()), "s_star": tables[0].s_star.to_numpy(np.float64)})
+            s_star.to_csv(out_dir / "s_star.csv", index=False)
+            summary = {"s_star_only": True, "molecules": int(len(s_star)),
+                       "timings": {**timings, "total_seconds": round(time.monotonic() - started, 1)}}
+            (out_dir / "submission_manifest.json").write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
+            print(f"s* of {len(s_star)} molecules written ({summary['timings']['total_seconds']} s)", flush=True)
+            return summary
         # several rankers (seeds of one configuration) average their scores (review round 14; checked on OOF scores)
         booster = [lgb.Booster(model_file=str(bundle / name)) for name in config["m3"].get("models", [config["m3"]["model"]])]
         if config["m3"].get("blend"):   # a second configuration's rankers, blended by within-query z-scores (ranker.inference.ranker_scores)
@@ -561,7 +576,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
         if not normal:
             ranked["smiles"] = [";".join(s.split(";")[::-1]) for s in ranked.smiles]
         print(f"probe {probe['statistic']}: value {value:.4f}, threshold {probe['threshold']}, normal output {normal}", flush=True)
-    if smoke:   # the molecules left out of a smoke run: fallback rows (no library hit: the gated merge sends them to its low branch)
+    if smoke or molecules is not None:   # molecules left out (smoke run or gated branch): fallback rows
         missing = [m for m in all_ids if m not in set(ranked.molecule_id)]
         ranked = pd.concat([ranked, pd.DataFrame({"molecule_id": missing, "smiles": FALLBACK_SMILES, "route": "smoke_fallback"})],
                            ignore_index=True)

@@ -57,3 +57,17 @@ def test_failed_branch_raises(tmp_path):
     (tmp_path / "bad_runner.py").write_text("def run(*a, **k):\n    raise SystemExit(3)\n")
     with pytest.raises(RuntimeError):
         run_branch("b", None, tmp_path / "o", tmp_path / "w", {}, target="bad_runner:run", extra_path=tmp_path)
+
+
+def test_split_merge_takes_each_branchs_own_molecules():
+    from casmi.submission.gated import merge_split
+    ids = ["a", "b", "c", "d"]
+    high = pd.DataFrame({"molecule_id": ids, "smiles": ["H1", "C", "C", "C"]})
+    low = pd.DataFrame({"molecule_id": ids, "smiles": ["C", "L2", "L3", "C"]})
+    s_star = pd.DataFrame({"molecule_id": ids, "s_star": [0.95, 0.5, np.nan, 0.1]})
+    hd = pd.DataFrame({"molecule_id": ids, "top1_library_sim": [0.95, np.nan, np.nan, np.nan]})
+    ld = pd.DataFrame({"molecule_id": ids, "top1_library_sim": [np.nan, 0.5, np.nan, np.nan]})
+    merged = merge_split(ids, high, low, ["a"], ["b", "c"], s_star, hd, ld)
+    assert merged.smiles.tolist() == ["H1", "L2", "L3", "C"]      # d: ranked by neither branch -> fallback
+    with pytest.raises(AssertionError):
+        merge_split(ids, high, low, ["a"], ["b", "c"], s_star.assign(s_star=[0.9, 0.5, np.nan, 0.1]), hd, ld)
