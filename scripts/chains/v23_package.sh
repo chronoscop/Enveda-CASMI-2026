@@ -1,13 +1,14 @@
 #!/bin/bash
 # v23 = query-gated like v22 (s* >= 0.8 -> v17 + veto, bundle casmi-v3-v17v), the low branch now set 3 with two-stage generation
-# (docs/experiments.md 2026-10-20 08:48 UTC: set 3 passes its registered checks; the two-stage arm runs/logs/set3ts_runs.txt) + post-hoc
+# (docs/experiments.md 2026-10-20 08:48 UTC: set 3 passes its registered checks; the two-stage arm retrained with the SMILES structure
+# prior, runs/logs/set3tss_runs.txt, 19:50 UTC) + post-hoc
 # same-family veto 0.6. The two-stage arm's own final models; the bundle (dataset chronoscop/casmi-v3-s3ts); the equivalence check
 # (live two-stage generation with the fold pre-rankers) in parallel with the local gated dry run (split mode), then the stress run of
 # the low bundle. Launch by hand after reading the two-stage arm's tables; upload and kernel push after reading these logs.
 cd /root/Enveda-CASMI-2026 || exit 1
 source .venv/bin/activate
 log() { echo "[$(TZ=America/Phoenix date +%H:%M:%S)] $*"; }
-IFS=, read -r R0 R1 R2 < runs/logs/set3ts_runs.txt
+IFS=, read -r R0 R1 R2 < ${RUNS_FILE:-runs/logs/set3tss_runs.txt}   # 2026-10-20: the rankers with the SMILES structure prior
 for r in $R0 $R1 $R2; do [ -f "$r/final.txt" ] || { log "$r has no final.txt"; exit 1; }; done
 log "export: $R0 + $R1, $R2"
 python scripts/export_bundle.py outputs/bundles/casmi-v3-s3ts --m1-run runs/m1_20261011T042236Z --m1-tag top300 --m2-run runs/m2_20261009T031250Z \
