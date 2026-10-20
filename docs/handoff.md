@@ -1,8 +1,15 @@
-# 交接：当前状态与下一步（最新：2026-10-19 13:15 UTC = 亚利桑那 06:15，见第 0 节开头）
+# 交接：当前状态与下一步（最新：2026-10-20 04:30 UTC = 亚利桑那 10-19 21:30，见第 0 节开头）
 
 新会话先读：`CLAUDE.md` → 本文 → `docs/experiments.md`（全部实验数字）→ `docs/plan.md`（重点 §5、§9），以及 Claude 的记忆目录。用户在亚利桑那（UTC−7，无夏令时），日志和 pod 用 UTC。
 
 ## 0. 最新状态（2026-10-14 23:30 UTC = 亚利桑那 16:30；先读这一节，下面各节是此前的记录）
+
+**2026-10-19 21:30（亚利桑那）——最新，compact 后先读这段**（我全权领导；用户只 push / 批准 / 转发 Fable；回复中文、简短，compact 后先直接回答用户的话再干活）
+- **在跑 screen set3full**（`scripts/chains/set3_full.sh`；生成 `runs/gen_20261019T130950Z` 已完成：B 覆盖 dm 0.468 → 0.516，剪枝后不加权 0.588 → 0.638；剪枝运行 `runs/gen_20261020T034716Z`；NP-likeness 表已补 1,793 万键；现在：碎片 + 三正向打分 → 排序器三种子（f3 0.25、--final）→ 四张表 `runs/logs/set3full_{vs_v17,vs_a1,gated_vs_v17,gated_vs_a1gated}.log`，约 10-20 06:00 出）。判据 experiments.md 10-19 13:20 UTC：(a) 门控版对 v17 检查全过；(b) 门控版对 A1 门控版 S1 dm > 0 且含种子噪声下界 > 0、dpm ≥ 0、B / B_pc dm ≥ −0.003、A_np ≥ −0.005 → 第三套替代第二套。**注意耗时**：第三套生成是第二套的 2.4 倍（CPU 295 对 125 小时），隐藏测试（天然产物，A1 生成比占位集慢约 4.4 倍）上即使分流省时版也约 7.5–8 小时，过了要先压耗时（产物预算、母体数）再打包。
+- **Kaggle**：v21b 公榜 **0.404**（v17 0.394；读法内）。**v22 已提交 57412573**（16:37，kernel `chronoscop/casmi26-v22-gated` 版本 3，两支各在独立进程跑全部分子），等分中（排队：另一比赛临近截止，Kaggle GPU 紧）。读法 0.37–0.44 = 看不出变化。若 v22 超时报错 → 用省时版重交（build 命令同下，默认已是 split）。
+- **提交流程（用户 10-19 定）**：本地完整干跑（`predict_gated.py` / `predict.py`，成功后自动删 `_work`）= 模拟提交；Kaggle commit 只冒烟（占位集按 sha256 识别，20 个分子，约 40 分钟 GPU）；冒烟过了就 `competitions submit`，全量交给评分重跑（不计配额）。分流 notebook：`build_submission.py --bundle outputs/bundles/casmi-v3-v17v --gated-low outputs/bundles/casmi-v3-v21b --gate 0.8 --kernel-title "casmi26 v22 gated" --out build_gated/kaggle_submission.ipynb …（pubchem / popularity / popularity-split 三个数据集）--accelerator NvidiaTeslaT4` → `$K kernels push -p build_gated`。
+- **冷门一侧**（第二份候选）：门控 A1 + 加权对 'v16 + 拆分' 全过（S1 dm +0.0065、dpm +0.0084）；降级再 +0.0076。待办：'v16 + 拆分'三个运行用 `--reuse-m3 --save-oof` 重建 OOF（才能算'门控 + 两侧降级'）；冷门 A1 种子 0 / 1 补训最终模型（`runs/m3_20261019T205114Z{,_2}` 只有折模型）。
+- **关闭**（10-19）：ICEBERG 两半、FragForward ISAB、GNN 768 × 10（正向族在现有数据上到顶）、第三套窗口 + 放宽编辑切 70。
 
 **磁盘清理（2026-10-19 15:45 亚利桑那，用户要求；44 → 71 GB 可用）**：删了已完成干跑的 `_work*` 临时目录（stress_v21b、dryrun_v22_gpu 两支、dryrun_v21b_gpu、dryrun_blendveto_gpu）、作废的 `outputs/dryrun_v21_gpu` 与 `outputs/bundles/casmi-v3-v21`、失败实验的权重（`runs/fwd_20261019T193243Z`、`runs/ffwd_20261018T193033Z`、`runs/ffwd_20261019T074733Z` 的 .pt；config / history 保留）、作废运行的 oof.parquet（`runs/m3_20261019T043824Z{,_2,_3}`、`runs/m3_20261019T022320Z{,_2,_3}`；results.parquet 保留）、中止的运行（`runs/m3_20261019T074255Z{,_2,_3}`、`runs/gen_20261019T091903Z`）与 `runs/probes/popsplit_work`（成品在 artifacts）。
 

@@ -18,9 +18,15 @@ def main():
     parser.add_argument("--out", default=str(paths.repo_root() / "outputs" / "dryrun_gated"))
     parser.add_argument("--data-dir", default=str(paths.data_dir()))
     parser.add_argument("--threads", type=int)
+    parser.add_argument("--keep-work", action="store_true", help="keep the branches' work folders (~3 GB each) after a successful run")
     parser.add_argument("--smoke", type=int, default=0, help="each branch ranks only the first N molecules (as a Kaggle commit run)")
     args = parser.parse_args()
     run_gated(args.high, args.low, args.data_dir, out_dir=args.out, work_dir=f"{args.out}/_work", threshold=args.gate, threads=args.threads, smoke=args.smoke)
+    if not args.keep_work:
+        import glob
+        import shutil
+        for folder in glob.glob(f"{args.out}/_work_*"):
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 if __name__ == "__main__":
