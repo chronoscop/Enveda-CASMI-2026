@@ -4,7 +4,14 @@
 
 ## 0. 最新状态（2026-10-14 23:30 UTC = 亚利桑那 16:30；先读这一节，下面各节是此前的记录）
 
-**2026-10-19 22:50（亚利桑那）——最新，compact 后先读这段**（我全权领导；用户只 push / 批准 / 转发 Fable；回复中文、简短；compact 后若用户还没说话，只悄悄重挂监视器，不开新调查）
+**2026-10-20 02:00（亚利桑那）——最新，compact 后先读这段**（我全权领导；用户只 push / 批准 / 转发 Fable；回复中文、简短；compact 后若用户还没说话，只悄悄重挂监视器，不开新调查）
+- **第三套过线**（experiments.md 10-20 08:48 UTC）：门控对 v17 S1 dm +0.0155、对 A1 门控 +0.0067，登记判据全过 → 第三套替代第二套（热门主份）。代价 E_pc −0.006（合成答案）。
+- **v22 公榜 0.405**（v21b 0.404），读法内。两步编辑两版都不过（≤ 0.3% dm），关闭。
+- **在跑 screen `set3ts`**（`scripts/chains/set3_two_stage.sh`，01:48 起）：两段式第三套生成（约 4 小时）→ 碎片 + 三正向 → 排序器三种子（--final）→ 表 `runs/logs/set3ts_{vs_exact,gated_vs_exactgated,gated_vs_v17}.log`（判据在脚本头：对精确第三套 S1 dm ≥ −0.002、A_np ≥ −0.003、B dm ≥ −0.003、12 格下界 ≥ −0.003，生成 CPU ≤ 45%）。
+- **过了就**：`bash scripts/chains/v23_package.sh`（导出 `outputs/bundles/casmi-v3-s3ts`、等价检查、本地分流干跑 `outputs/dryrun_v23_gpu`、压测）→ 上传数据集 chronoscop/casmi-v3-s3ts → `build_submission.py --bundle outputs/bundles/casmi-v3-v17v --gated-low outputs/bundles/casmi-v3-s3ts --gate 0.8 …` → Kaggle 冒烟 → 提交 v23。耗时：CV 里天然产物每查询生成 第二套 A1 14.4 秒 / 精确第三套 40.0 秒 / 两段式约 13 秒（待 set3ts 实测）→ 与 v22 相当（v22 版本 3 两支全跑已在时限内）。
+- **之后**：冷门侧 `bash scripts/chains/coldside_oof.sh`（'v16 + 拆分' OOF 重建 + 门控 + 两侧降级），冷门 A1 种子 0/1 最终模型；冷门侧是否也换第三套另议。
+
+**2026-10-19 22:50（亚利桑那）（上一段）**（我全权领导；用户只 push / 批准 / 转发 Fable；回复中文、简短；compact 后若用户还没说话，只悄悄重挂监视器，不开新调查）
 - **两段式生成（新，今晚）**：剖析出第三套生成 76–97% 的时间是互变异构规范化；前提过了（experiments.md 10-20 05:20 UTC：只规范化预排前 500，剪枝列表保住 99.1%，答案 1000 / 1000，生成时间约剩 1/3）。代码已写：`GenerationChannel(canon_top, prune_top)` + `query(prerank=…)`（`two_stage()`），`generation_cv.py --canon-top/--prune-top/--prerank-run`（写 family.parquet），`train_m3.py --family` 读 family.parquet，`check_m3_equivalence.py`、`export_bundle.py`、`v3.run`、`inference.family_counts` 都接上了；`tests/test_two_stage_generation.py`（全部规范化时与原流程 + prune_lists 逐行相同），全套测试过。**在跑**：screen `tssmoke`（同 240 个查询一段式 / 两段式并排，日志 `runs/logs/ts_smoke_{exact,two}.log`，比较用 `scripts/probes/two_stage_compare.py --exact <一段式> --two <两段式> --pruned runs/gen_20261020T034716Z`）。
 - **下一步顺序**：set3full 对照表（约 06:00）→ 第三套过线 → `bash scripts/chains/set3_two_stage.sh`（两段式 set3 全链：生成 → 碎片 + 三正向 → 排序器三种子 → 对精确 set3 arm 的表，判据写在脚本头）→ 过了就打包（export_bundle 认 prerank_run）→ 等价检查 → 本地分流干跑 → Kaggle 冒烟 → 提交。第三套不过 → 两段式仍可用于第二套（省 Kaggle 时间），优先级低；先做冷门侧待办。
 
