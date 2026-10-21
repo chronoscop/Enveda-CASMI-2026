@@ -22,6 +22,7 @@ import json
 import math
 from pathlib import Path
 import time
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -71,16 +72,26 @@ def normal_scores(x, edges, mids):
 
 
 class Scorer(nn.Module):
-    def __init__(self, n_in, hidden=512, dropout=0.1):
+    """keep None: a candidate is z and z minus the query's best (the global inputs); keep = the query-level features (constant
+    within a query): z minus the query's best, z minus the query's mean, and z of the kept features only (--relative: no absolute
+    candidate-level scale, which differs between instruments)."""
+
+    def __init__(self, n_in, hidden=512, dropout=0.1, keep=None):
         super().__init__()
         self.net = nn.Sequential(nn.Linear(n_in, hidden), nn.SiLU(), nn.Dropout(dropout), nn.Linear(hidden, hidden // 2), nn.SiLU(),
                                  nn.Dropout(dropout), nn.Linear(hidden // 2, 1))
+        self.relative = keep is not None
+        self.register_buffer("keep", torch.as_tensor(keep if keep is not None else [], dtype=torch.long), persistent=False)
 
     def forward(self, z, flags, owner, n_queries):
         """z, flags [rows, F]; owner [rows] the query (0..n_queries-1) of each row -> scores [rows]."""
         top = torch.full((n_queries, z.shape[1]), float("-inf"), device=z.device).scatter_reduce(
             0, owner[:, None].expand(-1, z.shape[1]), z, reduce="amax")
-        return self.net(torch.cat([z, z - top[owner], flags], dim=1)).squeeze(1)
+        if not self.relative:
+            return self.net(torch.cat([z, z - top[owner], flags], dim=1)).squeeze(1)
+        count = torch.zeros(n_queries, device=z.device).index_add_(0, owner, torch.ones(len(owner), device=z.device))
+        mean = torch.zeros((n_queries, z.shape[1]), device=z.device).index_add_(0, owner, z) / count[:, None]
+        return self.net(torch.cat([z - top[owner], z - mean[owner], z[:, self.keep], flags], dim=1)).squeeze(1)
 
 
 def main():
@@ -94,6 +105,9 @@ def main():
     parser.add_argument("--queries-per-batch", type=int, default=128)
     parser.add_argument("--quantile-sample", type=int, default=2_000_000)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--relative", action="store_true", help="candidate-level features enter only relative to their query (differences "
+                        "to the query's best and mean); features constant within queries as they are (2026-10-21: the global inputs lose "
+                        "on timsTOF natural products, whose absolute feature scales differ)")
     args = parser.parse_args()
     started = time.monotonic()
     torch.manual_seed(args.seed)
@@ -125,6 +139,16 @@ def main():
     print(f"{len(meta):,} rows, {len(starts):,} queries, {len(names)} features; loaded in {time.monotonic() - started:.0f} s", flush=True)
     has_missing = (~np.isfinite(x[np.sort(rng.choice(len(x), size=min(len(x), 2_000_000), replace=False))])).any(axis=0)
     flag_cols = torch.as_tensor(np.flatnonzero(has_missing), device=device)
+    keep = None
+    if args.relative:   # query-level features: constant within at least 99% of 2,000 sampled queries
+        constant = np.zeros(len(names))
+        with np.errstate(all="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            for i in rng.choice(len(starts), size=min(2000, len(starts)), replace=False):
+                block = x[starts[i]:ends[i]]
+                constant += (np.nanmax(block, axis=0) == np.nanmin(block, axis=0)) | np.isnan(block).all(axis=0)
+        keep = np.flatnonzero(constant >= 0.99 * min(2000, len(starts)))
+        print(f"relative inputs; kept as they are: {', '.join(names[j] for j in keep)}", flush=True)
 
     def batch(query_ids, edges, mids):
         """(z, flags, owner, n, answer mask) of the rows of these queries on the device."""
@@ -158,7 +182,7 @@ def main():
         train_rows = np.concatenate([np.arange(starts[i], ends[i]) for i in train_q])
         edges, mids = (torch.as_tensor(a, device=device) for a in quantile_tables(x, train_rows, args.quantile_sample, rng))
         del train_rows
-        model = Scorer(2 * len(names) + len(flag_cols), args.hidden, args.dropout).to(device)
+        model = Scorer(2 * len(names) + (0 if keep is None else len(keep)) + len(flag_cols), args.hidden, args.dropout, keep).to(device)
         opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
         steps = math.ceil(len(train_q) / args.queries_per_batch) * args.epochs
         sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 200) * 0.5 * (1 + math.cos(math.pi * min(s, steps) / steps)))

@@ -30,3 +30,15 @@ def test_scorer_sees_the_query_context():
     together = model(z, flags, owner, 2)
     alone = model(z[3:], flags[3:], torch.tensor([0, 0]), 1)
     assert torch.allclose(together[3:], alone, atol=1e-6)
+
+
+def test_relative_scorer_ignores_a_shift_of_candidate_features():
+    from train_nn_ranker import Scorer
+    torch.manual_seed(0)
+    model = Scorer(2 * 3 + 1 + 1, hidden=16, dropout=0.0, keep=[2]).eval()
+    z, flags = torch.randn(4, 3), torch.zeros(4, 1)
+    z[:, 2] = 0.7   # a query-level feature
+    owner = torch.zeros(4, dtype=torch.long)
+    shifted = z.clone()
+    shifted[:, :2] += torch.tensor([1.5, -0.8])   # an instrument's scale offset on the candidate-level features
+    assert torch.allclose(model(z, flags, owner, 1), model(shifted, flags, owner, 1), atol=1e-5)
