@@ -353,6 +353,9 @@ def main():
     parser.add_argument("--novelty", help="known-or-novel probabilities per view instance (scripts/probes/novelty_probe.py proba.parquet): "
                         "adds NOVELTY_FEATURES")
     parser.add_argument("--dump-features", help="write the assembled evidence columns of every candidate row to this parquet (probes)")
+    parser.add_argument("--dump-ranker-inputs", help="write the ranker's inputs of every candidate row (qidx, is_answer, fold, dev, the "
+                        "query's training weight, has_answer and every used feature; the row order of oof.parquet) to this parquet and stop "
+                        "before fitting (2026-10-21: the neural ranker, scripts/train_nn_ranker.py)")
     parser.add_argument("--batch-masks", help="batch simulation (scripts/batch_sim.py masks_<density>.parquet): per base query, drop "
                         "the masked structures from its analogs ('analog'), pool candidates ('pool') and PubChem candidates ('pubchem')")
     parser.add_argument("--reuse-m3", help="load the fold models (fold_<k>.txt) of this M3 run instead of fitting them (same "
@@ -743,6 +746,16 @@ def main():
         weights_by_q = pd.Series(w, index=weights_by_q.index)
         log(f"X3: {int(unknown.sum()):,} view instances of unknown instrument family left out of training")
     has_answer &= weights_by_q.reindex(features.qidx).to_numpy() > 0      # weightless queries (E base instances) do not train
+    if args.dump_ranker_inputs:
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        columns = {"qidx": features.qidx.to_numpy(), "is_answer": features.is_answer.to_numpy(bool), "fold": features.fold.to_numpy(),
+                   "dev": features.dev.to_numpy(bool), "weight": weights_by_q.reindex(features.qidx).to_numpy(np.float64),
+                   "has_answer": has_answer}
+        columns.update({f: features[f].to_numpy() for f in used})
+        pq.write_table(pa.table(columns), args.dump_ranker_inputs)
+        log(f"Ranker inputs ({len(used)} features, {len(features):,} rows) dumped to {args.dump_ranker_inputs}")
+        return
     # What the report needs from the candidate tables is taken here and the tables are released before training: with
     # generated candidates at full size they hold as much memory as the feature table (50 GB limit, docs/runpod.md).
     covered, pc_answer_rank, ax_library_rank = None, None, None

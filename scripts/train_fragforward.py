@@ -176,12 +176,25 @@ def main():
     parser.add_argument("--train-max", type=int, default=0, help="random subset of the training spectra (the fine-tune)")
     parser.add_argument("--seed", type=int, default=None, help="torch / numpy seed of a further seed run (2026-10-21, forward-model "
                         "seed averaging for the final fusion); default unseeded, as the production runs")
+    parser.add_argument("--init-encoder", help="B1 (2026-10-21): start the graph encoder from a structure-only pretraining "
+                        "(scripts/pretrain_encoder.py run's encoder.pt; same --dim / --gnn-layers)")
+    parser.add_argument("--eval-only", help="with --resume of a finished run: no training; the evaluated rows' reciprocal ranks under "
+                        "its best.pt go to this parquet, its training structures to <parquet>.train.npy (B1 premise, "
+                        "scripts/probes/b1_novelty.py)")
+    parser.add_argument("--eval-set", default="dev", choices=["dev", "heldout"], help="with --eval-only: the dev rows, or spectra of the "
+                        "fold's completely held-out structures (no row in the fold's library; at most 2 per structure; the verdict set "
+                        "of scripts/probes/mist_probe.py)")
+    parser.add_argument("--eval-max", type=int, default=0, help="with --eval-only: rows evaluated (0 = the run's --dev-max)")
     args = parser.parse_args()
     started = time.monotonic()
     device = torch.device("cuda")
     if args.seed is not None:
         torch.manual_seed(args.seed)
         np.random.seed(args.seed)
+    if args.eval_only and not args.resume:
+        parser.error("--eval-only needs --resume")
+    if args.init and args.init_encoder:
+        parser.error("--init and --init-encoder exclude each other")
     if args.init and not args.resume:   # the fine-tune inherits the base run's data and model settings
         base = read_json(Path(args.init) / "config.json")
         for key in ("annot", "m1_run", "fold", "dim", "gnn_layers", "frag_dim", "hidden", "dropout", "null_prior", "null_tau",
@@ -192,8 +205,10 @@ def main():
         out = Path(args.resume)
         saved = read_json(out / "config.json")
         for key in vars(args):
-            if key not in ("resume", "workers") and key in saved:
+            if key not in ("resume", "workers", "eval_only", "eval_set", "eval_max") and key in saved:
                 setattr(args, key, saved[key])
+        if args.eval_only and args.eval_max:
+            args.dev_max = args.eval_max
     else:
         if not args.annot:
             parser.error("--annot is required (or --resume)")
@@ -210,7 +225,7 @@ def main():
     meta = pd.read_parquet(dirs["library"] / "spectra.parquet",
                            columns=["official_key", "ingest_lib", "instrument_family", "n_peaks", "peak_hash", "adduct"])
     structures = pd.read_parquet(dirs["cv"] / "structures.parquet")
-    pool = pd.read_parquet(dirs["pool"] / "pool.parquet", columns=["official_key", "output_smiles", "formula"])
+    pool = pd.read_parquet(dirs["pool"] / "pool.parquet", columns=["official_key", "output_smiles", "formula", "in_coconut"])
     code = pd.Series(np.arange(len(pool)), index=pool.official_key.to_numpy())
     lib_pool = meta.official_key.map(code).fillna(-1).astype(np.int64).to_numpy()
     allowed = np.ones(len(meta), bool)
@@ -234,8 +249,9 @@ def main():
     n_peaks = np.bincount(spec_of_peak[keep], minlength=len(spec))
     del spec_of_peak, crowded, by_intensity, position, keep
     structure = lib_pool[rows]
-    usable = (allowed[rows] & (structure >= 0) & (spec.explained.to_numpy() >= args.min_explained) & (np.abs(charge) == 1)
-              & (n_peaks > 0) & (ion >= 0).all(axis=1))
+    measured = ((structure >= 0) & (spec.explained.to_numpy() >= args.min_explained) & (np.abs(charge) == 1) & (n_peaks > 0)
+                & (ion >= 0).all(axis=1))
+    usable = allowed[rows] & measured
 
     # pieces of every library structure of the pool (one cache for all folds and the final model)
     t_frag = time.monotonic()
@@ -252,6 +268,12 @@ def main():
         train_idx = np.flatnonzero(usable)   # the dev rows below are then in training: their numbers only monitor the run
     dev_idx = np.flatnonzero(usable & dev_flag[rows])
     dev_idx = np.sort(np.random.default_rng(0).permutation(dev_idx)[:args.dev_max])
+    if args.eval_only and args.eval_set == "heldout":   # the fold's completely held-out structures stand in for the dev rows
+        seen = np.zeros(len(pool), bool)
+        seen[lib_pool[allowed & (lib_pool >= 0)]] = True
+        held = np.flatnonzero(measured & ~allowed[rows] & ~seen[np.maximum(structure, 0)] & has_pieces[np.maximum(structure, 0)])
+        held = pd.DataFrame({"i": held, "s": structure[held]}).sample(frac=1.0, random_state=0).groupby("s").head(2)
+        dev_idx = np.sort(held.i.to_numpy()[:args.dev_max])
     decoy_ids, decoy_row, decoy_table, scaffold_code, rel_used = np.zeros(0, np.int64), None, None, None, np.zeros(0, np.int64)
     if args.listwise > 0 or args.init:
         scaffold = pd.read_parquet(paths.repo_root() / "artifacts" / "pool_scaffolds" / f"{dirs['pool'].name}.parquet").scaffold
@@ -316,6 +338,8 @@ def main():
     model = FragForward(**settings).to(device)
     if args.init:   # the isomer fine-tune starts from the base run's weights
         model.load_state_dict(torch.load(Path(args.init) / "best.pt", map_location=device, weights_only=False)["model"])
+    if args.init_encoder and not args.resume:
+        model.encoder.load_state_dict(torch.load(args.init_encoder, map_location=device, weights_only=False)["encoder"])
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
     steps_per_epoch = math.ceil(len(train_idx) / args.batch_size)
     total_steps = steps_per_epoch * args.epochs if not args.max_steps else args.max_steps
@@ -342,8 +366,9 @@ def main():
         return ll.view(m, n).T, null.view(m, n).T
 
     @torch.no_grad()
-    def evaluate():
-        """Dev NLL, the null's share (mean, and by library), and the MRR@25 of the own structure among the fixed isomers."""
+    def evaluate(detail=False):
+        """Dev NLL, the null's share (mean, and by library), and the MRR@25 of the own structure among the fixed isomers
+        (detail: also the positions in dev_idx of the rows with isomers and their reciprocal ranks)."""
         model.eval()
         ll, null = [], []
         for s in range(0, len(dev_t), 256):
@@ -367,6 +392,8 @@ def main():
                 pair_win += float((((first > other).float() + 0.5 * (first == other).float()) * same).sum())
                 pair_n += int(same.sum())
         model.train()
+        if detail:
+            return keep.cpu().numpy(), (torch.cat(rr).cpu().numpy() if rr else np.zeros(0)), dev_ok[keep].sum(dim=1).cpu().numpy()
         return {"dev_nll": -float(torch.cat(ll).mean()), "dev_null": float(null.mean()),
                 "dev_null_by_lib": {k: round(float(v), 3) for k, v in by_lib[by_lib["size"] >= 20]["mean"].items()},
                 "dev_mrr": float(torch.cat(rr).mean()) if rr else 0.0,
@@ -377,6 +404,18 @@ def main():
                 f"dev isomer MRR {record['dev_mrr']:.4f}"
                 + (f", dev same-scaffold pairwise {record['dev_pair_scaffold']:.4f} (n {record['dev_pairs_scaffold']})" if "dev_pair_scaffold" in record else ""))
 
+    if args.eval_only:
+        model.load_state_dict(torch.load(out / "best.pt", map_location=device, weights_only=False)["model"])
+        position, rr, n_isomers = evaluate(detail=True)
+        target = Path(args.eval_only)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        r = dev_idx[position]
+        pd.DataFrame({"row": r, "structure": structure[r], "library": meta.ingest_lib.to_numpy()[rows[r]].astype(str), "rr": rr,
+                      "isomers": n_isomers, "coconut": pool.in_coconut.to_numpy()[structure[r]],   # evaluation strata only
+                      "instrument": meta.instrument_family.to_numpy()[rows[r]].astype(str)}).to_parquet(target, index=False)
+        np.save(target.with_suffix(".train.npy"), np.unique(structure[train_idx]))
+        print(f"eval-only ({args.eval_set}): {len(r):,} rows with isomers ({len(np.unique(structure[r])):,} structures), MRR {rr.mean():.4f} -> {target}", flush=True)
+        return
     history, best, step, start_epoch = [], -1.0, 0, 0
     if args.resume and (out / "last.pt").is_file():
         state = torch.load(out / "last.pt", map_location=device, weights_only=False)

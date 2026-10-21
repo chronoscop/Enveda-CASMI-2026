@@ -14,10 +14,7 @@
   - 夜里关掉：加权类似物检索、三结构库先验、f3 0.40、MIST 式分子式输入（+0.0136 不到线）、剪枝上限；第①类门控融合留到最后融合。v24 公榜 0.423。
   - 公开 notebook 的"集成"= 两引擎列表 RRF 融合 + ICEBERG / GLACIER 重排 + 固定名次插位 + 公榜试出的常数（版本到 v459）；插位规则我们 10-15 测过三种都负。我们的有效集成 = 正向模型多种子、冷热两排序器平均、第①类门控融合、排序器多种子（最后融合做）。
 - **用户 10-21 的决定**：v16 不进最终两份（我们还在改进）；最终两份到 11-23 后按证据定，倾向两份都以冷门为底；Fable 只用于查漏讨论；方法没验证别排长日程。
-- **compact 后第一件事：写 B1 预训练并排队**（用户已同意，'先写好然后 queue 排队慢慢来'）：
-  - 目的：结构编码器在训练里没见过的骨架上泛化差 → 在几百万个无谱结构（pool 的 COCONUT 约 46 万 + PubChem 候选结构 `runs/pcx_20261014T172314Z/structures.parquet` 约 430 万 + 生成结构抽样）上自监督预训练 GNN 编码器（掩原子 / 键属性预测 + 上下文预测，Hu 等 2020 / GraphMAE；与 FragForward 的图编码器同架构：dim 512、8 层），只用结构、不用谱，测试端同样合规。
-  - 前提：FragForward 第 0 折用预训练编码器初始化（`train_fragforward.py` 加 `--init-encoder`），对生产第 0 折（dev MRR 0.8194）与第二种子（0.8165）比 dev 同分子式 MRR，**分开报'新骨架'组**（dev 结构到训练集最近 Tanimoto < 0.4）；线：新骨架组 +0.02 且整体不降 → 五折 + forward_cv + 排序器。先登记再看结果。
-  - GPU 排期：gnnrest 约 16:00 完 → pfull 打分 18:00–01:00 也用 GPU → 预训练可在 16:00 起与打分共用 GPU（显存够：46 GB），或等 01:00 后。
+- **B1 已写好并在跑（12:18 起，screen `b1`，`scripts/chains/b1_pretrain.sh`；登记 experiments.md 10-21 19:30 UTC）**：语料（COCONUT 非库 43.7 万 + PubChem 块索引随机约 410 万，去掉全部 train.parquet 结构，`artifacts/pretrain_corpus/`）→ 等 gnnrest 结束（约 13:30）→ 预训练 6 个 epoch（`runs/gpre_<UTC>`，约 16:00 前结束，不和 pfull 抢 GPU）→ **等 pfull 全部结束（约 01:00）**→ FragForward 第 0 折 `--init-encoder`（--seed 2）→ 在第 0 折完全留出结构上评估（`--eval-only --eval-set heldout`；两个对照的结果已在 `runs/probes/b1/ffwd_20261013T194211Z.parquet`、`ffwd_20261021T071312Z.parquet`，MRR 0.6452 / 0.6454）→ `scripts/probes/b1_novelty.py` → `runs/probes/b1_novelty.md`。判据：COCONUT 行（4,053 个结构，基线 0.603）对两个对照各 ≥ +0.02 且下界 > 0；非 COCONUT ≥ −0.01、dev 不降。原定的 dev 集判定作废（离训练集远的只有 1.8%）。冒烟：小语料 300 步验证损失 3.00 → 0.19；评估模式复现生产 dev MRR（0.8193 对 0.8194）。日志 `runs/logs/b1_{chain,corpus,pretrain,ffwd_f0,eval,novelty}.log`。
 - **之后的待办**（`docs/roadmap.md`）：神经网络排序器（用户提议：在 OOF 特征上训列表式网络，作为最后融合里与树互补的成员；判据同第二引擎：融合 ≥ +0.003 且下界 > 0；我预期 +0.001–0.004）；挖掘编辑规则在第三套之上的剩余覆盖（10-15 的最常见规则大多已被第三套任意位点覆盖，优先级低）；取代位置先验（剖析显示位置异构只占 9%，降为低）。
 - **需要用户**：git push（本地最新 4e36177 之后还会有）。
 

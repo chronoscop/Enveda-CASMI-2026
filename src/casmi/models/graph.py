@@ -183,7 +183,11 @@ class GraphEncoder(nn.Module):
 
     def encode(self, atoms, edge_index, bonds, owner, n_graphs):
         """(node states [n, dim] float, pooled graph vectors [n_graphs, dim])."""
-        x, e = self.atom(atoms), self.bond(bonds)
+        return self.propagate(self.atom(atoms), self.bond(bonds), edge_index, owner, n_graphs)
+
+    def propagate(self, x, e, edge_index, owner, n_graphs):
+        """encode() from embedded atoms x [n, dim] and bonds e [e, dim] (the masked pretraining, scripts/pretrain_encoder.py,
+        replaces some of them by mask vectors)."""
         src, dst = edge_index[0], edge_index[1]
         for node_mlp, edge_mlp, norm in zip(self.node_mlp, self.edge_mlp, self.norm):
             message = torch.relu(x[src] + e)
