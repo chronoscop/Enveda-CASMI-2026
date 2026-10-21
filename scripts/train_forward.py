@@ -161,9 +161,14 @@ def main():
     parser.add_argument("--route-lr-mult", type=float, default=0.3, help="--frag: learning-rate factor of the fragment route")
     parser.add_argument("--freeze-base", action="store_true",
                         help="--frag with --init: train the fragment route only (graph encoder and formula head fixed)")
+    parser.add_argument("--seed", type=int, default=None, help="torch / numpy seed of a further seed run (2026-10-21, forward-model "
+                        "seed averaging for the final fusion); default unseeded, as the production runs")
     args = parser.parse_args()
     started = time.monotonic()
     device = torch.device("cuda")
+    if args.seed is not None:
+        torch.manual_seed(args.seed)
+        np.random.seed(args.seed)
     if args.resume:
         out = Path(args.resume)
         saved = read_json(out / "config.json")
