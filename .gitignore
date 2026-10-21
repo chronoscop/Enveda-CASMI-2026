@@ -9,6 +9,7 @@
 /build/
 /build_probe_*/
 /build_gated/
+/build_v*/
 /.local_packages/
 
 # Large binaries anywhere
