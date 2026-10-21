@@ -68,11 +68,14 @@ def _canonical(smiles):
     return out
 
 
-def _init(lookup, edit_set=1):
+def _init(lookup, edit_set=1, forward_only=False):
     from rdkit import RDLogger
     from casmi.chem.edits import EDIT_SETS, Edit
     RDLogger.DisableLog("rdApp.*")
     by_name = {e.name: e for e in EDIT_SETS[edit_set]}
+    if forward_only:   # labels for the parent ranker: the forward window check only (any edit set; no inverses needed)
+        _W.update(lookup=lookup, edits=by_name, inverse={})
+        return
     pairs = {**PAIRS, **(EXTRA_PAIRS if edit_set == 2 else {})}
     inverse = {a: by_name[b] for a, b in pairs.items()}
     inverse.update({b: by_name[a] for a, b in pairs.items()})
@@ -133,9 +136,13 @@ def main():
     parser.add_argument("--novel", action="store_true", help="all B queries whose answer has no PubChem deposit record (the class-3 "
                         "yardstick of 2026-10-13) instead of the per-band sample; writes generation_reach_novel.*")
     parser.add_argument("--gen", default=GEN, help="generation run whose list recall is reported next to the ceilings")
-    parser.add_argument("--edit-set", type=int, choices=(1, 2), default=1, help="chem/edits.EDIT_SETS: 1 = the 16 edits, 2 = with the "
-                        "16 additions of 2026-10-13 (their inverses: EXTRA_PAIRS); outputs get the suffix _set2")
+    parser.add_argument("--edit-set", type=int, choices=(1, 2, 3), default=1, help="chem/edits.EDIT_SETS: 1 = the 16 edits, 2 = with the "
+                        "16 additions of 2026-10-13 (their inverses: EXTRA_PAIRS); outputs get the suffix _set2; 3 needs --forward-only")
+    parser.add_argument("--forward-only", action="store_true", help="2026-10-21: only the forward window check (fwd_* columns, the parent "
+                        "ranker's labels fwd_pairs); the backward one- / two-edit searches are skipped (their columns stay empty)")
     args = parser.parse_args()
+    if args.edit_set == 3 and not args.forward_only:
+        parser.error("--edit-set 3 needs --forward-only (the relaxed edits have no inverse templates)")
     started = time.monotonic()
     from casmi.chem.edits import EDIT_SETS, edits_for
     edit_set, edit_list = args.edit_set, EDIT_SETS[args.edit_set]
@@ -246,7 +253,7 @@ def main():
     print(f"windows: median {np.median([len(t[3]) for t in tasks]):.0f} structures; {(time.monotonic() - started) / 60:.1f} min", flush=True)
 
     rows = []
-    with concurrent.futures.ProcessPoolExecutor(workers, mp_context=context, initializer=_init, initargs=(lookup, edit_set)) as ex:
+    with concurrent.futures.ProcessPoolExecutor(workers, mp_context=context, initializer=_init, initargs=(lookup, edit_set, args.forward_only)) as ex:
         for k, (qidx, one, verified, two, n_level1, forward) in enumerate(ex.map(_reach, tasks, chunksize=4), 1):
             rank = analog_rank.get(qidx, {})
             verified_ids = sorted({pid for pid, _ in verified})

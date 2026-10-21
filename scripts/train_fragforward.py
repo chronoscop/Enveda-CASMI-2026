@@ -174,9 +174,14 @@ def main():
     parser.add_argument("--decoy-mode", default="scaffold", choices=["scaffold", "formula", "random", "generated"],
                         help="decoys: same formula preferring the same Murcko scaffold / same formula / any pool structure (control)")
     parser.add_argument("--train-max", type=int, default=0, help="random subset of the training spectra (the fine-tune)")
+    parser.add_argument("--seed", type=int, default=None, help="torch / numpy seed of a further seed run (2026-10-21, forward-model "
+                        "seed averaging for the final fusion); default unseeded, as the production runs")
     args = parser.parse_args()
     started = time.monotonic()
     device = torch.device("cuda")
+    if args.seed is not None:
+        torch.manual_seed(args.seed)
+        np.random.seed(args.seed)
     if args.init and not args.resume:   # the fine-tune inherits the base run's data and model settings
         base = read_json(Path(args.init) / "config.json")
         for key in ("annot", "m1_run", "fold", "dim", "gnn_layers", "frag_dim", "hidden", "dropout", "null_prior", "null_tau",
