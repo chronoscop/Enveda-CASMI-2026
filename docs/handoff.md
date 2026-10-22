@@ -4,6 +4,14 @@
 
 ## 0. 最新状态（2026-10-14 23:30 UTC = 亚利桑那 16:30；先读这一节，下面各节是此前的记录）
 
+**2026-10-22 16:00（亚利桑那）——最新，compact / 重连后先读这段**（我全权领导；用户只 push、讨论方向；回复中文、简短、用比喻讲给非化学背景的用户）
+- **在跑：screen `lfolds`（`scripts/chains/late_folds.sh` → `runs/logs/late_folds_chain.log`）= 晚交互模型五折全量 arm，决定性测量**（判据 experiments.md 10-22 22:5x UTC：标准采纳判据）。第 1–4 折各约 3 小时（日志 `runs/logs/late_f{1..4}.log`）→ 五折打分 `runs/logs/late_fwdcv.log` → 三种子排序器 `runs/logs/latearm_m3_s*.log` → **结果表 `runs/logs/latearm_vs_xendcg.log`（约 10-23 08:00）**。
+  - **过了**：采纳 → ①全量 final 晚交互模型（`train_contrastive.py --fold -1 --late-interaction --epochs 6`，约 3.5 小时）；②提交端接第 4 个模型（export_bundle 加 --forward4-final、submission v3 用 ContrastiveScorer 给候选打分，config 的 forward.run4）；③三种子 final 排序器（--reuse-m3 --final）→ v26 打包（v23 构造，低包换晚交互版排序器）→ 等价检查 → 干跑 → 冒烟 → 提交。
+  - **没过**：晚交互线关闭，记账；剩下几周 = 最终两份稳健性 + 排序器层面小增益 + 第③类谱库附近的覆盖。
+- **晚交互模型是什么**（`models/contrastive.py` LateInteraction，`train_contrastive.py --late-interaction`）：FLARE 式，谱的每个峰和结构的每个原子投影到同一空间，逐峰找最匹配原子、逐原子找最匹配峰。第 0 折 `runs/cl_20261022T192736Z`：留出结构上**单独 0.643 胜过 FragForward 0.603（COCONUT）**，合并 +0.087（第一道关过）；但事后线性融合进现行排序器只 +0.001（第二道关按登记线不过；dpm 各视图显著为正）。train_m3 已支持第 4 个 --forward（cfwd_*）。
+- **今天的结论**：v25（xendcg 热门）已提交，公榜 0.416（v23 0.414）；冷门侧不换 xendcg；热冷融合两种最终组合最坏损失打平（11-23 定）。关掉：弱峰、母离子残留、物理断键（xTB）、FragForward 平方根峰权重、前两名对决、网络排序器。
+- **给用户的痛点表述**（比喻）：第②③类 = '只有照片（结构）、没有录音（谱）的嫌疑人'，靠看照片想象声音（预测谱）去比；陌生面孔想象不准、分不出同分子式的'双胞胎'。约 1/4 连真实录音都分不开（物理极限）。
+
 **2026-10-22 14:00（亚利桑那）——最新（先读这段）**
 - **晚交互对比模型（FLARE 式，逐峰对逐原子）是目前唯一的新突破口**：第 0 折 epoch 1 早读——留出结构上单独 ≈ FragForward（COCONUT 0.601 对 0.603），合并 **+0.064**（+0.056..+0.072；线 +0.02）。训练 screen `lint`（`runs/cl_20261022T192736Z`，6 epoch × 30 分钟，约 15:30 完）→ 两道关链 screen `lgates`（`scripts/chains/late_gates.sh`）：第一道关终判 `runs/logs/late_gate1.log`；第 0 折 CV 候选打分（1–2 小时）+ 与 v25 热门排序器（xendcg 种子 0）OOF 融合 `runs/logs/late_gate2.log`（判据 experiments.md 10-22 20:36 UTC：B dm ≥ +0.005 且下界 > 0 等）。
 - **过了第二道关**：`bash scripts/chains/late_folds.sh`（已写好未启动：第 1–4 折约 12 小时 GPU → 五折打分 → 热门配置 + cfwd_* 第 4 个正向特征的三种子 arm 对 v25 排序器；train_m3 已支持 4 个 --forward）；提交端（export_bundle / submission v3 加载并打分第 4 个模型）过线后再改。
