@@ -22,7 +22,7 @@ import run_cv
 from casmi import paths
 from casmi.assets import read_json, write_json_atomic
 from casmi.cv.design import library_mask
-from casmi.models.contrastive import JointEmbedding, info_nce
+from casmi.models.contrastive import JointEmbedding, LateInteraction, info_nce
 from casmi.models.graph import GraphStore, featurize
 from casmi.models.transformer import PeakInputs, peak_arrays
 from train_forward import M2_RUN, dev_components
@@ -48,6 +48,10 @@ def main():
     parser.add_argument("--negatives", type=int, default=7)
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--max-steps", type=int, default=0, help="smoke test")
+    parser.add_argument("--late-interaction", action="store_true", help="models/contrastive.LateInteraction (peak-atom max-sim, "
+                        "FLARE-style) instead of the pooled JointEmbedding; each spectrum is scored against its own structure, "
+                        "its --negatives window isomers and --batch-negatives other structures of the batch")
+    parser.add_argument("--batch-negatives", type=int, default=24)
     parser.add_argument("--resume", help="continue runs/cl_<UTC>")
     args = parser.parse_args()
     started = time.monotonic()
@@ -94,7 +98,7 @@ def main():
                                    np.load(dirs["library"] / "offsets.npy"), 64, 0.01)
     cond = torch.as_tensor(np.load(Path(binned) / "cond.npy"), device=device).float()
     peaks = PeakInputs(mz, inten, count, meta.precursor_mz.to_numpy(np.float32), cond, device)
-    model = JointEmbedding(cond.shape[1]).to(device)
+    model = (LateInteraction(cond.shape[1]) if args.late_interaction else JointEmbedding(cond.shape[1])).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
     steps = (len(train_rows) // args.batch) * args.epochs if not args.max_steps else args.max_steps
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=args.lr, total_steps=max(steps, 1), pct_start=0.05)
@@ -119,15 +123,43 @@ def main():
         rr = []
         for s in range(0, len(dev_rows), 256):
             rows = dev_rows[s:s + 256]
-            emb = model.embed_spectra(*spectra(rows))
-            for e, row in zip(emb, rows):
+            if args.late_interaction:
+                spec_t, spec_v = model.spectrum_tokens(*spectra(rows))
+            else:
+                emb = model.embed_spectra(*spectra(rows))
+            for k, row in enumerate(rows):
                 j = lib_pool[row]
                 cands = np.r_[j, neighbours(j, 199)]
-                sims = (model.embed_structures(*store.batch(cands)) @ e).cpu().numpy()
+                if args.late_interaction:
+                    mol_t, mol_v = model.atom_tokens(*store.batch(cands))
+                    si = torch.full((len(cands),), k, dtype=torch.long, device=device)
+                    sims = model.pair_scores(spec_t, spec_v, mol_t, mol_v, si, torch.arange(len(cands), device=device)).cpu().numpy()
+                else:
+                    sims = (model.embed_structures(*store.batch(cands)) @ emb[k]).cpu().numpy()
                 rank = 1 + int((sims[1:] > sims[0]).sum())
                 rr.append(1.0 / rank if rank <= 25 else 0.0)
         model.train()
         return float(np.mean(rr))
+
+    def late_interaction_loss(rows, pos, negs):
+        """Cross entropy of each spectrum's own structure among itself, its window isomers and other structures of the batch."""
+        width = 1 + args.negatives + args.batch_negatives
+        cand = np.full((len(rows), width), -1, np.int64)
+        for k, (j, ng) in enumerate(zip(pos, negs)):
+            others = pos[rng.choice(len(pos), min(len(pos), args.batch_negatives + 1), replace=False)]
+            others = others[others != j][:args.batch_negatives]
+            row_c = np.r_[j, ng, others]
+            cand[k, :len(row_c)] = row_c
+        ids = np.unique(cand[cand >= 0])
+        idx = np.where(cand >= 0, np.searchsorted(ids, np.maximum(cand, 0)), -1)
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            spec_t, spec_v = model.spectrum_tokens(*spectra(rows))
+            mol_t, mol_v = model.atom_tokens(*store.batch(ids))
+        si = torch.arange(len(rows), device=device).repeat_interleave(width)
+        mi = torch.as_tensor(np.maximum(idx, 0).reshape(-1), device=device)
+        logits = model.scale() * model.pair_scores(spec_t, spec_v, mol_t, mol_v, si, mi).view(len(rows), width)
+        logits = logits.masked_fill(torch.as_tensor(idx < 0, device=device), float("-inf"))
+        return torch.nn.functional.cross_entropy(logits, torch.zeros(len(rows), dtype=torch.long, device=device))
 
     step = 0
     for epoch in range(start_epoch, args.epochs):
@@ -138,12 +170,15 @@ def main():
             rows = perm[s:s + args.batch]
             pos = lib_pool[rows]
             negs = [neighbours(j, args.negatives) for j in pos]
-            ids, inverse = np.unique(np.concatenate([pos] + negs), return_inverse=True)
-            target = torch.as_tensor(inverse[:len(pos)], device=device)
-            with torch.autocast("cuda", dtype=torch.bfloat16):
-                spec = model.embed_spectra(*spectra(rows))
-                mol = model.embed_structures(*store.batch(ids))
-            loss = info_nce(spec, mol, target, model.scale())
+            if args.late_interaction:
+                loss = late_interaction_loss(rows, pos, negs)
+            else:
+                ids, inverse = np.unique(np.concatenate([pos] + negs), return_inverse=True)
+                target = torch.as_tensor(inverse[:len(pos)], device=device)
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    spec = model.embed_spectra(*spectra(rows))
+                    mol = model.embed_structures(*store.batch(ids))
+                loss = info_nce(spec, mol, target, model.scale())
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()

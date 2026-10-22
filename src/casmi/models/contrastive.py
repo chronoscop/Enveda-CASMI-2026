@@ -37,6 +37,57 @@ class JointEmbedding(nn.Module):
         return self.log_scale.exp().clamp(max=100.0)
 
 
+class LateInteraction(nn.Module):
+    """FLARE-style late interaction (bioRxiv 2026.01.27.702086; 2026-10-22, docs/experiments.md 19:3x UTC): the peak tokens of
+    the peak transformer and the atom states of the graph encoder are projected into one space, and a spectrum-structure score
+    is the mean over the peaks of each peak's best atom similarity and the mean over the atoms of each atom's best peak
+    similarity, averaged. JointEmbedding pools both sides first (one vector each) and added +0.0005 at ranker level (10-15);
+    matching local pieces should transfer better to unseen skeletons."""
+
+    def __init__(self, n_cond, dim=128, d_model=256, layers=4, heads=8, hidden=1024, dropout=0.1, graph_dim=384, graph_layers=6):
+        super().__init__()
+        self.spectrum = PeakTransformer(n_cond, 1, d_model=d_model, layers=layers, heads=heads, hidden=hidden, dropout=dropout)
+        self.peak_proj = nn.Linear(d_model, dim)
+        self.graph = GraphEncoder(graph_dim, graph_layers, dropout)
+        self.atom_proj = nn.Sequential(nn.Linear(graph_dim, hidden), nn.GELU(), nn.Linear(hidden, dim))
+        self.log_scale = nn.Parameter(torch.tensor(2.6))
+
+    def spectrum_tokens(self, mz, intensity, count, precursor, cond):
+        """([B, P, dim] unit peak vectors, [B, P] which are peaks rather than padding)."""
+        hidden = self.spectrum.norm(self.spectrum._encode(mz, intensity, count, precursor, cond))[:, 1:]
+        valid = torch.arange(mz.shape[1], device=mz.device)[None, :] < count[:, None]
+        return F.normalize(self.peak_proj(hidden).float(), dim=-1), valid
+
+    def atom_tokens(self, atoms, edge_index, bonds, owner, n_graphs):
+        """([G, A, dim] unit atom vectors, padded per structure, [G, A] which are atoms)."""
+        x, _ = self.graph.encode(atoms, edge_index, bonds, owner, n_graphs)
+        t = F.normalize(self.atom_proj(x).float(), dim=-1)
+        counts = torch.bincount(owner, minlength=n_graphs)
+        start = torch.cumsum(counts, 0) - counts
+        pos = torch.arange(len(owner), device=owner.device) - start[owner]
+        out = torch.zeros((n_graphs, int(counts.max()), t.shape[1]), device=t.device)
+        valid = torch.zeros((n_graphs, int(counts.max())), dtype=torch.bool, device=t.device)
+        out[owner, pos] = t
+        valid[owner, pos] = True
+        return out, valid
+
+    @staticmethod
+    def pair_scores(spec, spec_valid, mol, mol_valid, si, mi):
+        """[n] scores of the pairs (spectrum si[k], structure mi[k]) from spectrum_tokens / atom_tokens outputs."""
+        s, sv = spec[si].float(), spec_valid[si]
+        m, mv = mol[mi].float(), mol_valid[mi]
+        sim = torch.bmm(s, m.transpose(1, 2))   # [n, peaks, atoms]
+        low = torch.finfo(sim.dtype).min
+        peak_best = sim.masked_fill(~mv[:, None, :], low).amax(dim=2)
+        atom_best = sim.masked_fill(~sv[:, :, None], low).amax(dim=1)
+        peak_mean = (peak_best * sv).sum(1) / sv.sum(1).clamp_min(1)
+        atom_mean = (atom_best * mv).sum(1) / mv.sum(1).clamp_min(1)
+        return 0.5 * (peak_mean + atom_mean)
+
+    def scale(self):
+        return self.log_scale.exp().clamp(max=100.0)
+
+
 def info_nce(spec, mol, target, scale):
     """Cross-entropy of each spectrum (rows of spec [B, E]) over all structures of the batch (mol [N, E]); target [B] is
     the index of its own structure in mol (its window isomers are among the N, so they act as hard negatives)."""
@@ -52,7 +103,7 @@ def load_contrastive(run, device):
     run = Path(run)
     config = json.loads((run / "config.json").read_text())
     n_cond = int(np.load(Path(config["binned_dir"]) / "cond.npy", mmap_mode="r").shape[1])
-    model = JointEmbedding(n_cond).to(device)
+    model = (LateInteraction(n_cond) if config.get("late_interaction") else JointEmbedding(n_cond)).to(device)
     model.load_state_dict(torch.load(run / "best.pt", map_location=device))
     return model.eval()
 
