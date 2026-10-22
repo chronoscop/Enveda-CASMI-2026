@@ -66,6 +66,9 @@ def main():
     parser.add_argument("--m3-extra", help="more final rankers of the same configuration (other seeds), comma separated: the "
                         "submission averages the rankers' scores")
     parser.add_argument("--forward2-final", help="the second forward model's all-data run when the M3 run used two (gfwd_*)")
+    parser.add_argument("--parent-final", help="a scripts/parent_lists.py --final run: the submission's parent ranker when the generation run's "
+                        "parents are scripts/parent_cv.py lists (made by the fold models of that run's --prank over its --edit-set window, "
+                        "which the bundle records); its fold models must be byte-identical to the --prank run's")
     parser.add_argument("--forward3-final", help="the fragment-level forward model's all-data run (train_fragforward.py --fold -1) "
                         "when the M3 run used a third forward family (ffwd_*)")
     args = parser.parse_args()
@@ -195,6 +198,17 @@ def main():
                 if gen_run_config.get("parents"):   # learned parents (scripts/parent_lists.py --final; retrieval/parents.py)
                     from casmi.chem.pubchem_blocks import file_sha256
                     prank = Path(gen_run_config["parents"])
+                    window = 1
+                    lists_config = json.loads((prank / "config.json").read_text(encoding="utf-8"))
+                    if lists_config.get("prank"):   # scripts/parent_cv.py lists (2026-10-21): a ranker's fold models over an --edit-set window
+                        window = int(lists_config.get("edit_set") or 1)
+                        cv_ranker = Path(lists_config["prank"])
+                        if not args.parent_final:
+                            raise SystemExit(f"{prank} holds {cv_ranker}'s fold-model lists: pass --parent-final (parent_lists.py --final, same settings)")
+                        for k in range(5):
+                            if (Path(args.parent_final) / f"fold_{k}.txt").read_bytes() != (cv_ranker / f"fold_{k}.txt").read_bytes():
+                                raise SystemExit(f"{args.parent_final} fold {k} differs from {cv_ranker}'s: not the ranker the CV used")
+                        prank = Path(args.parent_final)
                     if not (prank / "final.txt").is_file():
                         raise SystemExit(f"{prank} has no final parent ranker: rerun scripts/parent_lists.py with --final")
                     if not m3_config.get("forward", {}).get("run3"):
@@ -202,7 +216,8 @@ def main():
                     shutil.copyfile(prank / "final.txt", out / "parent_ranker.txt")
                     m1["generated"]["parents"] = {"model": "parent_ranker.txt", "top": int(gen_run_config["channel"]["top_parents"]),
                                                   "run": str(prank), "sha256": file_sha256(out / "parent_ranker.txt"),
-                                                  "round": json.loads((prank / "config.json").read_text(encoding="utf-8")).get("round")}
+                                                  "round": json.loads((prank / "config.json").read_text(encoding="utf-8")).get("round"),
+                                                  **({"edit_set": window} if window != 1 else {})}
                 if any(f.startswith("fam_") for f in m3_config["features"]):   # family consensus: count the known structures too
                     m1["generated"]["count_known"] = True
                 if gen_run_config.get("pruned_from") or gen_run_config.get("prerank_run"):

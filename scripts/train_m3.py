@@ -359,7 +359,8 @@ def main():
     parser.add_argument("--batch-masks", help="batch simulation (scripts/batch_sim.py masks_<density>.parquet): per base query, drop "
                         "the masked structures from its analogs ('analog'), pool candidates ('pool') and PubChem candidates ('pubchem')")
     parser.add_argument("--reuse-m3", help="load the fold models (fold_<k>.txt) of this M3 run instead of fitting them (same "
-                        "features and data; no --final); for experiments on top of the joint ranker such as --gate")
+                        "features and data); for experiments on top of the joint ranker such as --gate, and (2026-10-22) with --final to "
+                        "fit only the all-data model of a finished CV run made without --final (same arguments and --seed)")
     parser.add_argument("--density-weights", action="store_true",
                         help="weight class-2 queries (B, B_pc) by their answers' analog-density weights (answer_density.py)")
     args = parser.parse_args()
@@ -792,8 +793,6 @@ def main():
     top1 = pd.Series(-1, index=queries.qidx.to_numpy(), dtype=np.int64)
     importance, best_iterations, above = [], {}, []
     oof = np.full(len(features), np.nan)
-    if args.reuse_m3 and args.final:
-        raise SystemExit("--reuse-m3 loads fold models only: no --final")
     for fold in sorted(queries.fold.unique()):
         print(f"[fold {fold}]", flush=True)
         train_mask = (features.fold.to_numpy() != fold) & has_answer
