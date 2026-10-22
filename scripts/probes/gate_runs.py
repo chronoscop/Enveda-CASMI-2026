@@ -22,6 +22,9 @@ def main():
     parser.add_argument("base")
     parser.add_argument("--threshold", type=float, default=0.8)
     parser.add_argument("--suffix", default="gate08")
+    parser.add_argument("--column", default="s_star", help="results.parquet column the gate reads (an observable query statistic)")
+    parser.add_argument("--new-above", action="store_true", help="the NEW run's rank at or above the threshold, the base's below "
+                        "(default: the base's at or above, as the s* gate of the class-1 bundles)")
     args = parser.parse_args()
     new_runs, base_runs = [Path(x) for x in args.new.split(",")], [Path(x) for x in args.base.split(",")]
     if len(new_runs) != len(base_runs):
@@ -32,7 +35,9 @@ def main():
         b = pd.read_parquet(base / "results.parquet", columns=["qidx", "rank_m3"]).set_index("qidx").rank_m3.reindex(a.qidx)
         if b.isna().any():
             raise SystemExit(f"{base} does not rank every query of {new}")
-        gate = a.s_star.to_numpy(np.float64) >= args.threshold
+        gate = a[args.column].to_numpy(np.float64) >= args.threshold
+        if args.new_above:
+            gate = ~gate   # gate = the instances that take the base's rank
         a["rank_m3"] = np.where(gate, b.to_numpy(), a.rank_m3.to_numpy())
         out = new.parent / f"{new.name}_{args.suffix}"
         out.mkdir(exist_ok=True)
