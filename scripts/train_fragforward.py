@@ -185,6 +185,9 @@ def main():
                         "fold's completely held-out structures (no row in the fold's library; at most 2 per structure; the verdict set "
                         "of scripts/probes/mist_probe.py)")
     parser.add_argument("--eval-max", type=int, default=0, help="with --eval-only: rows evaluated (0 = the run's --dev-max)")
+    parser.add_argument("--eval-dump", help="with --eval-only: also write every (evaluated row, candidate) log-likelihood to this parquet "
+                        "(candidate 0 = the row's own structure; 2026-10-22: other scorers on the same pairs, e.g. "
+                        "scripts/probes/contrastive_heldout.py)")
     args = parser.parse_args()
     started = time.monotonic()
     device = torch.device("cuda")
@@ -205,7 +208,7 @@ def main():
         out = Path(args.resume)
         saved = read_json(out / "config.json")
         for key in vars(args):
-            if key not in ("resume", "workers", "eval_only", "eval_set", "eval_max") and key in saved:
+            if key not in ("resume", "workers", "eval_only", "eval_set", "eval_max", "eval_dump") and key in saved:
                 setattr(args, key, saved[key])
         if args.eval_only and args.eval_max:
             args.dev_max = args.eval_max
@@ -378,11 +381,15 @@ def main():
         null = torch.cat(null).cpu().numpy()
         by_lib = pd.Series(null).groupby(meta.ingest_lib.to_numpy()[rows[dev_idx]].astype(str)).agg(["mean", "size"])
         keep, rr, pair_win, pair_n = torch.nonzero(dev_ok.any(dim=1)).squeeze(1), [], 0.0, 0
+        dumped = []
         for s in range(0, len(keep), 16):
             j = keep[s:s + 16]
             b, ok = dev_t[j], dev_ok[j]
             ids = torch.cat([spec_pool[b], torch.where(ok, dev_dec[j], spec_pool[b][:, None]).T.reshape(-1)])
             score = log_likelihood(b, ids)[0]
+            if detail:   # (position in dev_idx, candidates [own, decoys] with -1 where invalid, scores)
+                cands = torch.cat([spec_pool[b][:, None], torch.where(ok, dev_dec[j], torch.full_like(dev_dec[j], -1))], dim=1)
+                dumped.append((j.cpu().numpy(), cands.cpu().numpy(), score.float().cpu().numpy()))
             first, other = score[:, :1], score[:, 1:]
             r = 1 + ((other > first) & ok).sum(dim=1) + 0.5 * ((other == first) & ok).sum(dim=1)
             rr.append(torch.where(r <= 25, 1.0 / r, torch.zeros_like(r)))
@@ -393,7 +400,7 @@ def main():
                 pair_n += int(same.sum())
         model.train()
         if detail:
-            return keep.cpu().numpy(), (torch.cat(rr).cpu().numpy() if rr else np.zeros(0)), dev_ok[keep].sum(dim=1).cpu().numpy()
+            return keep.cpu().numpy(), (torch.cat(rr).cpu().numpy() if rr else np.zeros(0)), dev_ok[keep].sum(dim=1).cpu().numpy(), dumped
         return {"dev_nll": -float(torch.cat(ll).mean()), "dev_null": float(null.mean()),
                 "dev_null_by_lib": {k: round(float(v), 3) for k, v in by_lib[by_lib["size"] >= 20]["mean"].items()},
                 "dev_mrr": float(torch.cat(rr).mean()) if rr else 0.0,
@@ -406,7 +413,7 @@ def main():
 
     if args.eval_only:
         model.load_state_dict(torch.load(out / "best.pt", map_location=device, weights_only=False)["model"])
-        position, rr, n_isomers = evaluate(detail=True)
+        position, rr, n_isomers, dumped = evaluate(detail=True)
         target = Path(args.eval_only)
         target.parent.mkdir(parents=True, exist_ok=True)
         r = dev_idx[position]
@@ -414,6 +421,13 @@ def main():
                       "isomers": n_isomers, "coconut": pool.in_coconut.to_numpy()[structure[r]],   # evaluation strata only
                       "instrument": meta.instrument_family.to_numpy()[rows[r]].astype(str)}).to_parquet(target, index=False)
         np.save(target.with_suffix(".train.npy"), np.unique(structure[train_idx]))
+        if args.eval_dump:   # every (row, candidate) pair with its log-likelihood; lib_row = the spectrum's library row
+            pos = np.concatenate([d[0] for d in dumped])
+            cands, scores = np.concatenate([d[1] for d in dumped]), np.concatenate([d[2] for d in dumped])
+            k = np.tile(np.arange(cands.shape[1]), len(pos))
+            r_all = np.repeat(dev_idx[pos], cands.shape[1])
+            frame = pd.DataFrame({"row": r_all, "lib_row": rows[r_all], "cand": k, "pool_id": cands.reshape(-1), "ll": scores.reshape(-1)})
+            frame[frame.pool_id >= 0].to_parquet(args.eval_dump, index=False)
         print(f"eval-only ({args.eval_set}): {len(r):,} rows with isomers ({len(np.unique(structure[r])):,} structures), MRR {rr.mean():.4f} -> {target}", flush=True)
         return
     history, best, step, start_epoch = [], -1.0, 0, 0
