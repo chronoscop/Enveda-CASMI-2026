@@ -7,7 +7,7 @@
 **2026-10-22 07:15（亚利桑那）——最新（先读这段）**
 - **xendcg 三种子全量（热门）标准判据全过**：主格 +0.0049（+0.0031..），12 格全 > 0，A_np +0.014，零记录主格含种子噪声 +0.0056；B_tims_np −0.0095（不显著，要盯）。08:25 登记为'候选测量、11-23 定'——我建议提前采纳为热门新基线，**等用户早上确认**（改计划要说清楚）。
 - arm B 重跑（FragForward 两种子平均）：主格 +0.0025 但零记录含种子噪声下界 −0.0004 → 按登记不用。pcold：同 arm A，不采纳 → 新母体排序器线结束。
-- 在跑：冷门 xendcg 第 0 折前提（screen xcold，约 07:45）→ 若合计 dm > 0 接冷门 xendcg 三种子全量（screen xcarm，约 10:15，`runs/logs/xendcg_cold_vs_coldset3s.log`）。若采纳：热门 xendcg 三个 final 模型（`train_m3 --reuse-m3 <xendcg run> --final --objective rank_xendcg`，同参数）→ 打包 → 等价检查 → 干跑 → 提交。
+- 在跑：冷门 xendcg 第 0 折前提（screen xcold，约 07:45）→ 热门 xendcg 三个 final 模型（screen xfin，约 40 分钟，`runs/logs/xendcg_final_runs.txt`，备用）→ 若冷门前提合计 dm > 0 接冷门 xendcg 三种子全量（约 11:00，`runs/logs/xendcg_cold_vs_coldset3s.log`）。若采纳：用 final 模型打包 v25（v23 构造，低包换 xendcg）→ 等价检查 → 干跑 → 提交。门控构造对比已出：主格 +0.0040（`runs/logs/xendcg_v23cfg_vs_set3tss_v23cfg.log`）。
 
 **2026-10-22 01:30（亚利桑那）——夜里进展（先读这段）**
 - 目标函数前提：xendcg（标签 14 + max_delta_step 1）对 LambdaRank 第②③类合计 dm +0.0035（+0.0010..+0.0060），各视图都正，差 0.0005 没到登记线 +0.004 → 不进主线，列最后融合候选（experiments.md 08:25 UTC）。
