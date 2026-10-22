@@ -13,7 +13,7 @@ with a 95% bootstrap interval over components; the LambdaRank seed-0 ranks are c
     python scripts/probes/ranker_objective.py [--inputs runs/probes/nnr/set3tss_s0_inputs.parquet]
         [--m3-run runs/m3_20261020T195007Z_3] [--fold 0] [--seeds 0,1] [--threads 24]
 
-Writes runs/probes/ranker_objective.md and .parquet (per query and variant: reciprocal rank).
+Writes <--out>.md, .json and .parquet (per query and variant: reciprocal rank); default runs/probes/ranker_objective.
 """
 import argparse
 from pathlib import Path
@@ -63,6 +63,7 @@ def main():
     parser.add_argument("--answer-label", type=int, default=XENDCG["answer_label"], help="rank_xendcg only: the answer's label (its target weight is "
                         "2^label - U(0,1) against 1 - U(0,1) for every other candidate, so label 1 gives a near-uniform target over ~600 "
                         "candidates; 14 gives a near one-hot target = the network ranker's softmax cross entropy)")
+    parser.add_argument("--out", default="runs/probes/ranker_objective", help="output stem (.md, .parquet, .json)")
     parser.add_argument("--smoke-rows", type=int, default=0, help="read about this many rows, row groups spread over the file (smoke test)")
     args = parser.parse_args()
     started = time.monotonic()
@@ -117,7 +118,7 @@ def main():
     objectives = args.objectives.split(",")
     mean = {o: np.mean([v for (oo, _), v in rr.items() if oo == o], axis=0) for o in objectives}
     pd.DataFrame({f"{o}_s{s}": v for (o, s), v in rr.items()}, index=queries).join(res[["view", "component_id"]]).to_parquet(
-        paths.repo_root() / "runs" / "probes" / "ranker_objective.parquet")
+        paths.repo_root() / f"{args.out}.parquet")
     view = res.view.to_numpy()
     dm, dpm = res.w_B_all.fillna(1.0).to_numpy(), res.w_B_all_pop.fillna(1.0).to_numpy()
     comp = res.component_id.astype(str).to_numpy()
@@ -155,10 +156,10 @@ def main():
     lines.append(f"\nTotal {(time.monotonic() - started) / 60:.1f} min.")
     if not args.smoke_rows:
         import json
-        (paths.repo_root() / "runs" / "probes" / "ranker_objective.json").write_text(
+        (paths.repo_root() / f"{args.out}.json").write_text(
             json.dumps({"pass": passed, "views": verdict, "runs": info}, indent=1), encoding="utf-8")
     text = "\n".join(lines) + "\n"
-    (paths.repo_root() / "runs" / "probes" / "ranker_objective.md").write_text(text, encoding="utf-8")
+    (paths.repo_root() / f"{args.out}.md").write_text(text, encoding="utf-8")
     print(text, flush=True)
 
 
