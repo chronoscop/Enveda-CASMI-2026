@@ -120,3 +120,29 @@ def test_fragment_support_v2_extends_v1():
     assert c2[k][INDEX["O"]] == smiles.count("O") - 1
     with pytest.raises(ValueError):
         fragment_sets(smiles, support="v3")
+
+
+def test_weight_power_reweights_only_the_log_likelihood():
+    torch.manual_seed(0)
+    gstore = GraphStore([featurize(s) for s in SMILES], "cpu")
+    fstore = FragmentStore([fragment_sets(s) for s in SMILES], "cpu")
+    base = FragForward(n_extra=15 + 3, dim=32, layers=2, frag_dim=16, hidden=32).eval()
+    flat = FragForward(n_extra=15 + 3, dim=32, layers=2, frag_dim=16, hidden=32, weight_power=0.5).eval()
+    flat.load_state_dict(base.state_dict())
+    ids = torch.tensor([1, 0])
+    ion, cond = torch.randint(0, 9, (2, 15)), torch.randn(2, 3)
+    carrier = torch.as_tensor(carrier_offsets(["[M+H]+", "[M+H]+"], [1, 1]))
+    emb = base.embed(gstore, fstore, ids)
+    peak_row = torch.tensor([0, 0, 0, 1, 1])
+    peak_mz = torch.tensor([91.05, 105.07, 150.06, 44.05, 86.10]).double()
+    peak_weight = torch.tensor([0.8, 0.15, 0.05, 0.9, 0.1])
+    with torch.no_grad():
+        ll_base, null_base, _ = base.log_likelihood(emb, ion, cond, carrier, peak_row, peak_mz, peak_weight)
+        ll_flat, null_flat, _ = flat.log_likelihood(emb, ion, cond, carrier, peak_row, peak_mz, peak_weight)
+        _, _, _, log_q, _, _ = base.log_likelihood(emb, ion, cond, carrier, peak_row, peak_mz, peak_weight, detail=True)
+    assert torch.allclose(null_base, null_flat)   # the null keeps the raw shares
+    w = peak_weight.sqrt()
+    w = w / torch.zeros(2).index_add_(0, peak_row, w)[peak_row]
+    expected = torch.zeros(2).index_add_(0, peak_row, w * log_q)
+    assert torch.allclose(ll_flat, expected, atol=1e-5) and torch.isfinite(ll_flat).all()
+    assert not torch.allclose(ll_flat, ll_base)

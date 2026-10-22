@@ -84,7 +84,7 @@ class FragForward(nn.Module):
     encoder_kind = "fragfwd"
 
     def __init__(self, n_extra, dim=512, layers=8, frag_dim=128, hidden=512, dropout=0.1, null_prior=0.45, ppm=10.0,
-                 tol_abs=0.002, null_tau=0.05, context=0, inducing=16):
+                 tol_abs=0.002, null_tau=0.05, context=0, inducing=16, weight_power=1.0):
         super().__init__()
         # piece context (2026-10-19): ISAB blocks over each structure's pieces before scoring (0 = the original model)
         self.piece_context = nn.ModuleList(ISAB(frag_dim, inducing, 4, dropout) for _ in range(context))
@@ -96,6 +96,10 @@ class FragForward(nn.Module):
         self.null = nn.Sequential(nn.Linear(frag_dim, hidden), nn.SiLU(), nn.Linear(hidden, 1))
         self.null_logit = math.log(null_prior / (1 - null_prior))   # the null starts with this share whatever the support's size
         self.ppm, self.tol_abs, self.null_tau = float(ppm), float(tol_abs), float(null_tau)
+        # a peak's weight in the log-likelihood: its intensity share ** weight_power, renormalized within the row (1.0 = the
+        # share itself, the base peak dominating; 0.5 = square root, mid and small peaks count more; 2026-10-22, ICEBERG 2.0's
+        # largest single gain was an intensity-flattened spectral loss). The null's per-peak distribution keeps the raw share.
+        self.weight_power = float(weight_power)
         self.register_buffer("masses", torch.as_tensor(np.asarray(MASSES, np.float64)), persistent=False)
 
     def embed(self, gstore, fstore, ids):
@@ -183,7 +187,11 @@ class FragForward(nn.Module):
             explained = explained.clamp_min(0.0)
             q = explained + p_null[peak_row] * share
             log_q = torch.log(q.clamp_min(1e-12))
-            ll = torch.zeros(rows, device=q.device).index_add_(0, peak_row, peak_weight.float() * log_q)
+            w = peak_weight.float()
+            if self.weight_power != 1.0:
+                w = w.clamp_min(0.0) ** self.weight_power
+                w = w / torch.zeros(rows, device=w.device).index_add_(0, peak_row, w)[peak_row].clamp_min(1e-12)
+            ll = torch.zeros(rows, device=q.device).index_add_(0, peak_row, w * log_q)
             matched = torch.zeros(rows, device=q.device).index_add_(0, peak_row, explained)
         if detail:
             return ll, p_null, matched, log_q, explained, hi - lo
@@ -364,7 +372,7 @@ def load_fragforward(run_dir, device, weights="best.pt"):
     ckpt = torch.load(Path(run_dir) / weights, map_location=device, weights_only=False)
     model = FragForward(ckpt["n_extra"], ckpt["dim"], ckpt["layers"], ckpt["frag_dim"], ckpt["hidden"], ckpt["dropout"],
                         ckpt["null_prior"], null_tau=ckpt["null_tau"], context=ckpt.get("context", 0),
-                        inducing=ckpt.get("inducing", 16)).to(device)
+                        inducing=ckpt.get("inducing", 16), weight_power=ckpt.get("weight_power", 1.0)).to(device)
     model.load_state_dict(ckpt["model"])
     model.support = ckpt.get("support", "v1")   # its fragment support (chem/fragments.fragment_sets; v2 since 2026-10-17)
     return model.eval()

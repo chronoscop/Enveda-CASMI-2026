@@ -150,6 +150,8 @@ def main():
     parser.add_argument("--inducing", type=int, default=16, help="learned summaries per ISAB block")
     parser.add_argument("--null-prior", type=float, default=0.45, help="the null entry's share before training")
     parser.add_argument("--null-tau", type=float, default=0.05, help="the null's share of a peak falls as exp(-intensity / tau)")
+    parser.add_argument("--weight-power", type=float, default=1.0, help="a peak's weight in the log-likelihood is its intensity "
+                        "share ** this, renormalized (0.5: square root; training and scoring alike, saved in the checkpoint)")
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--batch-size", type=int, default=512)
     parser.add_argument("--epochs", type=int, default=8)
@@ -337,7 +339,7 @@ def main():
     n_extra = ion.shape[1] + cond_all.shape[1]
     settings = {"n_extra": n_extra, "dim": args.dim, "layers": args.gnn_layers, "frag_dim": args.frag_dim, "hidden": args.hidden,
                 "dropout": args.dropout, "null_prior": args.null_prior, "null_tau": args.null_tau, "context": args.context,
-                "inducing": args.inducing}
+                "inducing": args.inducing, "weight_power": args.weight_power}
     model = FragForward(**settings).to(device)
     if args.init:   # the isomer fine-tune starts from the base run's weights
         model.load_state_dict(torch.load(Path(args.init) / "best.pt", map_location=device, weights_only=False)["model"])
