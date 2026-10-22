@@ -134,9 +134,22 @@ class ContrastiveScorer:
             offsets = np.concatenate(([0], np.cumsum([len(m) for m in mz])))
             p_mz, p_int, p_n = peak_arrays(np.concatenate(mz), np.concatenate(intensity), offsets, 64, 0.01)
             t = lambda a, dtype: torch.as_tensor(np.asarray(a), device=self.device).to(dtype)  # noqa: E731
-            spec = self.model.embed_spectra(t(p_mz, torch.float32), t(p_int, torch.float16), t(p_n, torch.long),
-                                            t(np.nan_to_num(np.array([s[2] for s in spectra], np.float32)), torch.float32),
-                                            t(np.stack([np.asarray(s[4]) for s in spectra]), torch.float32))
+            inputs = (t(p_mz, torch.float32), t(p_int, torch.float16), t(p_n, torch.long),
+                      t(np.nan_to_num(np.array([s[2] for s in spectra], np.float32)), torch.float32),
+                      t(np.stack([np.asarray(s[4]) for s in spectra]), torch.float32))
+            if isinstance(self.model, LateInteraction):   # pair scores of every (spectrum, candidate), averaged over the spectra
+                spec_t, spec_v = self.model.spectrum_tokens(*inputs)
+                k, score = len(spectra), np.zeros(n)
+                for c0 in range(0, n, 1024):
+                    idx = np.arange(c0, min(n, c0 + 1024))
+                    store = GraphStore([structures[i] for i in idx], self.device)
+                    mol_t, mol_v = self.model.atom_tokens(*store.batch(np.arange(len(idx))))
+                    si = torch.arange(k, device=self.device).repeat(len(idx))
+                    mi = torch.arange(len(idx), device=self.device).repeat_interleave(k)
+                    score[idx] = self.model.pair_scores(spec_t, spec_v, mol_t, mol_v, si, mi).view(len(idx), k).mean(dim=1).cpu().numpy()
+                out.append((score, score))
+                continue
+            spec = self.model.embed_spectra(*inputs)
             store = GraphStore(list(structures), self.device)
             mol = self.model.embed_structures(*store.batch(np.arange(n)))
             score = (mol @ spec.T).mean(dim=1).cpu().numpy().astype(np.float64)
