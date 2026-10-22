@@ -4,6 +4,12 @@
 
 ## 0. 最新状态（2026-10-14 23:30 UTC = 亚利桑那 16:30；先读这一节，下面各节是此前的记录）
 
+**2026-10-21 23:10（亚利桑那）——最新，compact / 重连后先读这段，覆盖下面 22:05 那段的计划部分**（用户睡觉、电脑不关；我全权，提交也可，资源不浪费：按顺序排队、不超载、不做完就停）
+- **更正**：对比学习联合嵌入 10-15 已训满并测过（叠加 +0.0005），今晚的复活是重复实验，已停（screen clt / clg 已关，experiments.md 10-22 06:07 UTC）。GNN 两种子平均 10-13 已否定（−0.0018），队列里撤掉。**复活任何一条线前先在台账里搜全部行。**
+- **队列（screen `n1022b`，`scripts/chains/night_1022b.sh` → `runs/logs/night_1022b.log`；目标函数前提过线（runs/probes/ranker_objective.json pass）会自动跑三种子 xendcg arm（`runs/logs/xendcg_vs_set3tss.log`）再跑 pcold）**：等 pfull 的 arm B（FragForward 两种子平均，约 01:15，`runs/logs/pfull_B_vs_A.log`）→ **树排序器目标函数前提**（`scripts/probes/ranker_objective.py`：rank_xendcg 对 LambdaRank，第 0 折两种子，约 1 小时，判据 experiments.md 06:07 UTC：B ∪ B_pc ∪ C_gen dm ≥ +0.004 且下界 > 0、A_x ≥ −0.005 → 三种子全量 arm，需给 train_m3 加 `--objective`）→ pcold（`parent_cold.sh`，约 2.5 小时）→ subm 链照旧等 pcold + .ok 标记。
+- **GPU 空着**：证据侧的 GPU 实验台账里都关了；arm B 结束后可跑已登记的网络排序器正则化检验（待办第 6 项②）；新的 GPU 实验要先有前提依据。FragForward 留出行逐对分数已导出（`runs/probes/cl/ffwd_prod_heldout_pairs.parquet`），以后的新打分器可直接对比。
+- 今晚已关：PubChem 母体通道（预筛 0.27 < 0.40）；排序器推翻分析——M3 排错时证据本身就指错（dm 约 15% 有证据把答案排第一），痛点在证据。
+
 **2026-10-21 22:05（亚利桑那）——最新，compact / 重连后先读这段**（用户明早 9:00 回来；我全权领导整台机器；**排队按顺序跑、不超载**；不能做完就停：认准痛点 → 假设 → 便宜前提 → 采纳或吸取教训 → 下一个；心跳到期就续）
 - **今晚结论**：arm A（热门 + 新母体）不采纳（测试型零记录第③类 +0.002；覆盖只在离谱库近的查询上换成分数，远处新进名单的答案排第 100–200）；热冷分数平均在混合世界最好 → 最终两份倾向'热门 + 平均版'；
   多谱信息已用足；'有依据地猜'三种形式（官能团特征丢失、类别投票、位点先验）都无效；PubChem 母体天花板 +0.157 但预筛不过（只在 PubChem 的 100 个：名次和进前 300 0.27，线 0.40）→ PubChem 母体通道关闭（experiments.md 10-22 05:16 UTC）。

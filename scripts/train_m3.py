@@ -151,10 +151,25 @@ def lgb_dataset(features, rows, weights_by_q, used, reference=None):
                        reference=reference, feature_name=list(used))
 
 
+XENDCG = {"answer_label": 14, "max_delta_step": 1.0}
+
+
+def xendcg_setup(params, *datasets):
+    """rank_xendcg as the network ranker's softmax cross entropy: LightGBM's target weight is 2^label - U(0,1) per candidate, so the
+    answer's label 1 against ~600 candidates at 0 gives a near-uniform target; label 14 gives a near one-hot one. Its Newton steps
+    (gradient ~ -1, hessian ~ p(1 - p)) then overshoot without max_delta_step (2026-10-22, nested dev split of a 1/14 slice:
+    map@25 0.7925 with max_delta_step 1 against 0.7787 for LambdaRank, 0.6025 without it, 0.7373 at label 1)."""
+    for d in datasets:
+        d.set_label(np.asarray(d.get_label()) * XENDCG["answer_label"])
+    params.setdefault("max_delta_step", XENDCG["max_delta_step"])
+
+
 def fit(features, train_rows, dev_rows, weights_by_q, rounds, used, log, overrides=None):
     d_train = lgb_dataset(features, train_rows, weights_by_q, used)
     d_dev = lgb_dataset(features, dev_rows, weights_by_q, used, reference=d_train)
     params = dict(PARAMS, num_threads=available_cpus(), **(overrides or {}))
+    if params["objective"] == "rank_xendcg":
+        xendcg_setup(params, d_train, d_dev)
     model = lgb.train(params, d_train, num_boost_round=rounds, valid_sets=[d_dev], valid_names=["dev"],
                       callbacks=[lgb.early_stopping(100, verbose=False), lgb.log_evaluation(0)])
     log(f"  best iteration {model.best_iteration}, dev map@25 {model.best_score['dev']['map@25']:.4f}")
@@ -305,6 +320,8 @@ def main():
     parser.add_argument("--num-leaves", type=int, help="LightGBM num_leaves (default %d)" % PARAMS["num_leaves"])
     parser.add_argument("--min-data-in-leaf", type=int, help="LightGBM min_data_in_leaf (default %d)" % PARAMS["min_data_in_leaf"])
     parser.add_argument("--learning-rate", type=float, help="LightGBM learning_rate (default %g)" % PARAMS["learning_rate"])
+    parser.add_argument("--objective", choices=["lambdarank", "rank_xendcg"], help="LightGBM ranking objective (default %s; rank_xendcg: "
+                        "listwise cross entropy, scripts/probes/ranker_objective.py)" % PARAMS["objective"])
     parser.add_argument("--a-np-share", type=float, help="share of view A's training weight on natural-product queries "
                                                       "(default: equal per query)")
     parser.add_argument("--popularity", help="PubChem popularity artifact (scripts/build_popularity.py): adds POPULARITY_FEATURES")
@@ -372,7 +389,7 @@ def main():
         raise SystemExit(f"Unknown features: {unknown}")
     pi = args.pi if args.pubchem else 0.0
     overrides = {k: v for k, v in (("num_leaves", args.num_leaves), ("min_data_in_leaf", args.min_data_in_leaf),
-                                   ("learning_rate", args.learning_rate), ("seed", args.seed)) if v is not None}
+                                   ("learning_rate", args.learning_rate), ("seed", args.seed), ("objective", args.objective)) if v is not None}
     if args.generated and not args.pubchem:
         raise SystemExit("--generated needs --pubchem")
     used = [f for f in FEATURES if f not in dropped and (args.pubchem or f not in PUBCHEM_FEATURES)
