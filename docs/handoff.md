@@ -4,6 +4,16 @@
 
 ## 0. 最新状态（2026-10-14 23:30 UTC = 亚利桑那 16:30；先读这一节，下面各节是此前的记录）
 
+**2026-10-22 16:30（亚利桑那）——最新，compact / 重连后先读这段**（我全权领导；用户只 push、讨论；回复中文、简短，用比喻给非化学背景的用户讲；用户要求：剩下三周半继续找突破，不要只做最后两份）
+- **现状**：v25（热门，xendcg 排序器）已提交，公榜 0.416；冷门侧保持 LambdaRank；最终两份 11-23 定（'热门 + 融合'与'热门 + 冷门'最坏损失打平）。晚交互对比模型已关（第一道关只对 FragForward 是选错参照；CV 上 GNN 正向单项更强；二层堆叠 B dm −0.0053）。**单项证据模型这条路基本饱和**（十几次尝试）。
+- **分数在哪**（六点拟合）：第③类约占测试 52%，零记录第③类 MRR 只有约 0.16（覆盖 0.44 × 名单内 0.38）→ 最大空间；第②类 0.72 卡在同分子式区分（证据饱和）。
+- **接下来按顺序做（用户 16:30 同意），每项先登记判据、做便宜前提**：
+  1. **第③类谱库附近的覆盖（几分钟，用现成结果）**：新母体排序器（arm A，`runs/logs/pfull_A_runs.txt`）对 set3tss（`runs/logs/set3tss_runs.txt`）——只在'离谱库近'的查询上用 arm A 的名次。门控变量必须测试时可见：results.parquet 的 `top_analog_sim`（或 `s_star`），参照 `scripts/probes/gate_runs.py`（现按 s* 门控）写一个按 top_analog_sim 的版本，阈值事先定（如 0.6），`scenario_table.py` 对 set3tss；有苗头再做 xendcg 版。
+  2. **排序器层面（xendcg 证明有空间）**：用 `scripts/probes/ranker_objective.py` 式第 0 折前提（读 `runs/probes/nnr/set3tss_s0_inputs.parquet`，30 分钟）试 MRR 取向的目标细调（答案标签、max_delta_step，用嵌套 dev 选），以及'更多 CV 训练列表'（查 results 的 role_seed 是否两个种子都进了训练）。
+  3. **第③类'已知 vs 新分子'**：险负里 82% 是'答案新生成、输给已知分子'；排序器训练里第③类权重 f3 = 0.25，而测试约一半是第③类——查能否在不伤第②类的前提下少犯这种错（以前的 f3 0.40 是拿第②类换第③类；已知/新判别器 AUC 0.883 但叠加增益小，见台账 10-16）。
+  4. **GLACIER**（文献调研剩下一项，`runs` 外的调研报告摘要见 experiments.md 10-22 18:2x 起几行）：最贵，放最后；一开始就做'放进团队'的检验（对 GNN 正向与 M3 OOF 堆叠），不再只对 FragForward。
+- **工具**：`scripts/probes/contrastive_fusion.py`（事后线性融合，会低估）、`scripts/probes/late_stack.py`（二层堆叠，更接近真实增益）、`scripts/probes/ranker_objective.py`（第 0 折目标函数对比）、`scripts/probes/blend_rankers.py` + `scenario_table.py`。
+
 **2026-10-22 16:00（亚利桑那）——最新，compact / 重连后先读这段**（我全权领导；用户只 push、讨论方向；回复中文、简短、用比喻讲给非化学背景的用户）
 - **（已取消，16:20）晚交互五折全量没跑**：二层堆叠前提（experiments.md 10-22 23:0x UTC）加晚交互反而 B dm −0.0053 → 晚交互线关闭；下面这条保留作记录。~~screen `lfolds`（`scripts/chains/late_folds.sh` → `runs/logs/late_folds_chain.log`）= 晚交互模型五折全量 arm，决定性测量~~（判据 experiments.md 10-22 22:5x UTC：标准采纳判据）。第 1–4 折各约 3 小时（日志 `runs/logs/late_f{1..4}.log`）→ 五折打分 `runs/logs/late_fwdcv.log` → 三种子排序器 `runs/logs/latearm_m3_s*.log` → **结果表 `runs/logs/latearm_vs_xendcg.log`（约 10-23 08:00）**。
   - **过了**：采纳 → ①全量 final 晚交互模型（`train_contrastive.py --fold -1 --late-interaction --epochs 6`，约 3.5 小时）；②提交端接第 4 个模型（export_bundle 加 --forward4-final、submission v3 用 ContrastiveScorer 给候选打分，config 的 forward.run4）；③三种子 final 排序器（--reuse-m3 --final）→ v26 打包（v23 构造，低包换晚交互版排序器）→ 等价检查 → 干跑 → 冒烟 → 提交。
