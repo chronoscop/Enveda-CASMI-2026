@@ -4,6 +4,13 @@
 
 ## 0. 最新状态（2026-10-14 23:30 UTC = 亚利桑那 16:30；先读这一节，下面各节是此前的记录）
 
+**2026-10-22 20:00（亚利桑那 10-21 晚）——最新，compact 后先读这段，再读 `docs/roadmap.md`**（我全权领导；用户只 push、讨论提升方向；运营步骤（打包、干跑、提交）不必给用户看，做完简报即可；回复中文、简短）
+- **今天关掉的（experiments.md 10-21 19:30 起各行）**：B1 结构预训练（留出天然产物 +0.003）；神经网络排序器（CV +0.009 真实，但不解决痛点，对知名度加权极敏感，冷门配置 B_tims_np −0.03；热门网络 + 冷门树的 +0.028 是热门 / 冷门混杂，dpm 只 +0.004）；浅层 FragForward（留出 −0.007）；碎片数偏差（不存在，校正 +0.002）；黄酮碎裂规则（黄酮只占错误 3.9%，不做）；修饰位点先验（第③类排错里位点问题约 2%，不做）。**结论**：第②类与第③类的排序错误同源——新答案输给骨架不同的已知分子，谱证据分不开（公开谱覆盖的上限）；模型侧收手，第③类剩下的杠杆在覆盖。
+- **最终两份规则恢复**：一热一冷各一份（10-17 世界探针规则；公榜偏冷、私榜更热；10-21 我漂移到'两份都冷'，用户 10-22 纠正）。读表主尺子 = dm 与 dpm 的平均。
+- **在跑（screen）**：`pfull`（arm A 热门 + 新母体，约 22:00 出表 `runs/logs/pfull_A_vs_set3tss.log`；第二 FragForward 种子打分约 23:00 完 → arm B 约 01:00）→ `pcold`（冷门 + 新母体，约 04:00，`runs/logs/pcold_*.log`）；`ngpu`（`scripts/chains/night_gpu.sh`：GNN 第二种子打分（等 s1 打分结束）→ 正则化网络排序器冷门检验）；`subm`（`scripts/chains/subm_prep.sh`：等 pcold 结束，对写了 `runs/logs/subm_hot.ok` / `subm_cold.ok` 的一侧补训全折最终排序器（`train_m3 --reuse-m3 --final`）→ 导出 `casmi-v3-s3p` / `casmi-v3-cs3p`（`--parent-final runs/prank_20261022T021900Z`，记录窗口第三套编辑）→ 等价检查 → 分流干跑 → 本地冒烟）；后台探针 `scripts/probes/pubchem_parents.py`（PubChem 结构作第③类母体的可达性，只用答案在 PubChem 零记录的 1,228 个 B 查询，约 20:40）。
+- **读完 arm A / pcold 之后要做的**：按登记判据（experiments.md 10-21 10:49 / 15:58；外加 dm 与 dpm 平均）判断；过线就写对应的 `.ok` 标记让 subm 链打包；两侧打包好、干跑耗时在 9 小时内就提交（一热一冷，按用户的长期授权，事后简报）。arm B 过线 → GNN 种子平均也排上（GNN 第二种子分数由 ngpu 产出）。
+- **提交端已改好**（6294eac）：`export_bundle.py --parent-final`（核对最终母体排序器各折模型与 CV 的逐字节相同，记录窗口 edit_set）、`v3.py` 把 edit_set 传给 learned_parents（旧包默认 1）、`train_m3.py` 允许 `--reuse-m3` 与 `--final` 同用。
+
 **2026-10-21 12:00（亚利桑那）——最新，compact 后先读这段，再读 `docs/roadmap.md`**（我全权领导；用户只 push / 批准 / 转发 Fable；回复中文、简短；compact 后若用户还没说话，只悄悄重挂监视器）
 - **在跑（都在 screen 里，VS Code 重启不影响；compact 后先重挂监视器 + 20 分钟心跳）**：
   - `pfull`（`scripts/chains/parent_full.sh`）：新母体列表已完成（`runs/pcv_20261021T105018Z`）→ 全量两段式生成（`runs/gen_20261021T172804Z`，10:28 起，约 16:30 完）→ 碎片 + 三正向（--base 复用）→ arm A 热门排序器三种子（约 23:00，`runs/logs/pfull_A_vs_set3tss.log`、`pfull_A_gated_vs_v17.log`）与第二个 FragForward 种子全量打分 → arm B（两种子平均，约 01:00，`pfull_B_vs_A.log`）。判据：experiments.md 10-21 10:49 UTC；读 arm A 要分视图（A / pc_only 查询也从启发式母体换成了学习母体，见 10-21 17:3x 行），主看 C_gen。
