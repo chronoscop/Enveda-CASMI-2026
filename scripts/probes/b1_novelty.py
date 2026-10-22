@@ -66,6 +66,7 @@ def main():
     parser.add_argument("--base", nargs="+", required=True)
     parser.add_argument("--new", required=True)
     parser.add_argument("--m1-run", default=M1_RUN)
+    parser.add_argument("--out", default="runs/probes/b1_novelty", help="report path without extension (.md and .parquet)")
     args = parser.parse_args()
     names = [Path(p).stem for p in args.base] + [Path(args.new).stem]
     frames = [pd.read_parquet(p) for p in args.base + [args.new]]
@@ -87,7 +88,7 @@ def main():
     base, new = names[:-1], names[-1]
     df["base_mean"] = df[base].mean(axis=1)
 
-    lines = [f"# B1 premise: FragForward fold 0 from the pretrained encoder ({new}) against {', '.join(base)}", "",
+    lines = [f"# FragForward fold 0 variant {new} against {', '.join(base)} (held-out structures)", "",
              f"{len(df):,} spectra with same-formula pool isomers ({len(dev_structures):,} structures); nearest training structure "
              f"(ECFP4 Tanimoto) against {len(train):,} training structures. Intervals: 95% bootstrap over dev structures.", "",
              "| group | spectra (structures) | " + " | ".join(f"MRR {n}" for n in names) + " | new - base mean | "
@@ -117,8 +118,10 @@ def main():
         if len(h) >= 30:
             lines.append(f"- {lib}: {len(h):,} spectra, {h[new].mean() - h.base_mean.mean():+.4f}")
     text = "\n".join(lines) + "\n"
-    (paths.repo_root() / "runs" / "probes" / "b1_novelty.md").write_text(text, encoding="utf-8")
-    df.to_parquet(paths.repo_root() / "runs" / "probes" / "b1_novelty.parquet", index=False)
+    out = paths.repo_root() / args.out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.with_suffix(".md").write_text(text, encoding="utf-8")
+    df.to_parquet(out.with_suffix(".parquet"), index=False)
     print(text, flush=True)
 
 
