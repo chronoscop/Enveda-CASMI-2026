@@ -4,6 +4,11 @@
 
 ## 0. 最新状态（2026-10-14 23:30 UTC = 亚利桑那 16:30；先读这一节，下面各节是此前的记录）
 
+**2026-10-22 14:00（亚利桑那）——最新（先读这段）**
+- **晚交互对比模型（FLARE 式，逐峰对逐原子）是目前唯一的新突破口**：第 0 折 epoch 1 早读——留出结构上单独 ≈ FragForward（COCONUT 0.601 对 0.603），合并 **+0.064**（+0.056..+0.072；线 +0.02）。训练 screen `lint`（`runs/cl_20261022T192736Z`，6 epoch × 30 分钟，约 15:30 完）→ 两道关链 screen `lgates`（`scripts/chains/late_gates.sh`）：第一道关终判 `runs/logs/late_gate1.log`；第 0 折 CV 候选打分（1–2 小时）+ 与 v25 热门排序器（xendcg 种子 0）OOF 融合 `runs/logs/late_gate2.log`（判据 experiments.md 10-22 20:36 UTC：B dm ≥ +0.005 且下界 > 0 等）。
+- **过了第二道关**：`bash scripts/chains/late_folds.sh`（已写好未启动：第 1–4 折约 12 小时 GPU → 五折打分 → 热门配置 + cfwd_* 第 4 个正向特征的三种子 arm 对 v25 排序器；train_m3 已支持 4 个 --forward）；提交端（export_bundle / submission v3 加载并打分第 4 个模型）过线后再改。
+- 今天关掉：FragForward 平方根峰权重（留出 −0.002）、冷门侧 xendcg（三条检查差一点）、物理断键、母离子残留、弱峰。v25（57534264）在 Kaggle 评分中。热冷融合重算：两种最终组合最坏损失打平（11-23 定）。
+
 **2026-10-22 11:10（亚利桑那）——最新（先读这段）**
 - **v25 已提交 57534264**（v23 构造 + 低支 xendcg 排序器；用户同意提前采纳）；等待公榜（预期与 v23 分不开）。
 - 冷门 xendcg 三种子全量在跑（screen v25 链里，约 13:40，`runs/logs/xendcg_cold_vs_coldset3s.log`）：过了就做冷门侧的 xendcg 版（融合版成员）。

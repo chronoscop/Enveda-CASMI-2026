@@ -315,7 +315,8 @@ def main():
     parser.add_argument("--f3", type=float, default=SELECT_F3, help="with --generated: training weight of view C_gen")
     parser.add_argument("--forward", help="forward-model CV scores (scripts/forward_cv.py runs, comma separated): the first adds "
                                            "FORWARD_FEATURES (fwd_*), a second one the same features as gfwd_*, a third as ffwd_* "
-                                           "(the fragment-level model: its cos column is the pieces' probability on the peaks)")
+                                           "(the fragment-level model: its cos column is the pieces' probability on the peaks), a fourth as "
+                                           "cfwd_* (the late-interaction spectrum-structure model, 2026-10-22: both columns are its score)")
     parser.add_argument("--baseline-m3", help="earlier M3 run, reported as m3_prev (paired comparison)")
     parser.add_argument("--num-leaves", type=int, help="LightGBM num_leaves (default %d)" % PARAMS["num_leaves"])
     parser.add_argument("--min-data-in-leaf", type=int, help="LightGBM min_data_in_leaf (default %d)" % PARAMS["min_data_in_leaf"])
@@ -383,6 +384,7 @@ def main():
     args = parser.parse_args()
     dropped = [f for f in args.drop_features.split(",") if f]
     unknown = sorted(set(dropped) - set(FEATURES) - set(FORWARD_FEATURES) - set(forward_feature_names("gfwd")) - set(POPULARITY_FEATURES)
+                     - set(forward_feature_names("ffwd")) - set(forward_feature_names("cfwd"))
                      - set(POPULARITY_SPLIT_FEATURES) - set(FRAGMENT_FEATURES) - set(REFERENCE_FEATURES) - set(CONSENSUS_FEATURES) - set(SOURCE_FEATURES)
                      - set(MATCH_FEATURES) - set(STRUCTURE_PRIOR_FEATURES) - set(NOVELTY_FEATURES) - set(ION_FEATURES) - set(MISMATCH_FEATURES))
     if unknown:
@@ -395,9 +397,9 @@ def main():
     used = [f for f in FEATURES if f not in dropped and (args.pubchem or f not in PUBCHEM_FEATURES)
             and (args.generated or f not in GENERATED_FEATURES)]
     forward_runs = [r for r in (args.forward or "").split(",") if r]
-    forward_prefixes = ["fwd", "gfwd", "ffwd"][:len(forward_runs)]
-    if len(forward_runs) > 3:
-        raise SystemExit("--forward takes at most three runs")
+    forward_prefixes = ["fwd", "gfwd", "ffwd", "cfwd"][:len(forward_runs)]
+    if len(forward_runs) > 4:
+        raise SystemExit("--forward takes at most four runs")
     all_forward = [n for prefix in forward_prefixes for n in forward_feature_names(prefix)]
     used += [f for f in all_forward if f not in dropped]
     if args.popularity_split and not args.popularity:
@@ -952,7 +954,8 @@ def main():
                                                          "n_pool": n_pool}
                                                         if pc_run is not None else None),
                                             "forward": ({"run": forward_runs[0], **({"run2": forward_runs[1]} if len(forward_runs) > 1 else {}),
-                                                         **({"run3": forward_runs[2]} if len(forward_runs) > 2 else {})}
+                                                         **({"run3": forward_runs[2]} if len(forward_runs) > 2 else {}),
+                                                         **({"run4": forward_runs[3]} if len(forward_runs) > 3 else {})}
                                                         if forward_runs else None),
                                             "popularity": args.popularity, "popularity_split": args.popularity_split,
                                             "ion_prior": args.ion_prior, "ion_adducts": bool(args.ion_adducts),
