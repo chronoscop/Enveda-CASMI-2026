@@ -22,11 +22,21 @@ def main():
     runs = [Path(r) for r in sys.argv[1:]]
     if len(runs) < 2:
         raise SystemExit(__doc__)
+    keys = ["qidx", "source", "id"]
     frames = [pd.read_parquet(r / "scores.parquet") for r in runs]
     base = frames[0]
-    for run, frame in zip(runs[1:], frames[1:]):
-        if len(frame) != len(base) or any((frame[c].to_numpy() != base[c].to_numpy()).any() for c in ("qidx", "source", "id")):
-            raise SystemExit(f"{run} does not score the same candidates in the same order as {runs[0]}")
+    for i, (run, frame) in enumerate(zip(runs[1:], frames[1:]), start=1):
+        if len(frame) == len(base) and all((frame[c].to_numpy() == base[c].to_numpy()).all() for c in keys):
+            continue
+        # the same candidates in another order (e.g. a run made with forward_cv.py --base copies the base's pool / PubChem rows
+        # first and appends the generated ones): put them in the first run's order, refusing any difference in the candidate set
+        if len(frame) != len(base) or frame.duplicated(keys).any() or base.duplicated(keys).any():
+            raise SystemExit(f"{run} does not score the same candidates as {runs[0]}")
+        aligned = base[keys].merge(frame, on=keys, how="left", validate="one_to_one", indicator=True)
+        if (aligned.pop("_merge") != "both").any():
+            raise SystemExit(f"{run} does not score the same candidates as {runs[0]}")
+        frames[i] = aligned
+        print(f"{run}: same candidates in another order; aligned to {runs[0]}")
     out = paths.new_run_dir("fwdcv")
     mean = base[["qidx", "source", "id"]].copy()
     for column in ("fwd_ll", "fwd_cos"):

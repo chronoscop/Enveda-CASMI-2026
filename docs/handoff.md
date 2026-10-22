@@ -4,9 +4,14 @@
 
 ## 0. 最新状态（2026-10-14 23:30 UTC = 亚利桑那 16:30；先读这一节，下面各节是此前的记录）
 
+**2026-10-22 01:30（亚利桑那）——夜里进展（先读这段）**
+- 目标函数前提：xendcg（标签 14 + max_delta_step 1）对 LambdaRank 第②③类合计 dm +0.0035（+0.0010..+0.0060），各视图都正，差 0.0005 没到登记线 +0.004 → 不进主线，列最后融合候选（experiments.md 08:25 UTC）。
+- 网络排序器正则化：不过线，网络排序器收工（07:59 UTC）。arm B 第一次作废（平均失败、实际没用 FragForward；消融主格 −0.010），平均脚本已修（按键对齐）。LightGBM GPU（OpenCL）只快 1.6 倍，不切换。
+- **CPU 队列**：pcold（01:24 起，约 03:55，screen n1022b）→ arm B 重跑（screen armB2，约 06:25，`runs/logs/pfull_B_vs_A.log`）→ xendcg 三种子全量候选测量（screen xendcg，约 08:55，`runs/logs/xendcg_vs_set3tss.log`）。subm 链等 pcold 与 .ok 标记（写 subm_cold.ok 前注意它会和 armB2 同时开跑）。GPU 无活（证据侧全关）。
+
 **2026-10-21 23:10（亚利桑那）——最新，compact / 重连后先读这段，覆盖下面 22:05 那段的计划部分**（用户睡觉、电脑不关；我全权，提交也可，资源不浪费：按顺序排队、不超载、不做完就停）
 - **更正**：对比学习联合嵌入 10-15 已训满并测过（叠加 +0.0005），今晚的复活是重复实验，已停（screen clt / clg 已关，experiments.md 10-22 06:07 UTC）。GNN 两种子平均 10-13 已否定（−0.0018），队列里撤掉。**复活任何一条线前先在台账里搜全部行。**
-- **队列（screen `n1022b`，`scripts/chains/night_1022b.sh` → `runs/logs/night_1022b.log`；目标函数前提过线（runs/probes/ranker_objective.json pass）会自动跑三种子 xendcg arm（`runs/logs/xendcg_vs_set3tss.log`）再跑 pcold）**：等 pfull 的 arm B（FragForward 两种子平均，约 01:15，`runs/logs/pfull_B_vs_A.log`）→ **树排序器目标函数前提**（`scripts/probes/ranker_objective.py`：rank_xendcg 对 LambdaRank，第 0 折两种子，约 1 小时，判据 experiments.md 06:07 UTC：B ∪ B_pc ∪ C_gen dm ≥ +0.004 且下界 > 0、A_x ≥ −0.005 → 三种子全量 arm，需给 train_m3 加 `--objective`）→ pcold（`parent_cold.sh`，约 2.5 小时）→ subm 链照旧等 pcold + .ok 标记。
+- **队列（screen `n1022b`，`scripts/chains/night_1022b.sh` → `runs/logs/night_1022b.log`；目标函数前提过线（runs/probes/ranker_objective.json pass）会自动跑三种子 xendcg arm（`runs/logs/xendcg_vs_set3tss.log`）再跑 pcold）**：等 pfull 的 arm B（FragForward 两种子平均，约 01:15，`runs/logs/pfull_B_vs_A.log`）→ **树排序器目标函数前提**（`scripts/probes/ranker_objective.py`：rank_xendcg 对 LambdaRank，第 0 折两种子，约 1 小时，判据 experiments.md 06:07 UTC：B ∪ B_pc ∪ C_gen dm ≥ +0.004 且下界 > 0、A_x ≥ −0.005 → 三种子全量 arm，需给 train_m3 加 `--objective`）→ pcold（`parent_cold.sh`，约 2.5 小时）→ subm 链照旧等 pcold + .ok 标记。**arm B 第一次作废**（平均失败、实际没用 FragForward，改名 pfull_noffwd_*，消融：主格 −0.010）；修好后重跑排在最后（screen `armB2`，`scripts/chains/armB_redo.sh` → `runs/logs/pfull_B_vs_A.log`）。若写了 subm_cold.ok，注意 subm 与 armB2 会同时开跑，要错开。
 - **GPU 空着**：证据侧的 GPU 实验台账里都关了；arm B 结束后可跑已登记的网络排序器正则化检验（待办第 6 项②）；新的 GPU 实验要先有前提依据。FragForward 留出行逐对分数已导出（`runs/probes/cl/ffwd_prod_heldout_pairs.parquet`），以后的新打分器可直接对比。
 - 今晚已关：PubChem 母体通道（预筛 0.27 < 0.40）；排序器推翻分析——M3 排错时证据本身就指错（dm 约 15% 有证据把答案排第一），痛点在证据。
 
