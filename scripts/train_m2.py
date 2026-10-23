@@ -5,6 +5,7 @@
     python scripts/train_m2.py --m1-run runs/m1_20261008T190411Z --folds 0    # one fold (quick check)
     python scripts/train_m2.py --resume runs/m2_<UTC>                          # continue an interrupted run
     python scripts/train_m2.py --m1-run ... --final                            # also train on all data (submission)
+    python scripts/train_m2.py --m1-run runs/m1_<extra> --models-from runs/m2_<UTC>   # score with existing fold models
     python scripts/train_m2.py --m1-run ... --arch transformer --layers 4 --hidden 1024 --dropout 0.1 \
         --lr 3e-4 --batch-size 512 --warmup-steps 2000 --max-epochs 30          # M5: peak transformer (models/transformer.py)
 
@@ -121,10 +122,24 @@ def main():
     parser.add_argument("--config", default=str(paths.repo_root() / "configs" / "assets_v3.json"))
     parser.add_argument("--dev-per-stratum", type=int, default=2500)
     parser.add_argument("--sim", help="scripts/simulate_spectra.py run whose fold_<k>.npz spectra join fold k's training rows")
+    parser.add_argument("--models-from", help="no training: a new run whose fold_<k> link to this M2 run's fold models scores the "
+                        "--m1-run candidates with them (extra training queries, docs/extra_queries.md)")
     for field, value in TrainParams().as_dict().items():
         parser.add_argument(f"--{field.replace('_', '-')}", type=type(value), default=value)
     args = parser.parse_args()
-    if args.resume:
+    if args.models_from:
+        if not args.m1_run or args.resume:
+            raise SystemExit("--models-from needs --m1-run (and no --resume)")
+        source = Path(args.models_from)
+        saved = read_json(source / "config.json")
+        args.folds, args.final, args.dev_per_stratum, args.sim = saved["folds"], False, saved["dev_per_stratum"], saved.get("sim")
+        params = TrainParams(**saved["train_params"])
+        out = paths.new_run_dir("m2")
+        for k in str(args.folds).split(","):
+            if not (source / f"fold_{k}" / "done.json").is_file():
+                raise SystemExit(f"{source}/fold_{k} is not a finished fold model")
+            (out / f"fold_{k}").symlink_to((source / f"fold_{k}").resolve(), target_is_directory=True)
+    elif args.resume:
         out = Path(args.resume)
         saved = read_json(out / "config.json")
         args.m1_run, args.folds, args.final, args.dev_per_stratum = saved["m1_run"], saved["folds"], saved["final"], saved["dev_per_stratum"]
@@ -148,7 +163,8 @@ def main():
     # hash moved on 10-13 (a function added to retrieval/entropy.py) although M2 never reads it
     dirs = {k: Path(v) for k, v in read_json(Path(args.m1_run) / "stage1.json")["dirs"].items()}
     s_spec = B.structures_spec(cfg)
-    binned_dir = asset_dir("binned", B.binned_spec(cfg, B.library_spec(cfg, s_spec)))
+    binned_dir = asset_dir("binned", B.binned_spec(cfg, B.library_spec(cfg, s_spec))) if not args.models_from else \
+        Path(read_json(Path(args.models_from) / "config.json")["binned_dir"])
     if not is_complete(binned_dir):
         raise SystemExit("Build the features first: python scripts/build_assets.py binned")
     folds = [int(f) for f in str(args.folds).split(",") if f != ""]
@@ -158,7 +174,7 @@ def main():
             "dev_per_stratum": args.dev_per_stratum, "dev_percent": DEV_PERCENT, "dev_seed": DEV_SEED, "sim": args.sim,
             "train_params": params.as_dict(), "binned_dir": str(binned_dir),
             "feature_spec": read_json(binned_dir / "manifest.json")["spec"], "dirs": {k: str(v) for k, v in dirs.items()},
-            **run_cv.git_state()})
+            "models_from": args.models_from, **run_cv.git_state()})
     print("Run directory:", out, flush=True)
 
     meta = pd.read_parquet(dirs["library"] / "spectra.parquet",
@@ -225,7 +241,7 @@ def main():
         print(f"[{name}] best epoch {done['best_epoch']}: dev MRR {done['best']['mrr']:.4f} "
               f"(coconut {done['best'].get('mrr_coconut', float('nan')):.4f}, other {done['best'].get('mrr_other', float('nan')):.4f})",
               flush=True)
-        if fold is not None:
+        if fold is not None and m1_queries.fold.eq(fold).any():   # (an M1 run of extra queries may leave a fold empty)
             model = load_model(job_dir / "best.pt", inputs.n_cols, cond.shape[1], params, device)
             n = score_fold(model, inputs, cond, pool_bits, m1_queries[m1_queries.fold.eq(fold)], cv_rows, cand_qidx, cand_pool, scores,
                            predict_batch(params))

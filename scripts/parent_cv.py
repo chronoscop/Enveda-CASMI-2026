@@ -49,6 +49,8 @@ def main():
                         "differences) and the feasibility counts (2026-10-19: the ranker was trained with set 1; sets 2 and 3 share 28 "
                         "mass changes, 12 more than set 1)")
     parser.add_argument("--queries", help="parquet with a qidx column: only these queries (of --views)")
+    parser.add_argument("--m1-run", default=M1_RUN, help="M1 run of the queries (extra training queries: their own run)")
+    parser.add_argument("--pubchem-run", default=PCX, help="PubChem CV run of --m1-run whose logits.npy gives each query's M2 logits")
     args = parser.parse_args()
     if not args.features_tag and not args.prank:
         raise SystemExit("pass --prank (ranking) or --features-tag (features for parent_lists.py)")
@@ -57,7 +59,7 @@ def main():
     print("Run directory:", out, flush=True)
     write_json_atomic(out / "config.json", {**vars(args), **run_cv.git_state()})
     prank = Path(args.prank) if args.prank else None
-    queries = pd.read_parquet(Path(M1_RUN) / "queries.parquet")
+    queries = pd.read_parquet(Path(args.m1_run) / "queries.parquet")
     wanted = set(args.views.split(","))
     pc_only = queries.pc_only.astype(bool)
     keep = ((queries.view.eq("A") & ("A" in wanted)) | (queries.view.eq("B") & pc_only & ("pc_only" in wanted))
@@ -67,16 +69,18 @@ def main():
         queries = queries[queries.qidx.isin(pd.read_parquet(args.queries, columns=["qidx"]).qidx)]
     if args.max_queries:
         queries = queries.groupby("fold", group_keys=False)[queries.columns].apply(lambda g: g.head(args.max_queries))
-    dirs = {k: Path(v) for k, v in read_json(Path(M1_RUN) / "stage1.json")["dirs"].items()}
+    dirs = {k: Path(v) for k, v in read_json(Path(args.m1_run) / "stage1.json")["dirs"].items()}
     pool = pd.read_parquet(dirs["pool"] / "pool.parquet", columns=["official_key", "output_smiles", "formula", "exact_mass"])
     ecfp, maccs = np.load(dirs["pool"] / "ecfp4_2048.npy", mmap_mode="r"), np.load(dirs["pool"] / "maccs167.npy", mmap_mode="r")
     members = pd.read_parquet(dirs["cv"] / "structures.parquet", columns=["official_key", "component_id"]).groupby("component_id").official_key.apply(set)
     pool_id_of = pd.Series(np.arange(len(pool)), index=pool.official_key.to_numpy())
     pool_id_of = pool_id_of[~pool_id_of.index.duplicated()]
-    analogs = pd.read_parquet(Path(M1_RUN) / "analogs.parquet", columns=["qidx", "pool_id", "sim"])
+    analogs = pd.read_parquet(Path(args.m1_run) / "analogs.parquet", columns=["qidx", "pool_id", "sim"])
     analogs = analogs[analogs.qidx.isin(queries.qidx)]
     analog_of = {k: (g.pool_id.to_numpy(np.int64), g.sim.to_numpy(np.float32)) for k, g in analogs.groupby("qidx")}
-    logits = np.load(Path(PCX) / "logits.npy", mmap_mode="r")
+    if Path(read_json(Path(args.pubchem_run) / "config.json")["m1_run"]).resolve() != Path(args.m1_run).resolve():
+        raise SystemExit(f"{args.pubchem_run} is not a PubChem run of {args.m1_run}")
+    logits = np.load(Path(args.pubchem_run) / "logits.npy", mmap_mode="r")
     meta = pd.read_parquet(dirs["library"] / "spectra.parquet", columns=["precursor_mz", "adduct"])
     precursor, adduct = meta.precursor_mz.to_numpy(), meta.adduct.to_numpy()
     lib = {k: np.load(dirs["library"] / f"{k}.npy", mmap_mode="r") for k in ("mz", "intensity", "offsets")}
@@ -137,7 +141,7 @@ def write_features(table, queries, args):
     probes = Path("runs/probes")
     table[["qidx", "pool_id", "verified", "delta", "m2", "g", "mix_rank", *SCORES[2:]]].to_parquet(probes / f"parent_rank_scores_{tag}.parquet", index=False)
     table[["qidx", "pool_id", "n_edits", "n_products"]].to_parquet(probes / f"parent_feasibility_{tag}.parquet", index=False)
-    w = pd.read_parquet(Path(M1_RUN) / "answer_density.parquet").set_index("qidx").w_B_all
+    w = pd.read_parquet(Path(args.m1_run) / "answer_density.parquet").set_index("qidx").w_B_all
     pd.DataFrame({"qidx": queries.qidx.to_numpy(), "fold": queries.fold.to_numpy(), "w": w.reindex(queries.qidx).fillna(0.0).to_numpy()}) \
         .to_parquet(probes / f"parent_rank_{tag}.parquet", index=False)
     print(f"{len(table):,} window parents of {table.qidx.nunique():,} queries; verified parents {int(table.verified.sum()):,}", flush=True)

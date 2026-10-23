@@ -5,6 +5,7 @@
     python scripts/run_cv.py m0 --folds 0              # quick check on fold 0
     python scripts/run_cv.py m0 --max-b-other 3000     # subsample B-other queries for speed
     python scripts/run_cv.py m1 --folds 0              # M1 stage 1 (analog search), then score_m1.py
+    python scripts/run_cv.py m1 --cv-dir artifacts/cv_extra/<key> --assets-from runs/m1_<UTC>   # extra queries
 
 M0 = spectral library search + mass. Two rankings are scored on the same queries:
   mass    : candidates in the ±10 ppm pool window ordered by mass error (the mass-only control)
@@ -21,6 +22,7 @@ import concurrent.futures
 from datetime import datetime, timezone
 import json
 import multiprocessing
+from pathlib import Path
 import subprocess
 import time
 
@@ -293,6 +295,11 @@ def main():
     parser.add_argument("--sample", type=int, default=0, help="m1: this many queries per A / B-timsTOF / B-other (smoke tests)")
     parser.add_argument("--window-da", type=float, default=AnalogParams.window_da, help="m1: analog neutral-mass window")
     parser.add_argument("--fragment-only", action="store_true", help="m1: open search (no neutral-loss matches)")
+    parser.add_argument("--assets-from", help="take the assets (library, search view, pool, CV design) from this run's stage1.json "
+                        "instead of the config: the search view's code hash has moved since the production M1 run (2026-10-13), its "
+                        "arrays have not")
+    parser.add_argument("--cv-dir", help="query table and structures from this directory instead of the CV design's "
+                        "(scripts/build_extra_queries.py)")
     args = parser.parse_args()
     import numba
     numba.set_num_threads(max(1, min(available_cpus(), numba.config.NUMBA_NUM_THREADS)))
@@ -302,11 +309,17 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     print("Run directory:", out, flush=True)
     folds = [int(f) for f in args.folds.split(",")]
+    dirs = locate(cfg) if not args.assets_from else \
+        {k: Path(v) for k, v in read_json(Path(args.assets_from) / "stage1.json")["dirs"].items()}
+    if args.cv_dir:
+        dirs["cv"] = Path(args.cv_dir).resolve()
+        if not is_complete(dirs["cv"]):
+            raise SystemExit(f"{args.cv_dir} is not a complete query directory")
     if args.method == "m0":
-        run_m0(cfg, locate(cfg), folds, args.max_b_other, out)
+        run_m0(cfg, dirs, folds, args.max_b_other, out)
     else:
         params = AnalogParams(window_da=args.window_da, neutral_loss=not args.fragment_only)
-        run_m1(cfg, locate(cfg), folds, args.max_b_other, out, params, args.sample)
+        run_m1(cfg, dirs, folds, args.max_b_other, out, params, args.sample)
 
 
 if __name__ == "__main__":

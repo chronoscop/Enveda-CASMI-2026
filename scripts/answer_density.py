@@ -85,7 +85,7 @@ def main():
                                            "maxT_quantiles": np.quantile(ref_maxt, [0.1, 0.25, 0.5, 0.75, 0.9]).round(3).tolist()},
                "cv_share": shares,
                "cv_maxT_quantiles": {name: np.quantile(frame.maxT[sel], [0.1, 0.25, 0.5, 0.75, 0.9]).round(3).tolist()
-                                     for name, sel in subsets.items()},
+                                     for name, sel in subsets.items() if sel.any()},
                "empty_cv_bins": {name: [BINS[i] for i, v in enumerate(shares[name]) if v == 0] for name in shares}}
     write_json_atomic(run / "answer_density.json", summary)
     print(json.dumps(summary, indent=1))

@@ -60,38 +60,41 @@ PARAMS = {"objective": "lambdarank", "metric": "map", "eval_at": [25], "learning
           "lambdarank_truncation_level": 30, "verbosity": -1, "seed": 0, "deterministic": True, "force_row_wise": True}
 
 
-def query_weights(queries, pi=0.0, density=None, f3=0.0, a_np_share=None, e_share=0.0, ax_share=0.0):
+def query_weights(queries, pi=0.0, density=None, f3=0.0, a_np_share=None, e_share=0.0, ax_share=0.0, units=None):
     """View A gets SELECT_F1, view B SELECT_F2·(1 - pi), view B_pc SELECT_F2·pi, view C_gen f3; equal within a
     view, or, with density (per query, aligned with queries), in proportion to it within B, B_pc and C_gen: the
     answers' analog-density weights of scripts/answer_density.py, so training sees classes 2 and 3 at the test's
     analog density. a_np_share: the share of view A's weight on its natural-product queries (is_np, a training
     label used only for the weight; default: equal per query, about 10%). E twins (pc_only, cv/design.py role class
     E: timsTOF class-2 queries whose answer is not in COCONUT) get e_share of the B_pc and C_gen weights, equal per
-    query; their base B instances get no weight (a test molecule like them would not be in our pool)."""
+    query; their base B instances get no weight (a test molecule like them would not be in our pool). units (per query, default 1):
+    within a view the weights go in proportion to them instead of equally (extra training queries, docs/extra_queries.md: 1 / the
+    number of the structure's instances in the view, so a structure keeps its weight however many bundles it has)."""
     view = queries.view.to_numpy()
+    u = np.ones(len(queries)) if units is None else np.asarray(units, np.float64)
     e = queries.pc_only.to_numpy(bool) if "pc_only" in queries else np.zeros(len(queries), bool)
     w = np.zeros(len(queries))
     e_part = {name: e_share if (e & (view == name)).any() else 0.0 for name in ("B_pc", "C_gen")}
     for name, share in (("B_pc", SELECT_F2 * pi), ("C_gen", f3)):
         mask = (view == name) & e
         if e_part[name]:
-            w[mask] = share * e_part[name] / mask.sum()
+            w[mask] = share * e_part[name] * u[mask] / u[mask].sum()
     twins = view == "A_x"   # class-1 twins of B queries (scripts/class1_twins.py): ax_share of class 1's weight, equal per twin
     ax_share = ax_share if twins.any() else 0.0
     if ax_share:
-        w[twins] = SELECT_F1 * ax_share / twins.sum()
+        w[twins] = SELECT_F1 * ax_share * u[twins] / u[twins].sum()
     for name, share in (("A", SELECT_F1 * (1 - ax_share)), ("B", SELECT_F2 * (1 - pi)),
                         ("B_pc", SELECT_F2 * pi * (1 - e_part.get("B_pc", 0.0))), ("C_gen", f3 * (1 - e_part.get("C_gen", 0.0)))):
         mask = (view == name) & ~e
         if density is not None and name != "A":
-            d = np.asarray(density, np.float64)[mask]
+            d = np.asarray(density, np.float64)[mask] * u[mask]
             w[mask] = share * d / max(d.sum(), 1e-12)
         elif name == "A" and a_np_share is not None:
             is_np = queries.is_np.to_numpy(bool)
             for part, part_share in ((mask & is_np, a_np_share), (mask & ~is_np, 1 - a_np_share)):
-                w[part] = share * part_share / max(part.sum(), 1)
+                w[part] = share * part_share * u[part] / max(u[part].sum(), 1)
         else:
-            w[mask] = share / max(mask.sum(), 1)
+            w[mask] = share * u[mask] / max(u[mask].sum(), 1)
     return w * len(queries)          # mean weight ~1 keeps LightGBM's defaults meaningful
 
 
@@ -379,6 +382,9 @@ def main():
     parser.add_argument("--reuse-m3", help="load the fold models (fold_<k>.txt) of this M3 run instead of fitting them (same "
                         "features and data); for experiments on top of the joint ranker such as --gate, and (2026-10-22) with --final to "
                         "fit only the all-data model of a finished CV run made without --final (same arguments and --seed)")
+    parser.add_argument("--extra-weight", choices=["structure", "equal"], default="structure", help="M1 runs with extra training "
+                        "queries (scripts/merge_extra_queries.py; queries.extra_of): structure = a structure's weight in a view is split over "
+                        "its instances there (its weight as without extras), equal = every instance weighs as a query; extras never report")
     parser.add_argument("--density-weights", action="store_true",
                         help="weight class-2 queries (B, B_pc) by their answers' analog-density weights (answer_density.py)")
     args = parser.parse_args()
@@ -747,7 +753,19 @@ def main():
         density = table.reindex(queries.qidx_base).fillna(0.0).to_numpy()
         log(f"Density weights: class-2 queries with weight > 0: {(density > 0).sum():,}; effective n in view B "
             f"{density[queries.view.eq('B').to_numpy()].sum() ** 2 / max((density[queries.view.eq('B').to_numpy()] ** 2).sum(), 1e-12):,.0f}")
-    weights_by_q = pd.Series(query_weights(queries, pi, density, f3, args.a_np_share, args.e_share, args.ax_share),
+    units, extra_q = None, np.zeros(len(queries), bool)
+    if "extra_of" in queries and queries.extra_of.notna().any():   # extra training queries (docs/extra_queries.md)
+        extra_q = queries.extra_of.notna().to_numpy()
+        root = np.where(extra_q, queries.extra_of.to_numpy(dtype=object), queries.query_id.to_numpy(dtype=object))
+        n_s = pd.Series(np.ones(len(queries))).groupby([queries.view.to_numpy(dtype=object), root]).transform("size").to_numpy()
+        if args.extra_weight == "structure":
+            units = 1.0 / n_s
+        in_dev = extra_q & pd.Series(queries.component_id.to_numpy()).map(dev_component).fillna(False).to_numpy(bool)
+        if in_dev.any():
+            raise SystemExit(f"{int(in_dev.sum()):,} extra query instances are in the nested dev split")
+        log(f"Extra training queries: {int(extra_q.sum()):,} of {len(queries):,} view instances ({args.extra_weight} weights); "
+            f"instances per structure and view {pd.Series(n_s).value_counts().sort_index().to_dict()}")
+    weights_by_q = pd.Series(query_weights(queries, pi, density, f3, args.a_np_share, args.e_share, args.ax_share, units),
                              index=queries.qidx.to_numpy())
     if args.popularity_weights:   # popularity-matched class-2/3 weights, renormalised within each view
         w_pop = pd.read_parquet(m1_run / "answer_popularity.parquet").set_index("qidx").w_pop
@@ -772,6 +790,10 @@ def main():
         columns = {"qidx": features.qidx.to_numpy(), "is_answer": features.is_answer.to_numpy(bool), "fold": features.fold.to_numpy(),
                    "dev": features.dev.to_numpy(bool), "weight": weights_by_q.reindex(features.qidx).to_numpy(np.float64),
                    "has_answer": has_answer}
+        if extra_q.any():   # the probes rebuild the arms with and without the extras from these
+            q_extra = pd.Series(extra_q, index=queries.qidx.to_numpy())
+            columns["extra"] = q_extra.reindex(features.qidx).to_numpy(bool)
+            columns["n_s"] = pd.Series(n_s, index=queries.qidx.to_numpy()).reindex(features.qidx).to_numpy(np.float32)
         columns.update({f: features[f].to_numpy() for f in used})
         pq.write_table(pa.table(columns), args.dump_ranker_inputs)
         log(f"Ranker inputs ({len(used)} features, {len(features):,} rows) dumped to {args.dump_ranker_inputs}")

@@ -33,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from casmi import paths  # noqa: E402
 from train_m3 import PARAMS, XENDCG, lgb_dataset  # noqa: E402
 
-META = ["qidx", "is_answer", "fold", "dev", "weight", "has_answer"]
+META = ["qidx", "is_answer", "fold", "dev", "weight", "has_answer", "extra", "n_s"]   # extra / n_s: dumps with extra training queries
 VIEWS = ("A", "A_x", "B", "B_pc", "C_gen")
 
 
