@@ -4,6 +4,11 @@
 
 ## 0. 最新状态（2026-10-14 23:30 UTC = 亚利桑那 16:30；先读这一节，下面各节是此前的记录）
 
+**2026-10-23 05:35（亚利桑那）——最新（先读这段）**
+- 额外题全量流水线 + 合并 + 第 0 折前提都跑完（experiments.md 10-23 12:27 UTC）：**登记主臂 structure 不过（−0.0003）；equal 臂 +0.0041（+0.0018..+0.0063），dev 也高 +0.005**。equal 同时改了每结构权重和类别平衡 → 在跑两个对照 screen `xqctl`（`runs/logs/xq_controls.log` → `runs/probes/extra_queries_controls.md`，约 07:00）；读法登记在 12:40 UTC 行。
+- min_data_in_leaf 50 arm 让路（开跑 2 分钟后停，空目录已删，日志在 runs/logs/stopped/）；对照读完后重启：`screen -dmS mdl bash -c 'bash scripts/chains/mdl_arm.sh > runs/logs/mdl_chain.log 2>&1'`。
+- 对照结论 → 若额外题有信息：第 0 折补题（`artifacts/cv_extra/145c6e1f0dbeb7e5`）+ equal 权重三种子全量（`extra_queries_full.sh` 需加 `--extra-weight equal`）；若只是加权：在生产数据上测加权 arm（不需要额外题），类别平衡部分只作最终两份成分。
+
 **2026-10-22 22:30（亚利桑那）——用户去睡了，我全权；夜里的排队（先读这段）**
 - 在跑：screen `xq`（额外题全量链，`runs/logs/xq_chain.log`；PubChem 已完（163 分钟，10 进程），母体 22:50 左右完，之后生成 → 碎片 → 三正向 → 参考 / 孪生 → 合并 → 排序器输入 → 第 0 折前提，结果约 10-23 10:30–11:00）。监视器：30 分钟心跳 + 后台等待（会话断了要重挂）。
 - 排队：screen `afterxq`（`scripts/chains/after_xq.sh` → `runs/logs/after_xq.log`）：链成功结束后，前提 json pass → `extra_queries_full.sh`（第 0 折额外题 + 三种子全量，约 11 小时）；然后不论结果 → `mdl_arm.sh`（min_data_in_leaf 50 三种子对 v25，约 4 小时；登记 experiments.md 10-23 05:20 UTC）。链失败则什么都不启动：看对应阶段日志，修好后用 M1 / M2 / PCX_RESUME 等环境变量续跑（见 extra_queries.md）。

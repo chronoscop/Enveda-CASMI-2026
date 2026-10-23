@@ -10,6 +10,10 @@ with train_m3.PARAMS and the configuration's objective, early stopping on the ne
   equal      production queries and extras, every instance with its structure's whole weight;
   dup        the control: the structure arm with every extra replaced by a copy of its own production query's rows: as many
              rows and the same weights, no new information (min_data_in_leaf, bagging);
+  reweight   control of the equal arm (2026-10-23): the production queries only, each with the equal arm's weight of its
+             structure (a structure with an extra counts twice): the same view totals and per-structure weights, no new lists;
+  balance    control of both: the production queries with their base weights scaled per (view, E flag) to the equal arm's
+             totals (the class balance of the equal arm, no reweighting within a view; needs --queries);
 evaluated on the held-out fold's production queries. Reported per view: MRR@25 raw / dm / dpm of each arm, each arm minus base
 with 95% bootstrap intervals over components, and the base arm's agreement with the production run's ranks (the merge check).
 
@@ -50,6 +54,7 @@ def main():
     parser.add_argument("--line", type=float, default=0.003)
     parser.add_argument("--out", default="runs/probes/extra_queries_premise")
     parser.add_argument("--smoke-rows", type=int, default=0)
+    parser.add_argument("--queries", help="the merged M1 run's queries.parquet (view, pc_only per base query) for the balance arm")
     args = parser.parse_args()
     started = time.monotonic()
     config = json.loads((Path(args.m3_run) / "config.json").read_text())
@@ -69,11 +74,24 @@ def main():
     q = features.groupby("qidx", sort=False)[["weight", "extra", "n_s", "fold", "dev"]].first()
     if (q.extra & q.dev).any():
         raise SystemExit("an extra query is in the nested dev split")
-    weights = {"structure": q.weight, "base": q.weight * q.n_s, "equal": q.weight * q.n_s}
+    weights = {"structure": q.weight, "base": q.weight * q.n_s, "equal": q.weight * q.n_s, "reweight": q.weight * q.n_s * q.n_s}
     fold, has, dev, extra = (features[c].to_numpy() for c in ("fold", "has_answer", "dev", "extra"))
     has, dev, extra = has.astype(bool), dev.astype(bool), extra.astype(bool)
     training = (fold != args.fold) & has
-    rows = {"base": training & ~extra, "structure": training, "equal": training}
+    rows = {"base": training & ~extra, "structure": training, "equal": training, "reweight": training & ~extra, "balance": training & ~extra}
+    if "balance" in args.arms.split(","):   # base weights scaled per (view, E flag) to the equal arm's totals over the training folds
+        mq = pd.read_parquet(args.queries, columns=["qidx", "view", "pc_only"]).set_index("qidx")
+        offset = np.select([q.index >= 30_000_000, q.index >= 20_000_000, q.index >= 10_000_000], [30_000_000, 20_000_000, 10_000_000], 0)
+        base_q = q.index.to_numpy() - offset
+        view = np.where(offset == 30_000_000, "A_x", np.where(offset == 20_000_000, "C_gen", np.where(offset == 10_000_000, "B_pc",
+                        mq.view.reindex(base_q).to_numpy(dtype=object))))
+        group = pd.Series(view.astype(str), index=q.index) + "|" + pd.Series(mq.pc_only.reindex(base_q).fillna(False).to_numpy(bool).astype(str), index=q.index)
+        in_train = q.fold.ne(args.fold).to_numpy()
+        eq_total = weights["equal"][in_train].groupby(group[in_train]).sum()
+        base_total = weights["base"][in_train & ~q.extra.astype(bool).to_numpy()].groupby(group[in_train & ~q.extra.astype(bool).to_numpy()]).sum()
+        factor = (eq_total / base_total).fillna(1.0)
+        weights["balance"] = weights["base"] * group.map(factor).fillna(1.0).to_numpy()
+        print("balance factors by (view, E):", factor.round(4).to_dict(), flush=True)
     res = pd.read_parquet(Path(args.m3_run) / "results.parquet",
                           columns=["qidx", "view", "fold", "component_id", "rank_m3", "w_B_all", "w_B_all_pop"])
     res = res[res.fold == args.fold].set_index("qidx")
@@ -119,6 +137,7 @@ def main():
             print(info[-1], flush=True)
         del d_train, d_dev, frame
     mean = {a: np.mean([v for (aa, _), v in rr.items() if aa == a], axis=0) for a in arms}
+    pd.DataFrame({f"{a}_s{s}": v for (a, s), v in rr.items()}, index=queries).to_parquet(paths.repo_root() / f"{args.out}.parquet")
     view = res.view.to_numpy()
     dm, dpm = res.w_B_all.fillna(1.0).to_numpy(), res.w_B_all_pop.fillna(1.0).to_numpy()
     comp = res.component_id.astype(str).to_numpy()
