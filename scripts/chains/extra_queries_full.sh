@@ -1,6 +1,7 @@
 #!/bin/bash
 # Extra training queries, full arm: only if the fold-0 premise passed (runs/probes/extra_queries_premise.json "pass"; registered in
-# docs/experiments.md 2026-10-23 00:35 UTC) or FORCE=1. Fold 0's extras (artifacts/cv_extra/145c6e1f0dbeb7e5, 3,636) through the
+# docs/experiments.md 2026-10-23 00:35 UTC) or FORCE=1 (2026-10-23: the registered structure arm failed, but the equal-weight arm's
+# controls passed their registered reading -- equal - reweight +0.0033, +0.0014..+0.0054 -- so the arm runs with --extra-weight equal). Fold 0's extras (artifacts/cv_extra/145c6e1f0dbeb7e5, 3,636) through the
 # same pipeline, merged onto the folds 1-4 merge (runs/logs/xq_merge.log), then the v25 configuration's rankers, seeds 0-2 one
 # after the other (the merged table is ~1.6x the production one), and the scenario table against v25's (runs/logs/xendcg_runs.txt)
 # for the standard adoption criteria. Launch by hand after reading the premise.
@@ -74,9 +75,9 @@ eval "$(cat $XQ/runs.txt)"   # M1 M2 PCX GEN FRAG FWD1 FWD2 FWD3 REF C1TWIN of t
 ARGS="--m1-run $M1 --m2-run $M2 --a-np-share 0.5 --popularity artifacts/pubchem_popularity/c1d1429c293bbf9a --e-share 0.3 \
 --reference $REF --drop-features q_tims --generated $GEN --family $GEN --class1-twins $C1TWIN --ax-share 0.5 --x3 \
 --structure-prior smiles --popularity-split artifacts/pubchem_popularity_split/9e71507dfb34b1e4 --pubchem $PCX --pc-k-p 50 \
---forward $FWD1,$FWD2,$FWD3 --fragments $FRAG --f3 0.25 --objective rank_xendcg --save-oof"
+--forward $FWD1,$FWD2,$FWD3 --fragments $FRAG --f3 0.25 --objective rank_xendcg --save-oof --extra-weight ${EXTRA_WEIGHT:-equal}"
 for s in 0 1 2; do
-  run "ranker seed $s (all folds' extras, structure weights)" ${L}_m3_s$s.log python -u scripts/train_m3.py $ARGS --seed $s
+  run "ranker seed $s (all folds' extras, ${EXTRA_WEIGHT:-equal} weights)" ${L}_m3_s$s.log python -u scripts/train_m3.py $ARGS --seed $s
 done
 for s in 0 1 2; do rundir ${L}_m3_s$s.log; done | paste -sd, > runs/logs/xq_full_runs.txt
 SHARES="$(cat runs/logs/f3_shares.txt) --shares FIT=0.16,0.17,0.15,0.52"
