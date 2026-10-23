@@ -4,6 +4,12 @@
 
 ## 0. 最新状态（2026-10-14 23:30 UTC = 亚利桑那 16:30；先读这一节，下面各节是此前的记录）
 
+**2026-10-22 22:30（亚利桑那）——用户去睡了，我全权；夜里的排队（先读这段）**
+- 在跑：screen `xq`（额外题全量链，`runs/logs/xq_chain.log`；PubChem 已完（163 分钟，10 进程），母体 22:50 左右完，之后生成 → 碎片 → 三正向 → 参考 / 孪生 → 合并 → 排序器输入 → 第 0 折前提，结果约 10-23 10:30–11:00）。监视器：30 分钟心跳 + 后台等待（会话断了要重挂）。
+- 排队：screen `afterxq`（`scripts/chains/after_xq.sh` → `runs/logs/after_xq.log`）：链成功结束后，前提 json pass → `extra_queries_full.sh`（第 0 折额外题 + 三种子全量，约 11 小时）；然后不论结果 → `mdl_arm.sh`（min_data_in_leaf 50 三种子对 v25，约 4 小时；登记 experiments.md 10-23 05:20 UTC）。链失败则什么都不启动：看对应阶段日志，修好后用 M1 / M2 / PCX_RESUME 等环境变量续跑（见 extra_queries.md）。
+- 前提出结果后：按登记读（合并核查先看：base 臂种子 0 与生产名次一致率 ≥ 0.95、复制题报告），写 experiments.md + 台账行，给用户简报（亚利桑那时间）。
+- 磁盘 62 GB（10-22 20:20 清掉 17 GB 可再生缓存，见 deletions.log）。
+
 **2026-10-22 17:40（亚利桑那）——最新：额外训练题（一结构多题），全部细节与进度在 `docs/extra_queries.md`（先读它）**
 - 在跑：screen `rparams`（学习曲线的对照，min_data_in_leaf，约 18:20 完，`runs/logs/ranker_params.log`；判据 experiments.md 10-23 00:20 UTC）→ 之后 screen `xq` 自动开始**全量额外题链**（`runs/logs/xq_chain.log`，约 12 + 3 小时，前提结果约 10-23 09:00–10:00 亚利桑那，`runs/probes/extra_queries_premise.md`）。冒烟已过（复制题核对一致，见 extra_queries.md）。判据 experiments.md 10-23 00:35 UTC。
 - 读 rparams：若某臂过线（放松叶子约束就有增益），按登记：该设置进三种子全量 arm，并在新设置下重看额外题前提（extra_queries_premise.py 可加同参数的臂）。
