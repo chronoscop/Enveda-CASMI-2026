@@ -24,21 +24,31 @@ MLP=0=runs/fwd_20261011T091325Z,1=runs/fwd_20261011T092427Z,2=runs/fwd_20261011T
 GNN=0=runs/fwd_20261011T101809Z,1=runs/fwd_20261011T112414Z,2=runs/fwd_20261011T123012Z,3=runs/fwd_20261011T133530Z,4=runs/fwd_20261011T144037Z
 FFWD=0=runs/ffwd_20261013T194211Z,1=runs/ffwd_20261013T222450Z,2=runs/ffwd_20261013T231528Z,3=runs/ffwd_20261014T000244Z,4=runs/ffwd_20261014T004957Z
 
-run "M1 (analog search)" ${L}_m1.log python -u scripts/run_cv.py m1 --cv-dir $CV --assets-from runs/m1_20261011T042236Z
-M1=$(rundir ${L}_m1.log)
+# resume after a failure: M1=<run> M2=<run> [PCX_RESUME=<partial pcx run>] skip the stages already done
+if [ -z "$M1" ]; then
+  run "M1 (analog search)" ${L}_m1.log python -u scripts/run_cv.py m1 --cv-dir $CV --assets-from runs/m1_20261011T042236Z
+  M1=$(rundir ${L}_m1.log)
+fi
 python - "$M1" <<'EOF' || { log "analog parameters differ from the production run"; exit 1; }
 import json, sys
 a = json.load(open(sys.argv[1] + "/stage1.json"))["analog_params"]
 b = json.load(open("runs/m1_20261011T042236Z/stage1.json"))["analog_params"]
 assert a == b, (a, b)
 EOF
-run "answer density" ${L}_density.log python -u scripts/answer_density.py $M1
-run "answer popularity" ${L}_popularity.log python -u scripts/answer_popularity.py $M1
-run "M2 scores (production fold models)" ${L}_m2.log python -u scripts/train_m2.py --m1-run $M1 --models-from runs/m2_20261011T051116Z
-M2=$(rundir ${L}_m2.log)
-run "PubChem lists" ${L}_pcx.log python -u scripts/pubchem_cv.py --m1-run $M1 --m2-run $M2 --k-m2 100 --k-g 100 --k-f 50 \
-  --forward-max 5000 --forward-models $MLP --k-p 50 --index-popularity artifacts/pubchem_index_popularity/8b181373709bfcbe/counts.npy \
-  --old-run none
+[ -f $M1/answer_density.parquet ] || run "answer density" ${L}_density.log python -u scripts/answer_density.py $M1
+[ -f $M1/answer_popularity.parquet ] || run "answer popularity" ${L}_popularity.log python -u scripts/answer_popularity.py $M1
+if [ -z "$M2" ]; then
+  run "M2 scores (production fold models)" ${L}_m2.log python -u scripts/train_m2.py --m1-run $M1 --models-from runs/m2_20261011T051116Z
+  M2=$(rundir ${L}_m2.log)
+fi
+# every worker holds the five fold models on the GPU for the k_f picks: 27 workers ran out of its 44 GB (2026-10-23), 10 fit
+if [ -n "$PCX_RESUME" ]; then
+  run "PubChem lists (resumed)" ${L}_pcx.log python -u scripts/pubchem_cv.py --resume $PCX_RESUME --workers 10 --old-run none
+else
+  run "PubChem lists" ${L}_pcx.log python -u scripts/pubchem_cv.py --m1-run $M1 --m2-run $M2 --k-m2 100 --k-g 100 --k-f 50 \
+    --forward-max 5000 --forward-models $MLP --k-p 50 --index-popularity artifacts/pubchem_index_popularity/8b181373709bfcbe/counts.npy \
+    --old-run none --workers 10
+fi
 PCX=$(rundir ${L}_pcx.log)
 run "learned parents" ${L}_pcv.log python -u scripts/parent_cv.py --prank runs/prank_20261015T042015Z --views B --m1-run $M1 --pubchem-run $PCX
 PCV=$(rundir ${L}_pcv.log)

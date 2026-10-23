@@ -33,9 +33,14 @@ run "answer density" ${L}_density.log python -u scripts/answer_density.py $M1
 run "answer popularity" ${L}_popularity.log python -u scripts/answer_popularity.py $M1
 run "M2 scores" ${L}_m2.log python -u scripts/train_m2.py --m1-run $M1 --models-from runs/m2_20261011T051116Z
 M2=$(rundir ${L}_m2.log)
-run "PubChem lists" ${L}_pcx.log python -u scripts/pubchem_cv.py --m1-run $M1 --m2-run $M2 --k-m2 100 --k-g 100 --k-f 50 \
-  --forward-max 5000 --forward-models $MLP --k-p 50 --index-popularity artifacts/pubchem_index_popularity/8b181373709bfcbe/counts.npy \
-  --old-run none
+# every worker holds the five fold models on the GPU for the k_f picks: 27 workers ran out of its 44 GB (2026-10-23), 10 fit
+if [ -n "$PCX_RESUME" ]; then
+  run "PubChem lists (resumed)" ${L}_pcx.log python -u scripts/pubchem_cv.py --resume $PCX_RESUME --workers 10 --old-run none
+else
+  run "PubChem lists" ${L}_pcx.log python -u scripts/pubchem_cv.py --m1-run $M1 --m2-run $M2 --k-m2 100 --k-g 100 --k-f 50 \
+    --forward-max 5000 --forward-models $MLP --k-p 50 --index-popularity artifacts/pubchem_index_popularity/8b181373709bfcbe/counts.npy \
+    --old-run none --workers 10
+fi
 PCX=$(rundir ${L}_pcx.log)
 run "learned parents" ${L}_pcv.log python -u scripts/parent_cv.py --prank runs/prank_20261015T042015Z --views B --m1-run $M1 --pubchem-run $PCX
 PCV=$(rundir ${L}_pcv.log)
