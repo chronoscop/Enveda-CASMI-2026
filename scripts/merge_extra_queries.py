@@ -230,7 +230,8 @@ def main():
     m1 = out / "m1"
     m1.mkdir()
     queries = concat(bq, shift(kept, qmap), "m1 queries")
-    queries["extra_of"] = pd.Series([None] * len(bq) + kept.extra_of.tolist(), dtype=object).to_numpy()
+    base_extra = bq.extra_of.tolist() if "extra_of" in bq else [None] * len(bq)   # a base that is itself a merge keeps its extras
+    queries["extra_of"] = pd.Series(base_extra + kept.extra_of.tolist(), dtype=object).to_numpy()
     queries.to_parquet(m1 / "queries.parquet", index=False)
     b_cand = pd.read_parquet(Path(base["m1"]) / "candidates.parquet")
     x_cand = pd.read_parquet(Path(extra["m1"]) / "candidates.parquet")
