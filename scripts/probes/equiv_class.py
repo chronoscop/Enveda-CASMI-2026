@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Equivalence-class premise (2026-10-23; Fable round 31 question 1; docs/experiments.md 21:00 UTC): are the candidates that beat the
+"""Equivalence-class premise (2026-10-23; Fable round 31 question 1; docs/experiments.md 19:10 UTC): are the candidates that beat the
 answer members of large families of near-identical candidates (one scaffold, many substituent placements), whose members each look
 as good as an isolated candidate with the same evidence?
 
@@ -118,7 +118,7 @@ def main():
     passed = bool(e and e["share_k5_dm"] > 0.5 and e["d_dm"] >= 0.10)
     lines += ["", "Class sizes: answer k median "
               f"{t.k_answer.median():.0f} (p90 {t.k_answer.quantile(0.9):.0f}); rival k median {t.k_rival.median():.0f} (p90 {t.k_rival.quantile(0.9):.0f}).",
-              f"\nRegistered line (docs/experiments.md 2026-10-23 21:00 UTC): errors, share with k ≥ 5 > 0.5 and d ≥ +0.10 (dm): {'PASS' if passed else 'not passed'}.",
+              f"\nRegistered line (docs/experiments.md 2026-10-23 19:10 UTC): errors, share with k ≥ 5 > 0.5 and d ≥ +0.10 (dm): {'PASS' if passed else 'not passed'}.",
               f"\nTotal {(time.monotonic() - started) / 60:.1f} min."]
     text = "\n".join(lines) + "\n"
     (paths.repo_root() / "runs/probes/equiv_class.md").write_text(text, encoding="utf-8")
