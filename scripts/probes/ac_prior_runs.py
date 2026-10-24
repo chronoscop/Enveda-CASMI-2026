@@ -60,6 +60,10 @@ def main():
     parser.add_argument("--beta-gen", type=float, default=0.0)
     parser.add_argument("--tau", type=float, default=0.8)
     parser.add_argument("--suffix", required=True)
+    parser.add_argument("--vendor-keys", help="text file of InChIKey14, one per line (e.g. the structures TargetMol, Biorbyt or the University "
+                        "of Kansas HTS Laboratory deposited in PubChem; scripts/probes/ac_vendor.py): pool and PubChem candidates in it "
+                        "get --beta-vendor (generated ones never: a class-3 answer is not in PubChem)")
+    parser.add_argument("--beta-vendor", type=float, default=0.0)
     parser.add_argument("--gate", type=float, default=0.8, help="instances with s* at or above it keep rank_m3 (v25's high branch, "
                         "v17 + veto, takes them; 0 = boost every instance)")
     parser.add_argument("--coconut-full", default="/root/ext/coconut_full_2026-10/coconut_csv-10-2026.zip")
@@ -69,12 +73,20 @@ def main():
     for run in [Path(r) for r in args.runs.split(",")]:
         config = json.loads((run / "config.json").read_text())
         pool_dir = Path(json.loads((Path(config["m1_run"]) / "stage1.json").read_text())["dirs"]["pool"])
-        ac_pool = pd.read_parquet(pool_dir / "pool.parquet", columns=["official_key"]).official_key.isin(keys).to_numpy()
+        pool_key = pd.read_parquet(pool_dir / "pool.parquet", columns=["official_key"]).official_key
+        ac_pool = pool_key.isin(keys).to_numpy()
         res = pd.read_parquet(run / "results.parquet")
         oof = pq.read_table(run / "oof.parquet", columns=["qidx", "source", "id", "is_answer", "m3"]).to_pandas()
         src, ids = oof.source.to_numpy(), oof.id.to_numpy(np.int64)
         boost = np.zeros(len(oof))
         boost[src == 0] = args.beta_pool * ac_pool[ids[src == 0]]
+        if args.beta_vendor:
+            vendor = set(Path(args.vendor_keys).read_text().split())
+            boost[src == 0] += args.beta_vendor * pool_key.isin(vendor).to_numpy()[ids[src == 0]]
+            pc = pd.read_parquet(Path(config["pubchem"]["run"]) / "structures.parquet", columns=["pc_id", "official_key"])
+            flag = np.zeros(int(pc.pc_id.max()) + 1, bool)
+            flag[pc.pc_id.to_numpy(np.int64)] = pc.official_key.isin(vendor).to_numpy()
+            boost[src == 1] += args.beta_vendor * flag[ids[src == 1]]
         if args.beta_gen:
             near = nearest_cached(config, pool_dir, ac_pool, np.unique(ids[src == 2]))
             g = np.flatnonzero(src == 2)
