@@ -64,9 +64,14 @@ def main():
     parser.add_argument("--runs", default="runs/m3_20261022T122216Z,runs/m3_20261022T122216Z_2,runs/m3_20261022T122216Z_3")
     parser.add_argument("--coconut-full", default="/root/ext/coconut_full_2026-10/coconut_csv-10-2026.zip")
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--weight", default="w_B_all", choices=["w_B_all", "w_B_all_pop"], help="class-2/3 weights: dm, or dpm (the cold reading)")
+    parser.add_argument("--grid", help="beta_pool:beta_gen:tau triples, comma separated (default: the 2026-10-24 grid)")
     parser.add_argument("--out", default="runs/probes/ac_prior_gen")
     args = parser.parse_args()
     started = time.monotonic()
+    global GRID
+    if args.grid:
+        GRID = [(0.0, 0.0, 0.0)] + [tuple(float(x) for x in g.split(":")) for g in args.grid.split(",")]
     runs = args.runs.split(",")
     keys = analyticon_keys(args.coconut_full)
     config = json.loads((Path(runs[0]) / "config.json").read_text())
@@ -78,7 +83,7 @@ def main():
     ac_key = pool_key[ac_ids]
 
     res = pd.read_parquet(Path(runs[0]) / "results.parquet", columns=["qidx", "view", "pc_only", "query_lib", "official_key",
-                                                                      "w_B_all"]).set_index("qidx")
+                                                                      "w_B_all", "w_B_all_pop"]).set_index("qidx")
     res = res[~res.pc_only.astype(bool)]
     first = pq.read_table(Path(runs[0]) / "oof.parquet", columns=["qidx", "source", "id", "is_answer"]).to_pandas()
     first = first[first.qidx.isin(res.index)].reset_index(drop=True)
@@ -136,7 +141,7 @@ def main():
     t = res.join(rr, how="inner")
     t["ac_key"] = t.official_key.isin(keys).to_numpy()
     t["view2"] = np.where((t.view == "A") & (t.query_lib == "enveda-np-examples"), "A_np", t.view)
-    t["w"] = np.where(t.view.isin(["B", "B_pc", "C_gen"]), t.w_B_all.fillna(1.0), 1.0)
+    t["w"] = np.where(t.view.isin(["B", "B_pc", "C_gen"]), t[args.weight].fillna(1.0), 1.0)
     # the answer's own nearest collection structure (C_gen twins, answer left out): how close are class-3-like answers to it?
     ans = first[is_answer & gen_rows].assign(sim=s[is_answer & gen_rows])
     ans = ans.set_index("qidx").sim.reindex(t.index[t.view == "C_gen"])
@@ -151,7 +156,7 @@ def main():
     cells = {(view, tag): cell(view, tag) for view in ("A_np", "B", "B_pc", "C_gen") for tag in (True, False)}
     p_a = float(t[t.view2 == "A_np"].ac_key.mean())
     lines = [f"# AnalytiCon-collection prior with generated relatives: {', '.join(Path(r).name for r in runs)}", "",
-             f"{len(gen_ids):,} generated candidates; collection {len(ac_ids):,} pool structures. dm weights (A_np raw).", "",
+             f"{len(gen_ids):,} generated candidates; collection {len(ac_ids):,} pool structures. {'dm' if args.weight == 'w_B_all' else 'dpm'} weights (A_np raw).", "",
              "C_gen answers covered by generation, nearest collection structure (answer left out): "
              + ", ".join(f"AC answers ≥ {x}: {float((ans[t.loc[ans.index, 'ac_key'].to_numpy()] >= x).mean()):.3f}" for x in (0.6, 0.7, 0.8, 0.9))
              + "; " + ", ".join(f"other answers ≥ {x}: {float((ans[~t.loc[ans.index, 'ac_key'].to_numpy()] >= x).mean()):.3f}"
@@ -180,7 +185,7 @@ def main():
     text = "\n".join(lines) + "\n"
     out = paths.repo_root() / args.out
     out.with_suffix(".md").write_text(text, encoding="utf-8")
-    t.drop(columns=["w_B_all"]).to_parquet(out.with_suffix(".parquet"))
+    t.drop(columns=["w_B_all", "w_B_all_pop"]).to_parquet(out.with_suffix(".parquet"))
     print(text, flush=True)
 
 
