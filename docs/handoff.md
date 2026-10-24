@@ -4,6 +4,23 @@
 
 ## 0. 最新状态（2026-10-14 23:30 UTC = 亚利桑那 16:30；先读这一节，下面各节是此前的记录）
 
+**2026-10-24 12:30（亚利桑那）——最新（compact 后先读这段）：进入收尾**
+- **用户的收尾定义（10-24）**：不是停下，而是把最后的小提升全部榨干，确保都拉满；模型权重都做好，最终两份提交也做好。交付 / 审计材料（方案说明、数据来源）以后由用户指导再做，现在不做；全部完成后停掉 L40 机器省钱。
+- **今天的结论**：
+  - AnalytiCon 方向关闭（v26 0.408；探针 0.038；目录研究显示其 92–99% 已在 PubChem，测试第③类多半来自 Enveda 自己的平台）。研究文件隔离在 `/root/ext/analyticon_study`，流水线不读。
+  - 第三十二轮：第③类的分与进步几乎都来自"池里有结构近亲"的答案，这个量推理时看不到、探针也测不准 → 第③类不再重投入。
+  - 尺子：主格 = S1 × (dm + dpm)/2（`scenario_table.py` 已改）。最终一热一冷两份：热门那份收 dm 上为正的改动，冷门那份收 dpm 上为正的。候选表见 `docs/roadmap.md`。
+- **在跑**：screen ffwd2arms（`scripts/chains/ffwd2_arms.sh`）：热门三种子（第 3 个在训）→ 冷门三种子，都带 --final，约 17:30 完。判据见 experiments.md 10-24 15:01 UTC 行（dpm 与 RELdpm 下界 > 0；12 格 ≥ −0.003（dpm 格 ≥ −0.01）；A_np ≥ −0.01）。
+  - 过了的那边：`SIDE=hot|cold bash scripts/chains/ffwd2_package.sh`，产出 casmi-v3-s3tx2 / casmi-v3-cs3ts2；一次只跑一个重活。
+- **接下来要榨的小提升（按顺序，一次一个重活）**：
+  1. FragForward 两种子（在跑）。
+  2. GNN 正向两种子平均：种子 1 的 GNN 折模型已有（`runs/fwd_20261021T*`），要给 v25 候选集打分（forward_cv，`--workers 20`）、取平均，再训热 / 冷排序器 arm；另训一个 GNN 种子 1 最终模型（fold −1）。
+  3. 排序器多种子平均：最终每边 6 个种子（11-23 节点原定"6 对 6 种子"）。
+  4. 额外题只放热门那份（dm +0.0013）；等价检查没跑完（`scripts/chains/xq_eq_rerun.sh`）。
+  5. 冷热融合版作为备选。
+- **资源纪律**：CPU 用量看 cgroup cpuacct.usage（`/proc/loadavg` 是宿主机的）；单个任务给 20–25 个 worker；吃内存的任务（train_m3 约 45–140 GB、forward_cv、等价检查、压测）不叠跑。
+- push 待用户做（最新 f9bf422 之后）。
+
 **2026-10-24 08:50（亚利桑那）——最新（compact 后先读这段）**
 - **夜里**：容器约 01:20 重启，多半是我把 acw、等价检查和 forward_cv 叠在一起撑爆了内存。注意 `/proc/loadavg` 是宿主机的，CPU 用量看 cgroup 的 cpuacct.usage，内存看 memory.usage_in_bytes。
 - **公榜**：v26 0.408（−0.008）；AnalytiCon 探针 0.038（倒序 → 低支第一名在名单 ≤ 6%）→ 名单方向全部关闭。
