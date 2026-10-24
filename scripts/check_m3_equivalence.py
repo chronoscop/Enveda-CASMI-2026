@@ -145,7 +145,8 @@ def main():
         if m3_config["forward"].get("run2"):   # the second forward model (gfwd_*)
             forward_models2 = {int(k): v for k, v in read_json(Path(m3_config["forward"]["run2"]) / "config.json")["models"].items()}
         if m3_config["forward"].get("run3"):   # the fragment-level forward model (ffwd_*)
-            forward_models3 = {int(k): v for k, v in read_json(Path(m3_config["forward"]["run3"]) / "config.json")["models"].items()}
+            models3 = read_json(Path(m3_config["forward"]["run3"]) / "config.json")["models"]   # a list: scripts/average_forward_scores.py
+            forward_models3 = [{int(k): v for k, v in m.items()} for m in (models3 if isinstance(models3, list) else [models3])]
         binned = read_json(Path(next(iter(forward_models.values()))) / "config.json")["binned_dir"]
         fwd_inputs = ((np.load(dirs["library"] / "mz.npy", mmap_mode="r"), np.load(dirs["library"] / "intensity.npy", mmap_mode="r"),
                        np.load(dirs["library"] / "offsets.npy", mmap_mode="r"), meta.precursor_mz.to_numpy()),
@@ -175,7 +176,7 @@ def main():
         scorer3 = None
         if forward_models3:
             from casmi.models.fragforward import FragForwardScorer, load_fragforward
-            scorer3 = FragForwardScorer(load_fragforward(forward_models3[int(fold)], device), device)
+            scorer3 = [FragForwardScorer(load_fragforward(m[int(fold)], device), device) for m in forward_models3]
         gen_prerank = None
         if generated and gen_run_config.get("prerank_run"):   # two-stage generation: this fold's cross-fitted pre-rankers (seeds averaged)
             gen_prerank = [lgb.Booster(model_file=str(m)) for m in sorted(Path(gen_run_config["prerank_run"]).glob(f"prerank_fold{fold}_s*.txt"))]
@@ -234,8 +235,11 @@ def main():
             extra = [pc_structures] + ([gen_structures] if gen_structures is not None else [])
             forward, forward2 = ((forward_candidate_scores(s, merged, rows, fwd_inputs[0], fwd_inputs[1], fwd_inputs[2], pool, extra, fps)
                                   if s is not None else None) for s in (scorer, scorer2))
-            forward3 = (forward_candidate_scores(scorer3, merged, rows, fwd_inputs[0], fwd_inputs[1], fwd_inputs[2], pool, extra, fps,
-                                                 workers=available_cpus()) if scorer3 is not None else None)
+            forward3 = None
+            if scorer3 is not None:   # several seeds: the mean (ll, matched) per candidate, as the CV average and the submission
+                outs = [forward_candidate_scores(s3, merged, rows, fwd_inputs[0], fwd_inputs[1], fwd_inputs[2], pool, extra, fps,
+                                                 workers=available_cpus()) for s3 in scorer3]
+                forward3 = outs[0] if len(outs) == 1 else tuple(np.mean([o[k] for o in outs], axis=0).astype(np.float32) for k in range(2))
             ext_keys = np.concatenate([pool.official_key.to_numpy(), pc_structures.official_key.to_numpy()]
                                       + ([gen_structures.official_key.to_numpy()] if gen_structures is not None else []))
             popularity = pop_counts(merged, ext_keys) if pop_table is not None else None
