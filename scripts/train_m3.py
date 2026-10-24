@@ -28,6 +28,7 @@ import argparse
 import gc
 import json
 from pathlib import Path
+import sys
 import time
 
 import lightgbm as lgb
@@ -356,6 +357,10 @@ def main():
     parser.add_argument("--reference-predict", help="with --reference: a second evidence run whose REFERENCE_FEATURES replace the "
                         "first one's at prediction only (reference_cv.py --as-family timstof: every query read as a timsTOF "
                         "query, as in the test; counterfactual check)")
+    parser.add_argument("--analyticon-weight", type=float, default=0.0, help="lambda in [0, 1] (2026-10-24): within each class-2/3 view, "
+                        "move the training weights toward the NPClassifier superclass mix of the MS2Mol preprint's Figure 3d (Enveda's AnalytiCon "
+                        "natural products; scripts/probes/analyticon_view.py): factor lambda * target/CV share + (1 - lambda) for answers in its 16 "
+                        "superclasses, 1 - lambda for the rest, view totals unchanged")
     parser.add_argument("--popularity-weights", action="store_true", help="multiply the class-2/3 training weights by the "
                         "popularity-matched w_pop of scripts/answer_popularity.py (view totals unchanged)")
     parser.add_argument("--e-share", type=float, default=0.3, help="share of the B_pc and C_gen training weights on the E twins "
@@ -767,6 +772,29 @@ def main():
             f"instances per structure and view {pd.Series(n_s).value_counts().sort_index().to_dict()}")
     weights_by_q = pd.Series(query_weights(queries, pi, density, f3, args.a_np_share, args.e_share, args.ax_share, units),
                              index=queries.qidx.to_numpy())
+    if args.analyticon_weight:   # the test's natural-product class mix (MS2Mol preprint, Fig. 3d), view totals unchanged
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "probes"))
+        from analyticon_view import TARGET, superclass_map
+        lam = float(args.analyticon_weight)
+        target = pd.Series(TARGET, dtype=float)
+        target /= target.sum()
+        sc = superclass_map().reindex(queries.official_key).to_numpy(dtype=object)
+        inside = pd.Series(sc).isin(target.index).to_numpy()
+        view, w = queries.view.to_numpy(), weights_by_q.to_numpy().copy()
+        e_twin = queries.pc_only.to_numpy(bool) if "pc_only" in queries else np.zeros(len(queries), bool)
+        for name in ("B", "B_pc", "C_gen"):
+            m = (view == name) & ~e_twin   # the E twins keep their own share (--e-share)
+            share = pd.Series(np.ones(int((m & inside).sum()))).groupby(sc[m & inside]).sum()
+            share /= max(share.sum(), 1e-12)
+            factor = np.where(inside[m], lam * target.reindex(sc[m]).fillna(0).to_numpy() / share.reindex(sc[m]).fillna(1).to_numpy() + (1 - lam),
+                              1 - lam)
+            total = w[m].sum()
+            w[m] = w[m] * factor
+            w[m] *= total / max(w[m].sum(), 1e-12)
+        weights_by_q = pd.Series(w, index=weights_by_q.index)
+        log(f"AnalytiCon weights (lambda {lam}): share of class-2/3 training weight on the 16 superclasses "
+            f"{float(w[np.isin(view, ['B', 'B_pc', 'C_gen']) & ~e_twin & inside].sum() / max(w[np.isin(view, ['B', 'B_pc', 'C_gen']) & ~e_twin].sum(), 1e-12)):.3f} "
+            f"(E twins excluded)")
     if args.popularity_weights:   # popularity-matched class-2/3 weights, renormalised within each view
         w_pop = pd.read_parquet(m1_run / "answer_popularity.parquet").set_index("qidx").w_pop
         factor = w_pop.reindex(queries.qidx_base).fillna(1.0).to_numpy()
