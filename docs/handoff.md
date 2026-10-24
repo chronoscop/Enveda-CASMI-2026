@@ -4,6 +4,14 @@
 
 ## 0. 最新状态（2026-10-14 23:30 UTC = 亚利桑那 16:30；先读这一节，下面各节是此前的记录）
 
+**2026-10-24 09:45（亚利桑那）——最新（compact 后先读这段，再读 `docs/roadmap.md` 第〇节与'最终融合候选清单'）**
+- **状态**：所有提分线都到顶。10-23 关掉：额外训练题（三种子主格 +0.0003，A_np −0.009）、min_data_in_leaf 50（−0.0002）、Fable 第三十一轮三个前提（等价类、负证据 R、按类枚举 C）。教训：第 0 折的小效应到全量缩水。
+- **10-23/24 的新认识**（`docs/enveda_sources_2026-10-23.md`）：Enveda 的天然产物库是从 AnalytiCon 买的；论文的 EnvedaLight / EnvedaDark 对应第②③类；图 3：第③类多是已知天然产物的同系物，题型以萜类 / 黄酮 / 香豆素 / 聚酮为主、生物碱很少。供应商目录按 10-17 公告禁止（ZINC 的现货已在 PubChem 里，ChemSpider 不开源），不碰。
+- **AnalytiCon 式视图**（`scripts/probes/analyticon_view.py`，按论文图 3d 超类比例重加权第②③类视图；experiments.md 10-24 09:30 UTC）：加题门控版在'热门 × 天然产物'上 +0.0035，冷门 ≈ 0 → 列为最后融合**热门侧**候选；它不让 CV 更贴公榜（8 个公榜点上最贴的仍是 dpm）。以后的比较同时报 AC、AC×dm、AC×dpm。
+- **在跑**：screen `xqfinal`（`scripts/chains/xq_final.sh` → `runs/logs/xq_final_s{0,1,2}.log`，结果 `runs/logs/xq_final_runs.txt`）：额外题排序器的三个最终模型，依次训（每个约 142 GB，约 30–60 分钟）。
+- **接下来（按顺序，用户 10-24 说按我的判断来）**：① `scenario_table.py` 加 AC 三列（读 `analyticon_view.py` 的做法）；② 打包'v25 + 低支换额外题排序器'候选（照 `scripts/chains/v25_package.sh`：export_bundle 的低支最终模型换成 xq_final_runs → 等价检查 → 分流干跑 → Kaggle 20 分子冒烟），只作热门侧候选，公榜看不出、不必为公榜提交；③ 路线图候选清单里其他项的最终模型与提交端代码（第①类门控融合、热冷融合、FragForward 第二种子等），11-23 只剩比较与选择。
+- 用户只做 push（本地最新 87fd0d6 之后）；回复中文、简短、用比喻；时间用亚利桑那。
+
 **2026-10-23 05:35（亚利桑那）——最新（先读这段）**
 - 额外题全量流水线 + 合并 + 第 0 折前提都跑完（experiments.md 10-23 12:27 UTC）：**登记主臂 structure 不过（−0.0003）；equal 臂 +0.0041（+0.0018..+0.0063），dev 也高 +0.005**。equal 同时改了每结构权重和类别平衡 → 在跑两个对照 screen `xqctl`（`runs/logs/xq_controls.log` → `runs/probes/extra_queries_controls.md`，约 07:00）；读法登记在 12:40 UTC 行。
 - min_data_in_leaf 50 arm 让路（开跑 2 分钟后停，空目录已删，日志在 runs/logs/stopped/）；对照读完后重启：`screen -dmS mdl bash -c 'bash scripts/chains/mdl_arm.sh > runs/logs/mdl_chain.log 2>&1'`。
