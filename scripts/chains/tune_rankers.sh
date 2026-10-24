@@ -7,6 +7,8 @@ cd /root/Enveda-CASMI-2026 || exit 1
 source .venv/bin/activate
 log() { echo "[$(TZ=America/Phoenix date +%H:%M:%S)] $*"; }
 while ! grep -qE "gnn2 arms done|gnn2 arms failed" runs/logs/gnn2_arms_chain.log 2>/dev/null; do sleep 120; done
+# the hot side runs early and niced (scripts/chains/tune_hot_now.sh, 2026-10-24 22:2x UTC); the cold side waits for it too
+while ! grep -qE "tune hot done|tune hot failed" runs/logs/tune_hot_chain.log 2>/dev/null; do sleep 120; done
 FAVG=$(cat runs/logs/ffwd2_avg_run.txt); GAVG=$(cat runs/logs/gnn2_avg_run.txt)
 eval "$(tr ' ' '\n' < runs/logs/set3ts_inputs.txt)"   # GEN FR F1 F2 F3
 COMMON="--m1-run runs/m1_20261011T042236Z --m2-run runs/m2_20261011T051116Z --a-np-share 0.5 \
@@ -26,8 +28,7 @@ side() {   # name, objective, seed-0 run of the side (views / weights), extra fl
   log "$name done"
 }
 pick() { [ "$(python scripts/probes/arm_verdict.py $1 2>/dev/null)" = PASS ] && echo $2 || echo $3; }
-HF2=$(pick gnn2hot $GAVG $F2); CF2=$(pick gnn2cold $GAVG $F2); CF3=$(pick ffwd2cold $FAVG $F3)
-log "hot forward: $(basename $HF2), $(basename $F3); cold forward: $(basename $CF2), $(basename $CF3)"
-side hot rank_xendcg $(cut -d, -f1 runs/logs/xendcg_runs.txt) --forward $F1,$HF2,$F3 --objective rank_xendcg
+CF2=$(pick gnn2cold $GAVG $F2); CF3=$(pick ffwd2cold $FAVG $F3)
+log "cold forward: $(basename $CF2), $(basename $CF3)"
 side cold lambdarank $(cut -d, -f1 runs/logs/coldset3s_runs.txt) --forward $F1,$CF2,$CF3 --popularity-weights
 log "tune rankers done"
