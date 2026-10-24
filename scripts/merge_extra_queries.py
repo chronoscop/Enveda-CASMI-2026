@@ -273,6 +273,8 @@ def main():
         raise SystemExit("merged m2 scores have missing values")
     m2_scores.to_parquet(m2 / "m2_scores.parquet", index=False)
     shutil.copyfile(Path(base["m2"]) / "config.json", m2 / "config.json")
+    for fold_dir in sorted(Path(base["m2"]).resolve().glob("fold_*")):   # the fold models that scored both (the extra M2 run is
+        (m2 / fold_dir.name).symlink_to(fold_dir)                        # train_m2 --models-from the base): the equivalence check reads them
 
     # PubChem and generation runs
     for stage, id_col, merged_struct, mapping in (("pcx", "pc_id", pc_struct, pc_map), ("gen", "gen_id", gen_struct, gen_map)):
