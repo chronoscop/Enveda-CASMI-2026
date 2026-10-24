@@ -8,7 +8,7 @@ log() { echo "[$(TZ=America/Phoenix date +%H:%M:%S)] $*"; }
 MODELS=0=runs/ffwd_20261021T071312Z,1=runs/ffwd_20261021T075824Z,2=runs/ffwd_20261021T084344Z,3=runs/ffwd_20261021T093042Z,4=runs/ffwd_20261021T102731Z
 log "seed-1 FragForward scores of the set3tss candidates"
 OMP_NUM_THREADS=4 python -u scripts/forward_cv.py --models $MODELS --pubchem-run runs/pcx_20261014T172314Z \
-  --generated-run /root/Enveda-CASMI-2026/runs/gen_20261020T084817Z --base runs/fwdcv_20261022T012822Z --workers 4 \
+  --generated-run /root/Enveda-CASMI-2026/runs/gen_20261020T084817Z --base runs/fwdcv_20261022T012822Z --workers 20 \
   > runs/logs/ffwd2_scores.log 2>&1 || { log "scoring failed"; exit 1; }
 S1=$(grep -m1 "Run directory" runs/logs/ffwd2_scores.log | awk '{print $NF}')
 log "scored: $S1"
