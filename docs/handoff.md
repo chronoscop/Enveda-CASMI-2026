@@ -9,6 +9,7 @@
 - **10-23/24 的新认识**（`docs/enveda_sources_2026-10-23.md`）：Enveda 的天然产物库是从 AnalytiCon 买的；论文的 EnvedaLight / EnvedaDark 对应第②③类；图 3：第③类多是已知天然产物的同系物，题型以萜类 / 黄酮 / 香豆素 / 聚酮为主、生物碱很少。供应商目录按 10-17 公告禁止（ZINC 的现货已在 PubChem 里，ChemSpider 不开源），不碰。
 - **AnalytiCon 式视图**（`scripts/probes/analyticon_view.py`，按论文图 3d 超类比例重加权第②③类视图；experiments.md 10-24 01:20 UTC）：加题门控版在'热门 × 天然产物'上 +0.0035，冷门 ≈ 0 → 列为最后融合**热门侧**候选；它不让 CV 更贴公榜（8 个公榜点上最贴的仍是 dpm）。以后的比较同时报 AC、AC×dm、AC×dpm。
 - **在跑**：screen `xqfinal`（`scripts/chains/xq_final.sh` → `runs/logs/xq_final_s{0,1,2}.log`，结果 `runs/logs/xq_final_runs.txt`）：额外题排序器的三个最终模型，依次训（每个约 142 GB，约 30–60 分钟）。
+- **10-23 19:00 更新**：① 已做（`scenario_table.py` 报 AC / ACdm / ACdpm，不进判据，原格子逐字不变，a1f1a1a）；② 已排队：screen `xqpkg`（`scripts/chains/xq_package.sh` → `runs/logs/xq_package_chain.log`，等 xqfinal 完 → 导出 `outputs/bundles/casmi-v3-s3tq` → 等价检查 `xqpkg_eq_m3.log` / 门控干跑 `xqpkg_dryrun.log` / 压测 `xqpkg_stress.log`，不上传）。
 - **接下来（按顺序，用户 10-24 说按我的判断来）**：① `scenario_table.py` 加 AC 三列（读 `analyticon_view.py` 的做法）；② 打包'v25 + 低支换额外题排序器'候选（照 `scripts/chains/v25_package.sh`：export_bundle 的低支最终模型换成 xq_final_runs → 等价检查 → 分流干跑 → Kaggle 20 分子冒烟），只作热门侧候选，公榜看不出、不必为公榜提交；③ 路线图候选清单里其他项的最终模型与提交端代码（第①类门控融合、热冷融合、FragForward 第二种子等），11-23 只剩比较与选择。
 - 用户只做 push（本地最新 87fd0d6 之后）；回复中文、简短、用比喻；时间用亚利桑那。
 
