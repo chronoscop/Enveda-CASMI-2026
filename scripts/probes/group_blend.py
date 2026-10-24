@@ -21,6 +21,11 @@ from blend_rankers import query_z  # noqa: E402
 from seed_average import answer_ranks  # noqa: E402
 
 
+def key_of(frame):
+    """One int64 per candidate row: qidx (< 2^25), source (< 4), id (< 2^32)."""
+    return (frame.qidx.to_numpy(np.int64) << 34) | (frame.source.to_numpy(np.int64) << 32) | frame.id.to_numpy(np.int64)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("groups", nargs="+", help="comma separated runs with oof.parquet, one argument per configuration")
@@ -33,13 +38,23 @@ def main():
         raise SystemExit("one weight per group")
     first = groups[0][0]
     frame = pd.read_parquet(first / "oof.parquet", columns=["qidx", "source", "id", "is_answer"])
+    keys = None
     means = []
     for g in groups:
         total = np.zeros(len(frame))
         for r in g:
-            o = pd.read_parquet(r / "oof.parquet", columns=["qidx", "source", "id", "m3"])
-            if not all(np.array_equal(o[c].to_numpy(), frame[c].to_numpy()) for c in ("qidx", "source", "id")):
-                raise SystemExit(f"{r}: candidate rows differ from {first}")
+            o = pd.read_parquet(r / "oof.parquet", columns=["qidx", "source", "id", "is_answer", "m3"])
+            if not all(len(o) == len(frame) and np.array_equal(o[c].to_numpy(), frame[c].to_numpy()) for c in ("qidx", "source", "id")):
+                # other candidate rows (e.g. a ranker trained with extra queries keeps their rows too): align by (qidx, source, id)
+                if keys is None:
+                    keys = pd.Index(key_of(frame))
+                pos = pd.Index(key_of(o)).get_indexer(keys)
+                if (pos < 0).any():
+                    raise SystemExit(f"{r}: lacks {int((pos < 0).sum()):,} candidate rows of {first}")
+                o = o.iloc[pos]
+                if not np.array_equal(o.is_answer.to_numpy(bool), frame.is_answer.to_numpy(bool)):
+                    raise SystemExit(f"{r}: answer flags differ after alignment (candidate ids not comparable)")
+                print(f"{r.name}: aligned by key ({len(pos):,} of its rows)", flush=True)
             total += o.m3.to_numpy(np.float64)
         means.append(total / len(g))
     q = frame.qidx.to_numpy()
