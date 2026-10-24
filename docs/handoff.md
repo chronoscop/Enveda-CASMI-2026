@@ -12,12 +12,13 @@
   - 尺子：主格 = S1 × (dm + dpm)/2（`scenario_table.py` 已改）。最终一热一冷两份：热门那份收 dm 上为正的改动，冷门那份收 dpm 上为正的。候选表见 `docs/roadmap.md`。
 - **在跑**：screen ffwd2arms（`scripts/chains/ffwd2_arms.sh`）：热门三种子（第 3 个在训）→ 冷门三种子，都带 --final，约 17:30 完。判据见 experiments.md 10-24 15:01 UTC 行（dpm 与 RELdpm 下界 > 0；12 格 ≥ −0.003（dpm 格 ≥ −0.01）；A_np ≥ −0.01）。
   - 过了的那边：`SIDE=hot|cold bash scripts/chains/ffwd2_package.sh`，产出 casmi-v3-s3tx2 / casmi-v3-cs3ts2；一次只跑一个重活。
-- **接下来要榨的小提升（按顺序，一次一个重活）**：
-  1. FragForward 两种子（在跑）。
-  2. GNN 正向两种子平均：种子 1 的 GNN 折模型已有（`runs/fwd_20261021T*`），要给 v25 候选集打分（forward_cv，`--workers 20`）、取平均，再训热 / 冷排序器 arm；另训一个 GNN 种子 1 最终模型（fold −1）。
-  3. 排序器多种子平均：最终每边 6 个种子（11-23 节点原定"6 对 6 种子"）。
-  4. 额外题只放热门那份（dm +0.0013）；等价检查没跑完（`scripts/chains/xq_eq_rerun.sh`）。
-  5. 冷热融合版作为备选。
+- **收尾四段（用户 10-24 纠正：收尾包括调参和集成，不是只跑完在跑的）**：
+  - **A 单模型拉满**：A1 正向模型多种子（FragForward 两种子在跑 ffwd2arms；GNN 两种子：打分 gnn2 → 排序器 gnn2arms，GNN 种子 1 最终模型 gnnfin1）。
+    A2 排序器调参：热（xendcg）/ 冷（LambdaRank）分别在嵌套 dev 上系统搜参（num_leaves、min_data_in_leaf、learning_rate、feature_fraction、bagging、lambda_l2、轮数；Optuna / TPE 20–40 组），第 0 折筛、五折三种子确认（第 0 折小效应会缩水）；在 A1 定下的最终特征上做。
+  - **B 集成**：每边 6 个排序器种子；多配置（xendcg + LambdaRank、有无额外题、冷热融合）分数标准化加权，权重在 OOF / 嵌套 dev 上定，不看公榜；混合尺子 + 各边尺子验证。
+  - **C 最终两份**：一热一冷（或融合版），打包、等价检查、压测、Kaggle 完整跑。
+  - **D 交付材料**（用户指导）→ 停 L40。
+  - 额外题只放热门那份（dm +0.0013），等价检查没跑完（`scripts/chains/xq_eq_rerun.sh`）。
 - **资源纪律**：CPU 用量看 cgroup cpuacct.usage（`/proc/loadavg` 是宿主机的）；单个任务给 20–25 个 worker；吃内存的任务（train_m3 约 45–140 GB、forward_cv、等价检查、压测）不叠跑。
 - push 待用户做（最新 f9bf422 之后）。
 
