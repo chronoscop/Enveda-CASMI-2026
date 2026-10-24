@@ -4,6 +4,19 @@
 
 ## 0. 最新状态（2026-10-14 23:30 UTC = 亚利桑那 16:30；先读这一节，下面各节是此前的记录）
 
+**2026-10-23 23:15（亚利桑那）——夜里的进度（compact 后先读这段）**
+- 已提交 Kaggle：v26 57581966（v25 + 名单先验）、AnalytiCon 探针 57583248（读法见 experiments.md 10-24 04:47 UTC 行），都在评分；后台查分 bwnh4kkmb / bdurb8kpc（每 20 分钟一次）。
+- 已完成：
+  - 冷门那份名单先验 (1, 1, 0.6) 过线；额外题候选加先验过线；
+  - 额外题 bundle `casmi-v3-s3tq` 的门控干跑和压测通过（等价检查在 GPU 上重跑：screen xqeq，`runs/logs/xqpkg_eq_m3_rerun2.log`）；
+  - FragForward 种子 1 最终模型 `runs/ffwd_20261024T050203Z`；提交端支持多种子 FragForward（`export_bundle --forward3-extra`）；
+  - transductive 生成、供应商标记、名单扩充三个想法都关了。
+- 队列（CPU 一次只跑一个重活）：
+  - 冷门先验 bundle `casmi-v3-cs3ts-ac` 的压测（screen acpcold）；
+  - 排序器级名单特征三种子（screen acf，登记见 experiments.md 10-24 05:18 UTC 行）；
+  - acw（按超类加权）排在 acf 之后。GPU 等价检查跑完就空着，不硬凑。
+- 用户醒来要给的汇报：v26 和探针的分数（按登记的读法读）、acf 的进度，以及下一步（假设成立则冷热两份都带先验，看 acf 是否替换事后先验）。
+
 **2026-10-23 22:10（亚利桑那）——用户去睡，整晚我全权（列表做完要接着找有意义的实验，不闲置也不硬凑）**
 - 今晚的队列：
   - 探针冒烟（kernel casmi26-probe-ac v1）过了就 `competitions submit -k chronoscop/casmi26-probe-ac -v 1`；
