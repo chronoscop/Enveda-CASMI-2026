@@ -19,6 +19,7 @@
   - **C 最终两份**：一热一冷（或融合版），打包、等价检查、压测、Kaggle 完整跑。
   - **D 交付材料**（用户指导）→ 停 L40。
   - 额外题只放热门那份（dm +0.0013），等价检查没跑完（`scripts/chains/xq_eq_rerun.sh`）。
+- **队列（10-24 13:30 亚利桑那）**：CPU ffwd2arms（热门第 3 种子 → 冷门三种子）→ gnn2arms（判据 experiments.md 10-24 19:57 UTC）→ tune（A2，判据 20:26 UTC；输入导出 + `ranker_params.py` 25 组，第 0 折）。GPU：gnnfin1（GNN 种子 1 最终模型）。GNN 平均分数 `runs/fwdcv_20261024T202422Z`、FragForward 平均 `runs/fwdcv_20261024T165349Z`（都已核对）。A2 之后：按选择规则取胜者做五折三种子确认 → B 集成。
 - **资源纪律**：CPU 用量看 cgroup cpuacct.usage（`/proc/loadavg` 是宿主机的）；单个任务给 20–25 个 worker；吃内存的任务（train_m3 约 45–140 GB、forward_cv、等价检查、压测）不叠跑。
 - push 待用户做（最新 f9bf422 之后）。
 
