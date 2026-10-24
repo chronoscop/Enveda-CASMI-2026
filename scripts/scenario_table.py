@@ -24,20 +24,28 @@ answers among the candidates and the MRR of those (recall and ranking apart); mo
   main cell S1 x dm at alpha 0 (dpm until 2026-10-16; review section 33): difference > 0 with the CI above 0 (or >= +0.005);
   every cell: CI lower bound >= -0.003 (the dpm cells >= -0.01)
   (alpha 0 and alpha 0.8 listed apart);  A_np: CI lower bound >= -0.01;  leak flag: C_gen's in-list MRR above B_pc's.
+Also reported, never in the checks (2026-10-24): AnalytiCon-style weightings AC, ACdm, ACdpm of the class-2/3 views — each view's
+answers reweighted so their NPClassifier superclasses follow the MS2Mol preprint's Figure 3d mix (scripts/probes/analyticon_view.py),
+on top of raw, dm or dpm.
 Writes <new>/scenario_vs_<base name>.md.
 """
 import argparse
 from pathlib import Path
+import sys
 
 import numpy as np
 import pandas as pd
 
 from casmi.assets import read_json
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "probes"))
+from analyticon_view import TARGET, superclass_map  # noqa: E402
+
 SHARES = {"S1": (0.16, 0.26, 0.26, 0.32), "S2": (0.16, 0.47, 0.05, 0.32), "S3": (0.28, 0.20, 0.00, 0.52)}
 ALPHA = 0.8   # share of A_x in class 1 when the test's class 1 has the public libraries' reference counts
 SHARES_AX = {"S1": (0.20, 0.25, 0.25, 0.30), "S2": (0.20, 0.45, 0.05, 0.30), "S3": SHARES["S3"]}
 WEIGHTINGS = ("raw", "dm", "dpm", "dmc")
+AC_WEIGHTINGS = ("AC", "ACdm", "ACdpm")   # reported only (2026-10-24): the AnalytiCon superclass mix on top of raw / dm / dpm
 VIEWS = ("B", "B_pc", "C_gen")
 MAIN = ("S1", "dm")   # since 2026-10-16 (review section 33): the test's class-2 answers look like Enveda's library (deposit
                       # counts ~80 after discounting the public-spectra bias), not like random COCONUT (8); dpm is a monitor cell
@@ -74,7 +82,7 @@ def main():
     new_runs, base_runs = [Path(x) for x in args.new.split(",")], [Path(x) for x in args.base.split(",")]
     new, base = new_runs[0], base_runs[0]   # several runs per side (ranker seeds): reciprocal ranks are averaged over them
     m1_run = Path(read_json(new / "config.json")["m1_run"])
-    columns = ["qidx", "qidx_base", "view", "is_np", "pc_only", "component_id", "query_instrument", "pool_covered", "rank_m3"]
+    columns = ["qidx", "qidx_base", "view", "is_np", "pc_only", "component_id", "query_instrument", "pool_covered", "rank_m3", "official_key"]
     a, b = pd.read_parquet(new / "results.parquet"), pd.read_parquet(base / "results.parquet", columns=columns)
     twins = a[a.view.eq("A_x")].copy()    # class-1 twins (train_m3.py --class1-twins): the baseline may lack them
     twin_base = b.set_index("qidx").rank_m3.reindex(twins.qidx)
@@ -113,6 +121,18 @@ def main():
     masks = {"A_np": (view == "A") & np_query, **{v: (view == v) & ~twin for v in VIEWS}}
     if paired_twins:
         masks["A_x"] = view == "A_x"
+    superclass = superclass_map().reindex(f.official_key).to_numpy(dtype=object)
+    target = pd.Series(TARGET, dtype=float)
+    target /= target.sum()
+    inside = pd.Series(superclass).isin(target.index).to_numpy()
+    for ac_name, base_name in (("AC", "raw"), ("ACdm", "dm"), ("ACdpm", "dpm")):
+        w = np.zeros(len(f))
+        for v in VIEWS:
+            m = masks[v] & inside
+            share = pd.Series(weights[base_name][m]).groupby(superclass[m]).sum()
+            share /= max(share.sum(), 1e-12)
+            w[m] = weights[base_name][m] * target.reindex(superclass[m]).to_numpy() / share.reindex(superclass[m]).to_numpy()
+        weights[ac_name] = w
     monitors = {"A_e180": (view == "A") & ~np_query, "E_pc": (view == "B_pc") & twin, "E_gen": (view == "C_gen") & twin,
                 "B_tims_np": (view == "B") & ~twin & tims & np_query, "B_pc_tims_np": (view == "B_pc") & ~twin & tims & np_query,
                 "C_gen_tims_np": (view == "C_gen") & ~twin & tims & np_query}
@@ -140,7 +160,7 @@ def main():
         for column in ("rr_new", "rr_base", "covered_new", "covered_base"):
             stat[(name, "dm", column)] = ratio(f[column].to_numpy(np.float64), mask, weights["dm"])
     for name, mask in {**masks, **monitors}.items():
-        for w_name in (WEIGHTINGS if name in VIEWS else ("raw",)):
+        for w_name in (WEIGHTINGS + AC_WEIGHTINGS if name in VIEWS else ("raw",)):
             w = weights[w_name] if name in VIEWS else ones
             for column in ("rr_new", "rr_base", "covered_new", "covered_base"):
                 stat[(name, w_name, column)] = ratio(f[column].to_numpy(np.float64), mask, w)
@@ -153,13 +173,13 @@ def main():
         (p_new, b_new), (p_base, b_base) = stat[(name, weighting, "rr_new")], stat[(name, weighting, "rr_base")]
         return p_new - p_base, b_new - b_base
 
-    def table(shares, alpha):
+    def table(shares, alpha, weightings=WEIGHTINGS):
         """Rows of the composite differences and {(shares name, weighting): (point, lo, hi)}."""
         rows, out = [], {}
         for s_name, (f1, f2a, f2b, f3) in shares.items():
             row = []
             terms = [(f1 * (1 - alpha), "A_np", "raw"), *([(f1 * alpha, "A_x", "raw")] if alpha else [])]
-            for w_name in WEIGHTINGS:
+            for w_name in weightings:
                 point, boot = 0.0, 0.0
                 for coefficient, name, weighting in (*terms, (f2a, "B", w_name), (f2b, "B_pc", w_name), (f3, "C_gen", w_name)):
                     p, d = difference(name, weighting)
@@ -177,11 +197,15 @@ def main():
         rows, cells_ax = table(SHARES_AX, ALPHA)
         lines += ["", f"## The same with class 1 = {1 - ALPHA:.1f}·A_np + {ALPHA:.1f}·A_x (class 1 with the public libraries' reference counts)", "",
                   "| shares (①, ② pool, ② PubChem only, ③) | " + " | ".join(WEIGHTINGS) + " |", "|---|" + "---|" * len(WEIGHTINGS)] + rows
+    rows, _ = table({**SHARES, **extra}, 0.0, AC_WEIGHTINGS)
+    lines += ["", f"## AnalytiCon-style weightings of the class-2/3 views (reported, not in the checks; {int((masks['B'] & inside).sum()):,} of "
+              f"{int(masks['B'].sum()):,} B answers fall in the 16 superclasses)", "",
+              "| shares (①, ② pool, ② PubChem only, ③) | " + " | ".join(AC_WEIGHTINGS) + " |", "|---|" + "---|" * len(AC_WEIGHTINGS)] + rows
     lines += ["", "## Views", "", "| view | weighting | base MRR | new MRR | difference (95% CI) | answer among candidates base → new | in-list MRR base → new |",
               "|---|---|---:|---:|---|---|---|"]
     in_list = {}
     for name in ("A_np", *(["A_x"] if paired_twins else []), *VIEWS, *monitors):
-        for w_name in (WEIGHTINGS if name in VIEWS else ("raw",)):
+        for w_name in (WEIGHTINGS + AC_WEIGHTINGS if name in VIEWS else ("raw",)):
             p_new, b_new = stat[(name, w_name, "rr_new")]
             p_base, b_base = stat[(name, w_name, "rr_base")]
             c_new, c_base = stat[(name, w_name, "covered_new")][0], stat[(name, w_name, "covered_base")][0]

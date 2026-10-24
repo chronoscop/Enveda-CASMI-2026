@@ -30,11 +30,17 @@ FIT = {"B": 0.17, "B_pc": 0.15, "C_gen": 0.52}
 
 
 def superclass_map():
+    """InChIKey14 -> NPClassifier superclass (lower case) of COCONUT lite, cached in runs/probes/coconut_superclass.parquet."""
+    cache = paths.repo_root() / "runs/probes/coconut_superclass.parquet"
+    if cache.is_file():
+        return pd.read_parquet(cache).set_index("key").sc
     z = zipfile.ZipFile(paths.repo_root() / "data/external/coconut/coconut_csv_lite-10-2026.zip")
     c = pd.read_csv(z.open(z.namelist()[0]), usecols=["standard_inchi_key", "np_classifier_superclass"])
     c["key"] = c.standard_inchi_key.str[:14]
     c["sc"] = c.np_classifier_superclass.astype(str).str.strip().str.lower()
-    return c.drop_duplicates("key").set_index("key").sc
+    c = c.drop_duplicates("key")[["key", "sc"]]
+    c.to_parquet(cache, index=False)
+    return c.set_index("key").sc
 
 
 def rr_of(runs):
