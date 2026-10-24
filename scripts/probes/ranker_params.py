@@ -57,6 +57,7 @@ def main():
     parser.add_argument("--out", default="runs/probes/ranker_params")
     parser.add_argument("--line", type=float, default=0.003, help="pooled classes 2-3 dm gain of an arm over the first that counts")
     parser.add_argument("--smoke-rows", type=int, default=0, help="read about this many rows, row groups spread over the file")
+    parser.add_argument("--save-scores", action="store_true", help="also save every arm's held-out predictions (float32, one .npy per arm and seed) and the held-out rows (test_rows.npz) to <out>_scores/, for configuration-ensemble probes")
     args = parser.parse_args()
     started = time.monotonic()
     arms = parse_arms(args.arms)
@@ -92,6 +93,10 @@ def main():
             d.set_label(d.get_label() * XENDCG["answer_label"])
     print(f"datasets: {len(train_rows):,} training / {len(dev_rows):,} dev rows; {(time.monotonic() - started) / 60:.1f} min", flush=True)
     rr, info = {}, []
+    if args.save_scores:
+        score_dir = paths.repo_root() / f"{args.out}_scores"
+        score_dir.mkdir(parents=True, exist_ok=True)
+        np.savez(score_dir / "test_rows.npz", qidx=t_q, is_answer=t_ans, mass_ppm=t_mass)
     for name, overrides in arms.items():
         for seed in (int(s) for s in args.seeds.split(",")):
             t0 = time.monotonic()
@@ -101,7 +106,10 @@ def main():
             params.update(overrides)
             model = lgb.train(params, d_train, num_boost_round=args.rounds, valid_sets=[d_dev], valid_names=["dev"],
                               callbacks=[lgb.early_stopping(100, verbose=False), lgb.log_evaluation(0)])
-            rr[(name, seed)], _ = answer_rr(t_q, t_ans, t_mass, model.predict(t_x, num_iteration=model.best_iteration), queries)
+            pred = model.predict(t_x, num_iteration=model.best_iteration)
+            rr[(name, seed)], _ = answer_rr(t_q, t_ans, t_mass, pred, queries)
+            if args.save_scores:
+                np.save(score_dir / f"{name}_s{seed}.npy", pred.astype(np.float32))
             info.append({"arm": name, "seed": seed, "best_iteration": int(model.best_iteration),
                          "dev_map25": float(model.best_score["dev"]["map@25"]), "minutes": round((time.monotonic() - t0) / 60, 1)})
             print(info[-1], flush=True)

@@ -22,7 +22,7 @@ side() {   # name, objective, seed-0 run of the side (views / weights), extra fl
     || { log "$name dump failed"; return 1; }
   log "$name: 25 arms on fold 0"
   python -u scripts/probes/ranker_params.py --inputs runs/probes/tune/${name}_inputs.parquet --m3-run $run --objective $objective \
-    --arms "$ARMS" --seeds 0 --threads 24 --out runs/probes/tune/${name}_arms > runs/logs/tune_${name}_arms.log 2>&1 || { log "$name arms failed"; return 1; }
+    --arms "$ARMS" --seeds 0 --threads 24 --save-scores --out runs/probes/tune/${name}_arms > runs/logs/tune_${name}_arms.log 2>&1 || { log "$name arms failed"; return 1; }
   log "$name done"
 }
 pick() { [ "$(python scripts/probes/arm_verdict.py $1 2>/dev/null)" = PASS ] && echo $2 || echo $3; }
