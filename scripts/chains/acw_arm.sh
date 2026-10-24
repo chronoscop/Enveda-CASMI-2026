@@ -6,6 +6,8 @@ cd /root/Enveda-CASMI-2026 || exit 1
 source .venv/bin/activate
 log() { echo "[$(TZ=America/Phoenix date +%H:%M:%S)] $*"; }
 while ! grep -qE "xq finals done|failed" runs/logs/xq_final_chain.log 2>/dev/null; do sleep 120; done
+# memory: after the extra-query packaging (equivalence check, dry run, stress run), not alongside it (10-23 20:40 AZ)
+while ! grep -qE "xq packaging done|failed|no final.txt" runs/logs/xq_package_chain.log 2>/dev/null; do sleep 120; done
 eval "$(tr ' ' '\n' < runs/logs/set3ts_inputs.txt)"   # GEN FR F1 F2 F3 of set3tss / v25
 SHARES="$(cat runs/logs/f3_shares.txt) --shares FIT=0.16,0.17,0.15,0.52"
 COMMON="--m1-run runs/m1_20261011T042236Z --m2-run runs/m2_20261011T051116Z --a-np-share 0.5 \

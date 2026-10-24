@@ -23,16 +23,14 @@ def main():
     parser.add_argument("--keys", default="artifacts/analyticon_keys/ca7619f085d3827d/keys.parquet")
     args = parser.parse_args()
     root = paths.repo_root()
+    official_metric.install_dependencies()   # binds RDKit; without it every key is None
     keys = set(pd.read_parquet(root / args.keys).key)
     answers = pd.read_parquet(root / "runs/stress/answers.parquet")
     cache = {}
 
     def key(smiles):
         if smiles not in cache:
-            try:
-                cache[smiles] = official_metric.canonicalize_smiles_to_ik14(smiles)
-            except Exception:
-                cache[smiles] = None
+            cache[smiles] = official_metric.canonicalize_smiles_to_ik14(smiles)
         return cache[smiles]
     answer_key = {m: key(s) for m, s in zip(answers.molecule_id, answers.normalized_smiles)}
     lists = []
@@ -45,7 +43,7 @@ def main():
         changed += a != b
         for side, lst in enumerate((a, b)):
             k = answer_key.get(m)
-            rr[side].append(1.0 / (lst.index(k) + 1) if k in lst else 0.0)
+            rr[side].append(1.0 / (lst.index(k) + 1) if k is not None and k in lst else 0.0)
             ac_count[side] += sum(x in keys for x in lst)
         for x in set(a) & set(b):
             if x in keys:
