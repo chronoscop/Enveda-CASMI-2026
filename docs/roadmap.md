@@ -47,7 +47,7 @@
 
 | 段 | 内容 | 状态 |
 |---|---|---|
-| A1 | 正向模型多种子：FragForward 两种子（ffwd2_arms）、GNN 两种子（gnn2_scores → gnn2_arms，gnn_final_s1） | FragForward 热门侧不过（A_np −0.0099，10-24 20:45 UTC）→ 热门单种子；冷门侧在跑；GNN arm 改为对各侧现行配置（20:50 UTC） |
+| A1 | 正向模型多种子：FragForward 两种子（ffwd2_arms）、GNN 两种子（gnn2_scores → gnn2_arms，gnn_final_s1） | FragForward 热门侧不过（A_np −0.0099，10-24 20:45 UTC）→ 热门单种子；冷门侧在跑；GNN 两种子只在 FragForward 过的那侧做（10-21 的条件；10-13 GNN 平均 −0.0018） |
 | A2 | 排序器调参（热 xendcg / 冷 LambdaRank 分别；嵌套 dev 上 Optuna 20–40 组；第 0 折筛、五折三种子确认），在 A1 的最终特征上做 | 待 A1 |
 | B | 集成：每边 6 种子；多配置分数标准化加权（目标函数、额外题、冷热融合），权重在 OOF / 嵌套 dev 定 | 待 A2 |
 | C | 最终两份：一热一冷（或融合），打包、等价检查、压测、Kaggle 完整跑 | 11-23 前 |

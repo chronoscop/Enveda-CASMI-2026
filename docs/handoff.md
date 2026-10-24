@@ -6,8 +6,8 @@
 
 **2026-10-24 13:55（亚利桑那）——最新（compact 后先读这段，再读下面 12:30 的收尾段）**
 - **FragForward 两种子，热门侧：不过 → 关**（experiments.md 10-24 20:45 UTC 行）：读法 ① 过（dpm、RELdpm 下界 > 0），② 不过：A_np −0.0099（−0.0176..），三个种子都低于基线；事后套上提交构造仍 −0.0060（−0.0126..）。热门最终继续单种子 FragForward，`ffwd2_package.sh SIDE=hot` 不做。
-- **后面两条链已按判定重排**（20:50 UTC 行，事先修订）：gnn2arms 热门 = GNN 平均 + 生产 F3，对 v25 xendcg；冷门看 ffwd2cold 判定选 F3 和基线。tune 各侧用判定后的现行特征。判定由 `scripts/probes/arm_verdict.py <arm>` 自动读表（PASS / FAIL / MISSING）。
-- **队列**：CPU ffwd2arms（冷门种子 0 起于 13:42，约 17:40 完）→ gnn2arms（热 → 冷，各三种子，约 7.5 h）→ tune。GPU：gnnfin1（GNN 种子 1 最终模型）。冷门过了就在 CPU 空档跑 `SIDE=cold bash scripts/chains/ffwd2_package.sh`。
+- **后面两条链已按判定重排**（20:50 / 20:55 UTC 行，事先修订）：热门侧 GNN arm 撤掉（19:57 的依据引错：10-13 GNN 两种子是 −0.0018）；冷门侧只在 ffwd2cold 过时跑 gnn2cold。tune 各侧用判定后的现行特征。判定由 `scripts/probes/arm_verdict.py <arm>` 自动读表（PASS / FAIL / MISSING）。
+- **队列**：CPU ffwd2arms（冷门种子 0 起于 13:42，约 17:40 完）→ gnn2arms（只在 ffwd2cold 过时跑冷门三种子，约 3.75 h）→ tune（热 → 冷，各约 5 h）。GPU：gnnfin1（GNN 种子 1 最终模型）。冷门过了就在 CPU 空档跑 `SIDE=cold bash scripts/chains/ffwd2_package.sh`。
 
 **2026-10-24 12:30（亚利桑那）：进入收尾**
 - **用户的收尾定义（10-24）**：不是停下，而是把最后的小提升全部榨干，确保都拉满；模型权重都做好，最终两份提交也做好。交付 / 审计材料（方案说明、数据来源）以后由用户指导再做，现在不做；全部完成后停掉 L40 机器省钱。

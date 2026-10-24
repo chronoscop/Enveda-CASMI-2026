@@ -1,8 +1,8 @@
 #!/bin/bash
-# GNN forward two-seed average (wrap-up; docs/experiments.md 2026-10-24 20:0x UTC, registered; amended 20:5x UTC before any GNN arm ran): one
-# variable against each side's current configuration -- F2 = the averaged GNN scores (scripts/chains/gnn2_scores.sh). Hot: the FragForward
-# average failed (A_np), so F3 = the production scores and the base is v25 (xendcg). Cold: F3 and the base follow the ffwd2cold verdict
-# (scripts/probes/arm_verdict.py). Waits for the ffwd2 arms (CPU) and the GNN scores; three seeds per side, --final, one at a time.
+# GNN forward two-seed average (wrap-up; docs/experiments.md 2026-10-24 20:0x UTC, registered; amended 20:50 and 20:55 UTC before any GNN arm
+# ran): only where the FragForward two-seed average passed, as planned on 10-21 (the GNN average alone was -0.0018 at the ranker level on
+# 10-13). Hot: FragForward failed -> no arm. Cold: if ffwd2cold passes (scripts/probes/arm_verdict.py), F2 = the averaged GNN scores
+# (scripts/chains/gnn2_scores.sh), F3 = the averaged FragForward scores, three seeds against the ffwd2cold runs, --final; otherwise no arm.
 cd /root/Enveda-CASMI-2026 || exit 1
 source .venv/bin/activate
 log() { echo "[$(TZ=America/Phoenix date +%H:%M:%S)] $*"; }
@@ -32,9 +32,8 @@ arm() {   # name, base runs, extra flags
   log "$name: $(grep -E '^\| (dm|dpm|RELdpm) ' runs/logs/${name}_lens.log | cut -d'|' -f2,3 | tr '\n' ' ')"
   log "$name checks: $(grep -E '^- (PASS|FAIL)' runs/logs/${name}_vs_base.log | cut -c1-48 | tr '\n' ' ')"
 }
-arm gnn2hot "$(cat runs/logs/xendcg_runs.txt)" --forward $F1,$GAVG,$F3 --objective rank_xendcg
-if [ "$(python scripts/probes/arm_verdict.py ffwd2cold 2>/dev/null)" = PASS ]; then CF3=$FAVG; CBASE=$(cat runs/logs/ffwd2cold_runs.txt)
-else CF3=$F3; CBASE=$(cat runs/logs/coldset3s_runs.txt); fi
-log "cold: F3 $(basename $CF3), base $(echo $CBASE | cut -d, -f1 | xargs basename)"
-arm gnn2cold "$CBASE" --forward $F1,$GAVG,$CF3 --popularity-weights
+V=$(python scripts/probes/arm_verdict.py ffwd2cold 2>/dev/null)
+log "ffwd2cold verdict: $V"
+if [ "$V" = PASS ]; then arm gnn2cold "$(cat runs/logs/ffwd2cold_runs.txt)" --forward $F1,$GAVG,$FAVG --popularity-weights
+else log "no GNN arm (FragForward two-seed did not pass on either side)"; fi
 log "gnn2 arms done"
