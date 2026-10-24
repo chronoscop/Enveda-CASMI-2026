@@ -271,7 +271,9 @@ def probe_value(probe, ranked, ranked_keys, config, popularity_dir=None):
     similarity is >= probe["sim"] (default 0.8); "world" = median PubChem deposit count of the top-1 candidate over molecules
     with best library similarity < probe["sim"] (default 0.7) and a non-generated top-1; "gen_share" = share of molecules whose
     top-1 candidate is a generated structure (the class-3 probe, docs/experiments.md 2026-10-17 21:25 UTC row); "pc_share" =
-    share of molecules whose top-1 candidate comes from PubChem (the PubChem-only class-2 probe, 2026-10-18 00:25 UTC row)."""
+    share of molecules whose top-1 candidate comes from PubChem (the PubChem-only class-2 probe, 2026-10-18 00:25 UTC row);
+    "ac_share" = share of the molecules with best library similarity < probe["sim"] (default 0.8) whose top-1 official key is in
+    probe["keys"] (COCONUT's 'AnalytiCon Discovery NPs' collection; the AnalytiCon probe, 2026-10-24 04:50 UTC row)."""
     s = ranked.top1_library_sim.to_numpy(np.float64)
     if probe["statistic"] == "class1_share":
         return float(np.mean(s >= probe.get("sim", 0.8)))
@@ -279,6 +281,11 @@ def probe_value(probe, ranked, ranked_keys, config, popularity_dir=None):
         return float(np.mean(ranked.top1_generated.to_numpy(bool))) if "top1_generated" in ranked else 0.0
     if probe["statistic"] == "pc_share":
         return float(np.mean(ranked.top1_pubchem.to_numpy(bool))) if "top1_pubchem" in ranked else 0.0
+    if probe["statistic"] == "ac_share":
+        keys = set(probe["keys"])
+        top1 = [ranked_keys[m][0] if ranked_keys[m] else "" for m in ranked.molecule_id]
+        keep = s < probe.get("sim", 0.8)
+        return float(np.mean([k in keys for k, k_in in zip(top1, keep) if k_in])) if keep.any() else 0.0
     if probe["statistic"] == "world":
         from ..chem.popularity import Popularity
         table = Popularity(find_popularity(config["popularity"], popularity_dir))

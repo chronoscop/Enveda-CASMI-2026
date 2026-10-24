@@ -25,3 +25,12 @@ def test_analyticon_prior():
     # the collection's pool structure +1; its PubChem copy nothing; generated: Tanimoto 0.8 >= 0.6 -> +0.5, 0 -> nothing
     assert np.allclose(prior, [1.0, 0.0, 0.0, 0.0, 0.5, 0.0])
     assert np.allclose(analyticon_prior(pool_keys, ext_pool, ecfp, ["AAAAAAAAAAAAAA"], 1.0, 0.5, 0.9), [1.0, 0, 0, 0, 0, 0])
+
+
+def test_probe_ac_share():
+    from casmi.submission.v3 import probe_value
+    ranked = pd.DataFrame({"molecule_id": ["a", "b", "c", "d"], "top1_library_sim": [0.9, 0.5, 0.3, 0.7]})
+    ranked_keys = {"a": ["K1"], "b": ["K1", "K2"], "c": ["K3"], "d": []}
+    probe = {"statistic": "ac_share", "threshold": 0.06, "keys": ["K1"]}
+    # a is in the high branch (0.9 >= 0.8) and does not count; b counts (K1), c does not (K3), d has no list
+    assert abs(probe_value(probe, ranked, ranked_keys, {}) - 1 / 3) < 1e-12
