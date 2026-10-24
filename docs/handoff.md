@@ -4,6 +4,15 @@
 
 ## 0. 最新状态（2026-10-14 23:30 UTC = 亚利桑那 16:30；先读这一节，下面各节是此前的记录）
 
+**2026-10-24 08:50（亚利桑那）——最新（compact 后先读这段）**
+- **夜里**：容器约 01:20 重启，多半是我把 acw、等价检查和 forward_cv 叠在一起撑爆了内存。注意 `/proc/loadavg` 是宿主机的，CPU 用量看 cgroup 的 cpuacct.usage，内存看 memory.usage_in_bytes。
+- **公榜**：v26 0.408（−0.008）；AnalytiCon 探针 0.038（倒序 → 低支第一名在名单 ≤ 6%）→ 名单方向全部关闭。
+- **尺子**：`scenario_table.py` 主格改为 S1 × (dm + dpm)/2，对齐 10-17 世界探针规则；最近三个决定复核，结论都不变。我前一晚"主格改回 dpm"的建议已收回：公榜偏冷，私榜更热。
+- **今天关掉的**：第③类两步编辑（0 记录漏网答案两步可达 0.02）、母体选择上限（约 +0.008）、按题冷热切换。
+- **候选表**：`docs/roadmap.md` 已按"热门看 dm、冷门看 dpm"重排。FragForward 两种子平均是唯一在所有读法下为正的候选。
+- **在跑**：screen ffwd2arms（`scripts/chains/ffwd2_arms.sh`，判据 experiments.md 10-24 15:01 UTC 行）：种子 1 打分（20 进程）→ 平均 → 热门三种子 → 冷门三种子（都带 --final）→ 对照表。过了就打包（`export_bundle --forward3-extra runs/ffwd_20261024T050203Z`）+ 压测，串行。
+- 用户在睡觉；push 待做（最新 643eb56）。
+
 **2026-10-23 23:15（亚利桑那）——夜里的进度（compact 后先读这段）**
 - 已提交 Kaggle：v26 57581966（v25 + 名单先验）、AnalytiCon 探针 57583248（读法见 experiments.md 10-24 04:47 UTC 行），都在评分；后台查分 bwnh4kkmb / bdurb8kpc（每 20 分钟一次）。
 - 已完成：
