@@ -73,6 +73,9 @@ def main():
     parser.add_argument("--parent-final", help="a scripts/parent_lists.py --final run: the submission's parent ranker when the generation run's "
                         "parents are scripts/parent_cv.py lists (made by the fold models of that run's --prank over its --edit-set window, "
                         "which the bundle records); its fold models must be byte-identical to the --prank run's")
+    parser.add_argument("--forward3-extra", help="more FragForward all-data runs (other seeds, comma separated): the submission averages "
+                        "the models' (ll, matched) per candidate, as scripts/average_forward_scores.py does for the CV scores (final-fusion "
+                        "candidate 'FragForward two-seed average', docs/experiments.md 2026-10-22 12:22 UTC)")
     parser.add_argument("--forward3-final", help="the fragment-level forward model's all-data run (train_fragforward.py --fold -1) "
                         "when the M3 run used a third forward family (ffwd_*)")
     args = parser.parse_args()
@@ -275,6 +278,16 @@ def main():
                         shutil.copyfile(fwd3 / name, out / f"forward3_{name}")
                     m1["forward3"] = {"weights": "forward3_best.pt", "config": "forward3_config.json", "kind": "fragfwd", "run": str(fwd3),
                                       "cv_run": m3_config["forward"]["run3"], "scorer": {}}
+                    extra3 = []
+                    for k, run in enumerate([Path(r) for r in (args.forward3_extra or "").split(",") if r], start=1):
+                        if int(json.loads((run / "config.json").read_text(encoding="utf-8"))["fold"]) != -1:
+                            raise SystemExit(f"{run} was not trained on all data")
+                        for name in ("best.pt", "config.json"):
+                            shutil.copyfile(run / name, out / f"forward3_{k}_{name}")
+                        extra3.append({"weights": f"forward3_{k}_best.pt", "config": f"forward3_{k}_config.json", "kind": "fragfwd",
+                                       "run": str(run), "scorer": {}})
+                    if extra3:   # averaged with the first model (submission.v3)
+                        m1["forward3"]["extra"] = extra3
     commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, cwd=paths.repo_root()).stdout.strip()
     dirty = bool(subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True, cwd=paths.repo_root()).stdout.strip())
     config = {"format": "casmi-v3", "method": args.method, "search_params": v_spec["params"],

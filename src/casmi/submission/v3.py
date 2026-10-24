@@ -493,8 +493,11 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
             forward3 = None
             if "forward3" in config:  # the fragment-level forward model (FragForward): ffwd_* features
                 t_fwd = time.monotonic()
-                forward3 = forward_candidate_scores(_forward_scorer(bundle, config["forward3"]), merged, molecule_rows, curated,
-                                                    *_forward_inputs(test), pool, extra, fingerprints, workers=threads or available_cpus())
+                outs = [forward_candidate_scores(_forward_scorer(bundle, c), merged, molecule_rows, curated, *_forward_inputs(test), pool,
+                                                 extra, fingerprints, workers=threads or available_cpus())
+                        for c in [config["forward3"]] + config["forward3"].get("extra", [])]
+                # several FragForward seeds: the mean (ll, matched) per candidate, as scripts/average_forward_scores.py for the CV
+                forward3 = outs[0] if len(outs) == 1 else tuple(np.mean([o[k] for o in outs], axis=0).astype(np.float32) for k in range(2))
                 timings["forward3_seconds"] = round(time.monotonic() - t_fwd, 1)
             popularity = None
             if "popularity" in config:   # PubChem popularity of every candidate (POPULARITY_FEATURES)
