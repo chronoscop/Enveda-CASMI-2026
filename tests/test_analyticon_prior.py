@@ -34,3 +34,17 @@ def test_probe_ac_share():
     probe = {"statistic": "ac_share", "threshold": 0.06, "keys": ["K1"]}
     # a is in the high branch (0.9 >= 0.8) and does not count; b counts (K1), c does not (K3), d has no list
     assert abs(probe_value(probe, ranked, ranked_keys, {}) - 1 / 3) < 1e-12
+
+
+def test_analyticon_features():
+    from casmi.ranker.features import add_analyticon_features
+    from casmi.ranker.inference import analyticon_arrays
+    pool_keys = ["AAAAAAAAAAAAAA", "BBBBBBBBBBBBBB", "CCCCCCCCCCCCCC"]
+    ext_pool = pd.DataFrame({"generated": [0, 0, 0, 0, 1, 1]})
+    ecfp = packed([[1, 2, 3, 4], [50, 51], [7, 8], [1, 2, 3, 4], [1, 2, 3, 4, 5], [50, 60, 70, 80]])
+    listed, near = analyticon_arrays(pool_keys, ext_pool, ecfp, ["AAAAAAAAAAAAAA"])
+    assert listed.tolist() == [True, False, False, False, False, False]
+    assert np.allclose(near, [0, 0, 0, 0, 0.8, 0.0])
+    f = pd.DataFrame({"qidx": [0, 0, 1, 1], "pool_id": [0, 4, 1, 5]})
+    add_analyticon_features(f, listed[f.pool_id], near[f.pool_id])
+    assert f.ac_pool.tolist() == [1.0, 0.0, 0.0, 0.0] and np.allclose(f.ac_near, [0, 0.8, 0, 0]) and f.ac_q_n.tolist() == [1.0, 1.0, 0.0, 0.0]

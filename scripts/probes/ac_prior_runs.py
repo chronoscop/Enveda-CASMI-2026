@@ -32,7 +32,9 @@ def nearest_cached(config, pool_dir, ac_pool, gen_ids, workers=4):
     import concurrent.futures
     import multiprocessing
     import ac_prior_gen
-    cache = paths.repo_root() / f"runs/probes/ac_near_{Path(config['generated']['run']).name}.parquet"
+    run = Path(config["generated"]["run"])
+    name = run.name if run.name.startswith("gen_") else f"{run.parent.name}_{run.name}"   # merged runs keep their stages in <run>/gen
+    cache = paths.repo_root() / f"runs/probes/ac_near_{name}.parquet"
     near = pd.read_parquet(cache) if cache.is_file() else pd.DataFrame({"gen_id": [], "sim1": [], "key1": [], "sim2": []})
     missing = np.setdiff1d(gen_ids, near.gen_id.to_numpy(np.int64))
     if len(missing):

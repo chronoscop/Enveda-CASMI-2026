@@ -15,7 +15,7 @@ import pandas as pd
 from ..retrieval.analog import bundle_analogs
 from ..retrieval.m1 import m2_candidate_scores
 from ..retrieval.rank import EVIDENCE_COLUMNS
-from .features import (SOURCE_FEATURES, add_consensus_features, add_family_features, add_forward_features, add_fragment_features, add_popularity_features,
+from .features import (SOURCE_FEATURES, add_analyticon_features, add_consensus_features, add_family_features, add_forward_features, add_fragment_features, add_popularity_features,
                        add_ref_mismatch, add_reference_features, add_source_features, add_structure_prior_features, apply_x3,
                        build_features, posthoc_veto_mask)
 from .pubchem import extended_pool, merge_candidates, pubchem_rows, structures_from_records
@@ -126,24 +126,32 @@ def max_tanimoto(fp, ref, chunk=400):
     return out
 
 
+def analyticon_arrays(pool_keys, ext_pool, ext_ecfp, keys, near=True):
+    """(listed, near) per extended id: a pool structure whose official key is in COCONUT's 'AnalytiCon Discovery NPs' collection
+    (keys: InChIKey14), and a generated structure's (ext_pool.generated) ECFP4 Tanimoto to its nearest such pool structure (0 for the
+    others; near=False skips it). pool_keys: the pool's official keys (the first len(pool_keys) extended ids)."""
+    listed = np.zeros(len(ext_pool), bool)
+    in_ac = pd.Series(np.asarray(pool_keys, dtype=object)).isin(set(keys)).to_numpy()
+    listed[:len(in_ac)] = in_ac
+    sim = np.zeros(len(ext_pool))
+    gen = np.flatnonzero(ext_pool.generated.to_numpy() == 1) if "generated" in ext_pool else np.zeros(0, np.int64)
+    if near and len(gen) and in_ac.any():
+        ecfp = np.asarray(ext_ecfp)
+        sim[gen] = max_tanimoto(ecfp[gen], ecfp[np.flatnonzero(in_ac)])
+    return listed, sim
+
+
 def analyticon_prior(pool_keys, ext_pool, ext_ecfp, keys, beta_pool, beta_gen, tau):
     """Additive M3 score per extended id (2026-10-24, docs/experiments.md 02:48 UTC; the CV's scripts/probes/ac_prior_runs.py):
-    beta_pool for a pool structure whose official key is in COCONUT's 'AnalytiCon Discovery NPs' collection (keys: InChIKey14),
-    beta_gen for a generated structure (ext_pool.generated) whose nearest such pool structure has ECFP4 Tanimoto >= tau; PubChem
-    structures get none. pool_keys: the pool's official keys (the first len(pool_keys) extended ids)."""
-    prior = np.zeros(len(ext_pool))
-    in_ac = pd.Series(np.asarray(pool_keys, dtype=object)).isin(set(keys)).to_numpy()
-    prior[:len(in_ac)] = beta_pool * in_ac
-    gen = np.flatnonzero(ext_pool.generated.to_numpy() == 1) if "generated" in ext_pool else np.zeros(0, np.int64)
-    if beta_gen and len(gen) and in_ac.any():
-        ecfp = np.asarray(ext_ecfp)
-        prior[gen] += beta_gen * (max_tanimoto(ecfp[gen], ecfp[np.flatnonzero(in_ac)]) >= tau)
-    return prior
+    beta_pool for a listed pool structure, beta_gen for a generated structure whose nearest listed pool structure has ECFP4
+    Tanimoto >= tau (analyticon_arrays); PubChem structures get none."""
+    listed, near = analyticon_arrays(pool_keys, ext_pool, ext_ecfp, keys, near=bool(beta_gen))
+    return beta_pool * listed + beta_gen * (near >= tau)
 
 
 def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward=None, forward2=None, popularity=None,
               fragments=None, reference=None, x3=False, forward3=None, family=None, structure_prior=None, workers=1,
-              ref_mismatch=0.0, veto=0.0, prior=None):
+              ref_mismatch=0.0, veto=0.0, prior=None, analyticon=None):
     """Ranked pool ids per query (list aligned with queries.qidx) and the feature table. forward / forward2: (ll, cosine)
     arrays aligned with candidates (models/forward.py ForwardScorer) when the ranker uses FORWARD_FEATURES (fwd_*) /
     the second forward model's gfwd_* features; popularity: [len(candidates), 3] PubChem counts (POPULARITY_FEATURES);
@@ -154,7 +162,7 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward
     STRUCTURE_PRIOR_FEATURES; workers: processes for the analog features (build_features; same values as one process);
     ref_mismatch: the threshold of train_m3.py --ref-mismatch (features.add_ref_mismatch; 0 = not used); veto: the post-hoc
     veto's threshold (features.posthoc_veto_mask: those candidates go below all others; 0 = no veto); prior: an additive score
-    per (extended) pool id, e.g. analyticon_prior(), added before the veto."""
+    per (extended) pool id, e.g. analyticon_prior(), added before the veto; analyticon: analyticon_arrays() for ANALYTICON_FEATURES."""
     features = build_features(queries, candidates, analogs, pool, ecfp, m2, log=lambda *a, **k: None, workers=workers)
     if forward is not None:
         add_forward_features(features, *forward)
@@ -170,6 +178,9 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward
         add_family_features(features, family)
     if structure_prior is not None:
         add_structure_prior_features(features, structure_prior)
+    if analyticon is not None:
+        pid = features.pool_id.to_numpy(np.int64)
+        add_analyticon_features(features, analyticon[0][pid], analyticon[1][pid])
     if reference is not None:
         add_reference_features(features, reference)
         if x3:

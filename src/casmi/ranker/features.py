@@ -65,6 +65,7 @@ POPULARITY_SPLIT_FEATURES = ["pop_src", "pop_vbio", "pop_vend", "pop_lit", "pop_
 # A structure prior computed from each candidate's structure alone (allowed with safeguards since 2026-10-12: read on the B
 # and E views separately; review section 30): the RDKit natural-product-likeness score (Ertl et al. 2008, Contrib NP_Score).
 STRUCTURE_PRIOR_FEATURES = ["sp_np", "sp_np_rank", "sp_np_gap"]
+ANALYTICON_FEATURES = ["ac_pool", "ac_near", "ac_q_n"]   # COCONUT's 'AnalytiCon Discovery NPs' collection (2026-10-24)
 # The ionization-mode prior (train_m3.py --ion-prior; scripts/build_ion_prior.py, since 2026-10-17): Enveda measures every
 # molecule in both ionisation modes, so which modes / ion forms a query was observed in says something about its chemistry
 # (acids in negative mode, basic amines in positive). ion_ll is the log-likelihood of the query's observed pattern under the
@@ -334,6 +335,17 @@ def add_structure_prior_features(f, np_score):
     f["sp_np"] = score.astype(np.float32).to_numpy()
     f["sp_np_rank"] = grouped.rank(ascending=False, method="min").astype(np.float32).to_numpy()
     f["sp_np_gap"] = (grouped.transform("max") - score).astype(np.float32).to_numpy()
+    return f
+
+
+def add_analyticon_features(f, listed, near):
+    """Add ANALYTICON_FEATURES (docs/enveda_sources_2026-10-23.md section 5; docs/experiments.md 2026-10-24): ac_pool = the row is a pool
+    structure in COCONUT's 'AnalytiCon Discovery NPs' collection; ac_near = a generated row's ECFP4 Tanimoto to its nearest such pool
+    structure (0 for the other rows); ac_q_n = the listed rows of the row's query (the context the ranker weighs them in)."""
+    listed = np.asarray(listed, bool)
+    f["ac_pool"] = listed.astype(np.float32)
+    f["ac_near"] = np.asarray(near, np.float32)
+    f["ac_q_n"] = pd.Series(listed.astype(np.float32), index=f.index).groupby(f.qidx.to_numpy(), sort=False).transform("sum").to_numpy(np.float32)
     return f
 
 

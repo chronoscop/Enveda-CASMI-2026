@@ -94,7 +94,9 @@ def main():
     fp = np.frombuffer(b"".join(structures.to_numpy()), dtype=np.uint8).reshape(len(gen_ids), 256).view(np.uint64)
     print(f"{len(gen_ids):,} generated candidates against {len(ac_ids):,} collection structures; "
           f"{(time.monotonic() - started) / 60:.1f} min", flush=True)
-    cache = paths.repo_root() / f"runs/probes/ac_near_{Path(config['generated']['run']).name}.parquet"
+    run = Path(config["generated"]["run"])
+    name = run.name if run.name.startswith("gen_") else f"{run.parent.name}_{run.name}"   # merged runs keep their stages in <run>/gen
+    cache = paths.repo_root() / f"runs/probes/ac_near_{name}.parquet"
     if cache.is_file() and np.isin(gen_ids, pd.read_parquet(cache, columns=["gen_id"]).gen_id.to_numpy()).all():
         c = pd.read_parquet(cache).set_index("gen_id").reindex(gen_ids)
         near = np.c_[c.sim1.to_numpy(), pd.Index(ac_key).get_indexer(c.key1.to_numpy()), c.sim2.to_numpy()]

@@ -155,14 +155,18 @@ def main():
                                              "ref_mismatch": float(m3_config.get("ref_mismatch", 0.0)), "posthoc_veto": float(args.posthoc_veto),
                                              "run": str(m3_run),
                                              "best_iterations": m3_report.get("best_iterations")}})
-            if args.ac_prior:   # AnalytiCon-collection prior: COCONUT's collection keys ship along
+            ac_features = any(f.startswith("ac_") for f in m3_config["features"])
+            if args.ac_prior or ac_features:   # AnalytiCon-collection prior / features: COCONUT's collection keys ship along
                 from casmi.chem.pubchem_blocks import file_sha256
-                beta_pool, beta_gen, tau = (float(x) for x in args.ac_prior.split(","))
-                keys_dir = Path(args.ac_keys)
+                keys_dir = Path(m3_config["ac_features"]) if ac_features and m3_config.get("ac_features") else Path(args.ac_keys)
                 shutil.copyfile(keys_dir / "keys.parquet", out / "analyticon_keys.parquet")
-                m1["m3"]["ac_prior"] = {"beta_pool": beta_pool, "beta_gen": beta_gen, "tau": tau, "keys": "analyticon_keys.parquet",
-                                        "sha256": file_sha256(out / "analyticon_keys.parquet"),
-                                        "manifest": json.loads((keys_dir / "manifest.json").read_text(encoding="utf-8"))}
+                keys_entry = {"keys": "analyticon_keys.parquet", "sha256": file_sha256(out / "analyticon_keys.parquet"),
+                              "manifest": json.loads((keys_dir / "manifest.json").read_text(encoding="utf-8"))}
+                if ac_features:
+                    m1["m3"]["ac_features"] = keys_entry
+                if args.ac_prior:
+                    beta_pool, beta_gen, tau = (float(x) for x in args.ac_prior.split(","))
+                    m1["m3"]["ac_prior"] = {"beta_pool": beta_pool, "beta_gen": beta_gen, "tau": tau, **keys_entry}
             if any(f.startswith("sp_") for f in m3_config["features"]):   # NP-likeness structure prior: the scorer's model ships along
                 import gzip
                 import rdkit

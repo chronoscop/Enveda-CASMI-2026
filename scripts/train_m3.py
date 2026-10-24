@@ -42,9 +42,9 @@ from casmi.chem.pool import load_pool
 from casmi.evaluation.views import SELECT_F1, SELECT_F2, SELECT_F3, attach_density, markdown, markdown_paired, paired, report
 from casmi.data.library import Library
 from casmi.ranker.features import (CONSENSUS_BASES, CONSENSUS_FEATURES, FEATURES, FORWARD_FEATURES, FRAGMENT_FEATURES,
-                                   FAMILY_FEATURES, GENERATED_FEATURES, GEN_PARENT_FEATURES, ION_FEATURES, MATCH_FEATURES, MISMATCH_FEATURES, NOVELTY_FEATURES, POPULARITY_FEATURES, POPULARITY_SPLIT_FEATURES, PUBCHEM_FEATURES, REFERENCE_FEATURES, SOURCE_FEATURES, STRUCTURE_PRIOR_FEATURES, X3_DROPPED,
+                                   ANALYTICON_FEATURES, FAMILY_FEATURES, GENERATED_FEATURES, GEN_PARENT_FEATURES, ION_FEATURES, MATCH_FEATURES, MISMATCH_FEATURES, NOVELTY_FEATURES, POPULARITY_FEATURES, POPULARITY_SPLIT_FEATURES, PUBCHEM_FEATURES, REFERENCE_FEATURES, SOURCE_FEATURES, STRUCTURE_PRIOR_FEATURES, X3_DROPPED,
                                    add_consensus_features, add_family_features, add_forward_features, add_fragment_features, add_popularity_features,
-                                   add_ion_features, add_novelty_features, add_ref_mismatch, add_reference_features, add_source_features, add_structure_prior_features, apply_x3,
+                                   add_ion_features, add_novelty_features, add_ref_mismatch, add_reference_features, add_source_features, add_structure_prior_features, add_analyticon_features, apply_x3,
                                    build_features,
                                    forward_feature_names)
 from casmi.ranker.pubchem import (AX_OFFSET, GEN_TWIN_OFFSET, TWIN_OFFSET, class1_twins, extended_pool, merge_candidates,
@@ -361,6 +361,12 @@ def main():
                         "move the training weights toward the NPClassifier superclass mix of the MS2Mol preprint's Figure 3d (Enveda's AnalytiCon "
                         "natural products; scripts/probes/analyticon_view.py): factor lambda * target/CV share + (1 - lambda) for answers in its 16 "
                         "superclasses, 1 - lambda for the rest, view totals unchanged")
+    parser.add_argument("--ac-features", help="scripts/build_analyticon_keys.py asset (keys.parquet): adds ANALYTICON_FEATURES (2026-10-24; "
+                        "COCONUT's 'AnalytiCon Discovery NPs' collection; in the B_pc / C_gen twins a generated row's nearest listed "
+                        "structure skips the answer itself, as the test's PubChem-only and class-3 answers are not listed)")
+    parser.add_argument("--ac-mix", help="p,q with --ac-features: within B and B_pc the listed answers get the share p of the view's "
+                        "training weight, within C_gen the twins of listed answers the share q (the AnalytiCon hypothesis's mix; view "
+                        "totals and the E twins unchanged)")
     parser.add_argument("--popularity-weights", action="store_true", help="multiply the class-2/3 training weights by the "
                         "popularity-matched w_pop of scripts/answer_popularity.py (view totals unchanged)")
     parser.add_argument("--e-share", type=float, default=0.3, help="share of the B_pc and C_gen training weights on the E twins "
@@ -397,7 +403,8 @@ def main():
     unknown = sorted(set(dropped) - set(FEATURES) - set(FORWARD_FEATURES) - set(forward_feature_names("gfwd")) - set(POPULARITY_FEATURES)
                      - set(forward_feature_names("ffwd")) - set(forward_feature_names("cfwd"))
                      - set(POPULARITY_SPLIT_FEATURES) - set(FRAGMENT_FEATURES) - set(REFERENCE_FEATURES) - set(CONSENSUS_FEATURES) - set(SOURCE_FEATURES)
-                     - set(MATCH_FEATURES) - set(STRUCTURE_PRIOR_FEATURES) - set(NOVELTY_FEATURES) - set(ION_FEATURES) - set(MISMATCH_FEATURES))
+                     - set(MATCH_FEATURES) - set(STRUCTURE_PRIOR_FEATURES) - set(NOVELTY_FEATURES) - set(ION_FEATURES) - set(MISMATCH_FEATURES)
+                     - set(ANALYTICON_FEATURES))
     if unknown:
         raise SystemExit(f"Unknown features: {unknown}")
     pi = args.pi if args.pubchem else 0.0
@@ -421,6 +428,10 @@ def main():
         used += [f for f in names if f not in dropped]
     if args.structure_prior:
         used += [f for f in STRUCTURE_PRIOR_FEATURES if f not in dropped]
+    if args.ac_features:
+        used += [f for f in ANALYTICON_FEATURES if f not in dropped]
+    if args.ac_mix and not args.ac_features:
+        parser.error("--ac-mix needs --ac-features")
     if args.ion_prior:
         used += [f for f in ION_FEATURES if f not in dropped]
     if args.novelty:
@@ -714,6 +725,34 @@ def main():
         log(f"Structure prior ({Path(args.structure_prior).name}): scored {np.isfinite(np_score).mean():.4f} of {len(features):,} rows")
         np_score = None
         stage("structure prior")
+    if args.ac_features:   # COCONUT's AnalytiCon collection: listed pool rows, generated rows' nearest listed structure, listed rows per query
+        ac_keys = set(pd.read_parquet(Path(args.ac_features) / "keys.parquet").key)
+        ext = features.pool_id.to_numpy(np.int64)
+        n_pc = len(structures) if pc_run is not None else 0
+        listed_pool = pool.official_key.isin(ac_keys).to_numpy()
+        listed = np.zeros(len(features), bool)
+        in_pool = ext < n_pool
+        listed[in_pool] = listed_pool[ext[in_pool]]
+        near = np.zeros(len(features))
+        gen_row = ext >= n_pool + n_pc
+        if gen_run is not None and gen_row.any():
+            sys.path.insert(0, str(Path(__file__).resolve().parent / "probes"))
+            from ac_prior_runs import nearest_cached
+            gen_id = ext[gen_row] - n_pool - n_pc
+            table = nearest_cached({"generated": {"run": str(gen_run)}}, Path(stage1["dirs"]["pool"]), listed_pool, np.unique(gen_id))
+            sim1, key1, sim2 = (table[c].reindex(gen_id).to_numpy() for c in ("sim1", "key1", "sim2"))
+            qframe = queries.set_index("qidx")
+            row_q = features.qidx.to_numpy()[gen_row]
+            twin = qframe.view.reindex(row_q).isin(["B_pc", "C_gen"]).to_numpy()
+            own = twin & (key1 == qframe.official_key.reindex(row_q).to_numpy(dtype=object))
+            near[gen_row] = np.where(own, sim2, sim1)
+            table = sim1 = key1 = sim2 = qframe = row_q = twin = own = gen_id = None
+        add_analyticon_features(features, listed, near)
+        log(f"AnalytiCon features ({Path(args.ac_features).name}): listed rows {listed.mean():.4f}, answers listed "
+            f"{listed[features.is_answer.to_numpy(bool)].mean():.4f}, generated rows near a listed structure (>= 0.6) "
+            f"{(near[gen_row] >= 0.6).mean() if gen_row.any() else 0:.4f}")
+        ext = listed = near = gen_row = in_pool = listed_pool = None
+        stage("AnalytiCon features")
     if args.ion_prior:   # ionization-mode prior: each row's structure under its query's fold model, and the query's observed pattern
         ion_dir = Path(args.ion_prior)
         targets = ["neg", "pos"] + (["mh_neg", "fa", "mh_pos", "na", "nh4"] if args.ion_adducts else [])
@@ -795,6 +834,20 @@ def main():
         log(f"AnalytiCon weights (lambda {lam}): share of class-2/3 training weight on the 16 superclasses "
             f"{float(w[np.isin(view, ['B', 'B_pc', 'C_gen']) & ~e_twin & inside].sum() / max(w[np.isin(view, ['B', 'B_pc', 'C_gen']) & ~e_twin].sum(), 1e-12)):.3f} "
             f"(E twins excluded)")
+    if args.ac_mix:   # the AnalytiCon hypothesis's mix: listed answers' share p in B / B_pc, q in C_gen; view totals unchanged
+        p_b, q_c = (float(x) for x in args.ac_mix.split(","))
+        listed_answer = queries.official_key.isin(set(pd.read_parquet(Path(args.ac_features) / "keys.parquet").key)).to_numpy()
+        view, w = queries.view.to_numpy(), weights_by_q.to_numpy().copy()
+        e_twin = queries.pc_only.to_numpy(bool) if "pc_only" in queries else np.zeros(len(queries), bool)
+        for name, share in (("B", p_b), ("B_pc", p_b), ("C_gen", q_c)):
+            m = (view == name) & ~e_twin
+            a, o = m & listed_answer, m & ~listed_answer
+            total = w[m].sum()
+            if w[a].sum() > 0 and w[o].sum() > 0:
+                w[a] *= share * total / w[a].sum()
+                w[o] *= (1 - share) * total / w[o].sum()
+        weights_by_q = pd.Series(w, index=weights_by_q.index)
+        log(f"AnalytiCon mix: listed answers' share of the training weight B {p_b}, B_pc {p_b}, C_gen {q_c} (E twins and view totals unchanged)")
     if args.popularity_weights:   # popularity-matched class-2/3 weights, renormalised within each view
         w_pop = pd.read_parquet(m1_run / "answer_popularity.parquet").set_index("qidx").w_pop
         factor = w_pop.reindex(queries.qidx_base).fillna(1.0).to_numpy()
