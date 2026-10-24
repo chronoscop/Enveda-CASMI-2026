@@ -110,9 +110,40 @@ def ranker_scores(model, features, used):
     return np.mean([m.predict(features[used]) for m in models], axis=0)
 
 
+def max_tanimoto(fp, ref, chunk=400):
+    """Largest Tanimoto similarity of each packed fingerprint (uint8 [n, bytes]) to the reference ones (uint8 [m, bytes])."""
+    out = np.zeros(len(fp))
+    if not len(fp) or not len(ref):
+        return out
+    q_all = np.ascontiguousarray(fp).view(np.uint64)
+    r = np.ascontiguousarray(ref).view(np.uint64)
+    r_bits = np.bitwise_count(r).sum(axis=1).astype(np.int32)
+    for s in range(0, len(q_all), chunk):
+        q = q_all[s:s + chunk]
+        inter = np.bitwise_count(q[:, None, :] & r[None, :, :]).sum(axis=2).astype(np.int32)
+        union = np.bitwise_count(q).sum(axis=1).astype(np.int32)[:, None] + r_bits[None, :] - inter
+        out[s:s + len(q)] = (inter / np.maximum(union, 1)).max(axis=1)
+    return out
+
+
+def analyticon_prior(pool_keys, ext_pool, ext_ecfp, keys, beta_pool, beta_gen, tau):
+    """Additive M3 score per extended id (2026-10-24, docs/experiments.md 02:48 UTC; the CV's scripts/probes/ac_prior_runs.py):
+    beta_pool for a pool structure whose official key is in COCONUT's 'AnalytiCon Discovery NPs' collection (keys: InChIKey14),
+    beta_gen for a generated structure (ext_pool.generated) whose nearest such pool structure has ECFP4 Tanimoto >= tau; PubChem
+    structures get none. pool_keys: the pool's official keys (the first len(pool_keys) extended ids)."""
+    prior = np.zeros(len(ext_pool))
+    in_ac = pd.Series(np.asarray(pool_keys, dtype=object)).isin(set(keys)).to_numpy()
+    prior[:len(in_ac)] = beta_pool * in_ac
+    gen = np.flatnonzero(ext_pool.generated.to_numpy() == 1) if "generated" in ext_pool else np.zeros(0, np.int64)
+    if beta_gen and len(gen) and in_ac.any():
+        ecfp = np.asarray(ext_ecfp)
+        prior[gen] += beta_gen * (max_tanimoto(ecfp[gen], ecfp[np.flatnonzero(in_ac)]) >= tau)
+    return prior
+
+
 def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward=None, forward2=None, popularity=None,
               fragments=None, reference=None, x3=False, forward3=None, family=None, structure_prior=None, workers=1,
-              ref_mismatch=0.0, veto=0.0):
+              ref_mismatch=0.0, veto=0.0, prior=None):
     """Ranked pool ids per query (list aligned with queries.qidx) and the feature table. forward / forward2: (ll, cosine)
     arrays aligned with candidates (models/forward.py ForwardScorer) when the ranker uses FORWARD_FEATURES (fwd_*) /
     the second forward model's gfwd_* features; popularity: [len(candidates), 3] PubChem counts (POPULARITY_FEATURES);
@@ -122,7 +153,8 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward
     candidates (FAMILY_FEATURES); structure_prior: NP-likeness of each candidate's structure (chem/np_likeness.py) for
     STRUCTURE_PRIOR_FEATURES; workers: processes for the analog features (build_features; same values as one process);
     ref_mismatch: the threshold of train_m3.py --ref-mismatch (features.add_ref_mismatch; 0 = not used); veto: the post-hoc
-    veto's threshold (features.posthoc_veto_mask: those candidates go below all others; 0 = no veto)."""
+    veto's threshold (features.posthoc_veto_mask: those candidates go below all others; 0 = no veto); prior: an additive score
+    per (extended) pool id, e.g. analyticon_prior(), added before the veto."""
     features = build_features(queries, candidates, analogs, pool, ecfp, m2, log=lambda *a, **k: None, workers=workers)
     if forward is not None:
         add_forward_features(features, *forward)
@@ -151,6 +183,8 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward
     if any(name.startswith("cons_") for name in used):   # candidate consensus (CONSENSUS_FEATURES), from the tables at hand
         add_consensus_features(features, np.asarray(ecfp))
     scores = ranker_scores(model, features, used)
+    if prior is not None:
+        scores = scores + np.asarray(prior)[features.pool_id.to_numpy(np.int64)]
     if veto:
         scores = np.where(posthoc_veto_mask(reference, veto), scores - 1e6, scores)
     order = np.lexsort((features.pool_id.to_numpy(), features.mass_ppm.to_numpy(), -scores, features.qidx.to_numpy()))

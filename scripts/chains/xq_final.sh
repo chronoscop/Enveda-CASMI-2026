@@ -1,6 +1,6 @@
 #!/bin/bash
 # Final (all-data) rankers of the extra-query arm (runs/logs/xq_full_runs.txt) for the hot-side final-fusion candidate "v25 with the
-# extra-query rankers in its low branch" (docs/roadmap.md; docs/experiments.md 2026-10-24 09:30 UTC). Same arguments and seeds as the CV
+# extra-query rankers in its low branch" (docs/roadmap.md; docs/experiments.md 2026-10-24 01:20 UTC). Same arguments and seeds as the CV
 # runs with --reuse-m3 <cv run> --final (only the all-data model is fitted), one seed at a time: each needs ~142 GB.
 cd /root/Enveda-CASMI-2026 || exit 1
 source .venv/bin/activate

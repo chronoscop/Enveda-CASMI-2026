@@ -1,8 +1,21 @@
-# 交接：当前状态与下一步（最新：2026-10-20 04:30 UTC = 亚利桑那 10-19 21:30，见第 0 节开头）
+# 交接：当前状态与下一步（最新：2026-10-24 03:20 UTC = 亚利桑那 10-23 20:20，见第 0 节开头）
 
 新会话先读：`CLAUDE.md` → 本文 → `docs/experiments.md`（全部实验数字）→ `docs/plan.md`（重点 §5、§9），以及 Claude 的记忆目录。用户在亚利桑那（UTC−7，无夏令时），日志和 pod 用 UTC。
 
 ## 0. 最新状态（2026-10-14 23:30 UTC = 亚利桑那 16:30；先读这一节，下面各节是此前的记录）
+
+**2026-10-23 20:20（亚利桑那）——最新（compact 后先读这段，再读 18:30 那段与 `docs/roadmap.md` 第〇节）**
+- **AnalytiCon 名单**（`docs/enveda_sources_2026-10-23.md` 第五节）：COCONUT 完整版（`/root/ext/coconut_full_2026-10/`）的 collections 列里有 'AnalytiCon Discovery NPs'，3,700 个键，资产在 `artifacts/analyticon_keys/ca7619f085d3827d`，由 `scripts/build_analyticon_keys.py` 生成。np 示例 42% 在名单上，公开谱库只有 8–23%。用户 10-23 晚同意按"测试来自 AnalytiCon"做热门那份。合规：这是 COCONUT 自己的列，不是供应商目录，也不新增结构。
+- **名单先验 (1, 1, 0.6) 过了登记判据**（experiments.md 10-24 02:48 UTC；第一次 (2, 1, 0.6) 在 12 格上差一点，见 02:40 行）：
+  - 做法：低支事后加分，池内名单分子 +1，生成候选的最近名单结构 Tanimoto ≥ 0.6 再 +1。
+  - CV（三种子伪运行对 v25）：假设成立 +0.004..+0.012，下界全 > 0；不成立 +0.0007。
+  - 结论：进热门那份的最终候选，冷门那份不用。
+  - 代码：`ranker/inference.py`（analyticon_prior、max_tanimoto、`m3_orders(prior=)`）、`submission/v3.py`（读 config 的 m3.ac_prior）、`export_bundle.py --ac-prior`；测试 `tests/test_analyticon_prior.py`；推理端相似度与 CV 缓存逐个一致（2 万个）。
+  - bundle：`outputs/bundles/casmi-v3-s3tx-ac`（= v25 低支 + 先验，数据集 id chronoscop/casmi-v3-s3tx-ac，未上传），压测在跑（screen acpkg → `runs/logs/acp_package_chain.log`）。
+  - 11-23 融合时：先验可以加在任何热门低支上（s3tx 或 s3tq），按最终选的低支重做伪运行检查（`scripts/probes/ac_prior_runs.py` → `ac_lens.py` + `scenario_table.py`）。
+- **实验 C**（FragForward 训练按图 3d 超类加权）：λ 0.5 不过（16 类加权 +0.0073，线 +0.015）。按登记再跑一次 λ 0.8（screen clsw08，约 21:20 出 `runs/probes/clsw08_heldout.md`）；过不了就关。
+- **在跑 / 排队**：xqfinal 第 2 个种子 → xqpkg（额外题版打包）与 acw（排序器按 AnalytiCon 超类加权，三种子，判据见 experiments.md 10-24 02:00 UTC）。
+- 用户只做 push，回复用中文、要简短，用数学 / CS 的说法讲（不要日常比喻）。
 
 **2026-10-23 18:30（亚利桑那）——最新（compact 后先读这段，再读 `docs/roadmap.md` 第〇节与'最终融合候选清单'）**
 - **状态**：所有提分线都到顶。10-23 关掉：额外训练题（三种子主格 +0.0003，A_np −0.009）、min_data_in_leaf 50（−0.0002）、Fable 第三十一轮三个前提（等价类、负证据 R、按类枚举 C）。教训：第 0 折的小效应到全量缩水。

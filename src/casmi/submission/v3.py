@@ -518,16 +518,24 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                 structure_prior = np_scores_parallel(ext_smiles[uniq].tolist(), bundle / model_file if model_file else None,
                                                      workers=threads or available_cpus())[inverse]
                 timings["structure_prior_seconds"] = round(time.monotonic() - t_sp, 1)
+            prior = None
+            if config["m3"].get("ac_prior"):   # AnalytiCon-collection prior (docs/experiments.md 2026-10-24 02:48 UTC)
+                from ..ranker.inference import analyticon_prior
+                ac = config["m3"]["ac_prior"]
+                prior = analyticon_prior(pool.official_key.to_numpy(dtype=object), ext_pool, ext_ecfp,
+                                         pd.read_parquet(bundle / ac["keys"]).key.tolist(), ac["beta_pool"], ac["beta_gen"], ac["tau"])
             orders, _ = m3_orders(booster, config["m3"]["features"], queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, forward,
                                   forward2, popularity, fragments,
                                   reference_candidate_evidence(tables[1], merged) if use_reference else None, x3=config["m3"].get("x3", False),
                                   forward3=forward3, family=family, structure_prior=structure_prior, workers=threads or available_cpus(),
                                   ref_mismatch=config["m3"].get("ref_mismatch", 0.0),
-                                  veto=config["m3"].get("posthoc_veto", 0.0))
+                                  veto=config["m3"].get("posthoc_veto", 0.0), prior=prior)
             gen_count = len(generated) if generated is not None else None
             smiles = np.concatenate([smiles] + [e.output_smiles.to_numpy() for e in extra])
             keys = np.concatenate([keys] + [e.official_key.to_numpy() for e in extra])
         else:
+            if config["m3"].get("ac_prior"):
+                raise ValueError("the AnalytiCon prior is defined on the PubChem / generation path only")
             forward = None
             if "forward" in config:
                 t_fwd = time.monotonic()

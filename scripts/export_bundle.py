@@ -63,6 +63,10 @@ def main():
     parser.add_argument("--m3-blend-weight", type=float, default=0.5, help="weight of the --m3-run group in the blend")
     parser.add_argument("--posthoc-veto", type=float, default=0.0, help="post-hoc veto threshold (ranker.features.posthoc_veto_mask; "
                         "0 = none): pool candidates whose same-family references all stay below it go below every other candidate")
+    parser.add_argument("--ac-prior", help="beta_pool,beta_gen,tau of the AnalytiCon-collection prior (ranker.inference.analyticon_prior; "
+                        "docs/experiments.md 2026-10-24 02:48 UTC: 1,1,0.6): the hot-side bundle's low branch only")
+    parser.add_argument("--ac-keys", default="artifacts/analyticon_keys/ca7619f085d3827d",
+                        help="scripts/build_analyticon_keys.py asset (keys.parquet, manifest.json) shipped with --ac-prior")
     parser.add_argument("--m3-extra", help="more final rankers of the same configuration (other seeds), comma separated: the "
                         "submission averages the rankers' scores")
     parser.add_argument("--forward2-final", help="the second forward model's all-data run when the M3 run used two (gfwd_*)")
@@ -151,6 +155,14 @@ def main():
                                              "ref_mismatch": float(m3_config.get("ref_mismatch", 0.0)), "posthoc_veto": float(args.posthoc_veto),
                                              "run": str(m3_run),
                                              "best_iterations": m3_report.get("best_iterations")}})
+            if args.ac_prior:   # AnalytiCon-collection prior: COCONUT's collection keys ship along
+                from casmi.chem.pubchem_blocks import file_sha256
+                beta_pool, beta_gen, tau = (float(x) for x in args.ac_prior.split(","))
+                keys_dir = Path(args.ac_keys)
+                shutil.copyfile(keys_dir / "keys.parquet", out / "analyticon_keys.parquet")
+                m1["m3"]["ac_prior"] = {"beta_pool": beta_pool, "beta_gen": beta_gen, "tau": tau, "keys": "analyticon_keys.parquet",
+                                        "sha256": file_sha256(out / "analyticon_keys.parquet"),
+                                        "manifest": json.loads((keys_dir / "manifest.json").read_text(encoding="utf-8"))}
             if any(f.startswith("sp_") for f in m3_config["features"]):   # NP-likeness structure prior: the scorer's model ships along
                 import gzip
                 import rdkit

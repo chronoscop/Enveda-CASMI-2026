@@ -28,6 +28,7 @@ import math
 import multiprocessing
 from pathlib import Path
 import pickle
+import sys
 import time
 
 import numpy as np
@@ -161,6 +162,10 @@ def main():
                         "and third cuts (chem/fragments.fragment_sets, 2026-10-17)")
     parser.add_argument("--dev-max", type=int, default=5000)
     parser.add_argument("--dev-decoys", type=int, default=49)
+    parser.add_argument("--class-weight", type=float, default=0.0, help="lambda in [0, 1] (2026-10-24): weight a training spectrum's "
+                        "log-likelihood by lambda * target/train share + (1 - lambda) when its structure is in the 16 NPClassifier superclasses of "
+                        "the MS2Mol preprint's Figure 3d (Enveda's AnalytiCon natural products; scripts/probes/analyticon_view.py), 1 - lambda "
+                        "otherwise; weights normalised to mean 1 over the training rows")
     parser.add_argument("--max-steps", type=int, default=0)
     parser.add_argument("--log-steps", type=int, default=500)
     parser.add_argument("--workers", type=int, default=max(1, available_cpus() - 2), help="processes that enumerate the pieces")
@@ -443,6 +448,23 @@ def main():
         history.append({"epoch": -1, **evaluate()})
         print(f"untrained: {report(history[-1])}; evaluation {time.monotonic() - t:.0f} s", flush=True)
     train_t = torch.as_tensor(train_idx, device=device)
+    row_weight = None
+    if args.class_weight:   # the test's natural-product class mix (MS2Mol preprint, Fig. 3d) in the training loss
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "probes"))
+        from analyticon_view import TARGET, superclass_map
+        target = pd.Series(TARGET, dtype=float)
+        target /= target.sum()
+        sc = superclass_map().reindex(pool.official_key.to_numpy()[structure[train_idx]]).to_numpy(dtype=object)
+        inside = pd.Series(sc).isin(target.index).to_numpy()
+        share = pd.Series(np.ones(int(inside.sum()))).groupby(sc[inside]).sum()
+        share /= share.sum()
+        w = np.full(len(train_idx), 1.0 - args.class_weight)
+        w[inside] = args.class_weight * target.reindex(sc[inside]).to_numpy() / share.reindex(sc[inside]).to_numpy() + (1.0 - args.class_weight)
+        w /= w.mean()
+        row_weight = torch.zeros(len(rows), device=device)
+        row_weight[torch.as_tensor(train_idx, device=device)] = torch.as_tensor(w, device=device, dtype=torch.float32)
+        print(f"class weights (lambda {args.class_weight}): {inside.mean():.3f} of the training rows in the 16 superclasses carry "
+              f"{w[inside].sum() / w.sum():.3f} of the weight", flush=True)
     for epoch in range(start_epoch, args.epochs):
         t = time.monotonic()
         order = train_t[torch.randperm(len(train_t), device=device)]
@@ -459,7 +481,11 @@ def main():
                 loss = -ll.mean() + args.listwise * torch.nn.functional.cross_entropy(logits, torch.zeros(len(b), dtype=torch.long, device=device))
             else:
                 ll, null = log_likelihood(b)
-                loss = -ll.mean()
+                if row_weight is None:
+                    loss = -ll.mean()
+                else:
+                    wb = row_weight[b].reshape(ll.shape)
+                    loss = -(ll * wb).sum() / wb.sum().clamp_min(1e-12)
             opt.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
