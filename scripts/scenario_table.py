@@ -21,7 +21,7 @@ Composite(S, w, alpha) = f1·A_1(alpha) + f2pool·B_all_w + f2pc·B_pc_all_w + f
 must rank the same queries; every difference is paired with a 95% bootstrap CI over leakage components shared by all terms.
 Reported: the 12 (24 with A_x) composite differences; per view and weighting the two MRRs, their difference, the share of
 answers among the candidates and the MRR of those (recall and ranking apart); monitor views; and the adoption checks:
-  main cell S1 x dm at alpha 0 (dpm until 2026-10-16; review section 33): difference > 0 with the CI above 0 (or >= +0.005);
+  main cell S1 x the mean of dm and dpm at alpha 0 (2026-10-24; S1 x dm 10-16..10-24, dpm before): difference > 0 with the CI above 0 (or >= +0.005);
   every cell: CI lower bound >= -0.003 (the dpm cells >= -0.01)
   (alpha 0 and alpha 0.8 listed apart);  A_np: CI lower bound >= -0.01;  leak flag: C_gen's in-list MRR above B_pc's.
 Also reported, never in the checks (2026-10-24): AnalytiCon-style weightings AC, ACdm, ACdpm of the class-2/3 views — each view's
@@ -47,8 +47,9 @@ SHARES_AX = {"S1": (0.20, 0.25, 0.25, 0.30), "S2": (0.20, 0.45, 0.05, 0.30), "S3
 WEIGHTINGS = ("raw", "dm", "dpm", "dmc")
 AC_WEIGHTINGS = ("AC", "ACdm", "ACdpm")   # reported only (2026-10-24): the AnalytiCon superclass mix on top of raw / dm / dpm
 VIEWS = ("B", "B_pc", "C_gen")
-MAIN = ("S1", "dm")   # since 2026-10-16 (review section 33): the test's class-2 answers look like Enveda's library (deposit
-                      # counts ~80 after discounting the public-spectra bias), not like random COCONUT (8); dpm is a monitor cell
+MAIN = ("S1", "mix")  # 2026-10-24: the mean of the dm and dpm composites -- the world-probe rule of 2026-10-17 (the whole test sits between
+                      # the hot and the cold calibration; the public part is cold, the private part hotter), which the code had not followed
+                      # (S1 x dm since 2026-10-16; dpm before that)
 DPM_FLOOR = -0.01     # the dpm cells' CI lower bound may go down to this (a cold-test world, P ~0.3); the other cells -0.003
 
 
@@ -192,6 +193,25 @@ def main():
 
     rows, cells = table({**SHARES, **extra}, 0.0)
     lines += rows
+
+    def main_terms(shares, class3=None):
+        """(coefficient, view, weighting) of a main cell: MAIN[1], or for 'mix' half the dm and half the dpm composite (class 3 keeps
+        class3 = (view, weighting) when given)."""
+        f1, f2a, f2b, f3 = shares
+        ws = ("dm", "dpm") if MAIN[1] == "mix" else (MAIN[1],)
+        terms = [(f1, "A_np", "raw")]
+        for w in ws:
+            k = 1.0 / len(ws)
+            terms += [(k * f2a, "B", w), (k * f2b, "B_pc", w), (k * f3, *(class3 or ("C_gen", w)))]
+        return terms
+    if MAIN[1] == "mix":   # the main composite cell (S1, the mean of dm and dpm)
+        point, boot = 0.0, 0.0
+        for coefficient, name, weighting in main_terms(SHARES[MAIN[0]]):
+            p, d = difference(name, weighting)
+            point, boot = point + coefficient * p, boot + coefficient * d
+        lo, hi = interval(boot)
+        cells[MAIN] = (point, lo, hi)
+        lines.append(f"| {MAIN[0]} mean of dm and dpm (the main cell) | {point:+.4f} ({lo:+.4f}..{hi:+.4f}) |")
     cells_ax = {}
     if paired_twins:
         rows, cells_ax = table(SHARES_AX, ALPHA)
@@ -224,9 +244,8 @@ def main():
     main_cells = {}
     lines += ["", f"| main cell: A_np, B and B_pc {MAIN[1]}, C_gen on the 0-record answers | difference (95% CI) |", "|---|---|"]
     for s_name in ("S1", "S3"):
-        f1, f2a, f2b, f3 = SHARES[s_name]
         point, boot = 0.0, 0.0
-        for coefficient, name, weighting in ((f1, "A_np", "raw"), (f2a, "B", MAIN[1]), (f2b, "B_pc", MAIN[1]), (f3, "C_gen_novel", "dm")):
+        for coefficient, name, weighting in main_terms(SHARES[s_name], ("C_gen_novel", "dm")):
             d_point, d_boot = difference(name, weighting)
             point, boot = point + coefficient * d_point, boot + coefficient * d_boot
         lo, hi = interval(boot)
@@ -235,9 +254,8 @@ def main():
     # Ranker seed noise (2026-10-13: a seed change alone moved the main cell by 0.003, outside the component CI): each run's own
     # main-cell level, the spread within each side, and intervals widened by sigma_seed^2 (1/k_new + 1/k_base) (review round 14).
     def level(rr, shares):
-        f1, f2a, f2b, f3 = shares
         total = 0.0
-        for coefficient, name, weighting in ((f1, "A_np", "raw"), (f2a, "B", MAIN[1]), (f2b, "B_pc", MAIN[1]), (f3, "C_gen_novel", "dm")):
+        for coefficient, name, weighting in main_terms(shares, ("C_gen_novel", "dm")):
             mask = masks[name] if name in masks else novel[name]
             w = ones if weighting == "raw" else weights[weighting]
             total += coefficient * float((rr * w)[mask].sum() / max(w[mask].sum(), 1e-12))
