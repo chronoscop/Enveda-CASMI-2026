@@ -7,6 +7,7 @@
 **2026-10-24 13:55（亚利桑那）——最新（compact 后先读这段，再读下面 12:30 的收尾段）**
 - **FragForward 两种子，热门侧：不过 → 关**（experiments.md 10-24 20:45 UTC 行）：读法 ① 过（dpm、RELdpm 下界 > 0），② 不过：A_np −0.0099（−0.0176..），三个种子都低于基线；事后套上提交构造仍 −0.0060（−0.0126..）。热门最终继续单种子 FragForward，`ffwd2_package.sh SIDE=hot` 不做。
 - **后面两条链已按判定重排**（20:50 / 20:55 UTC 行，事先修订）：热门侧 GNN arm 撤掉（19:57 的依据引错：10-13 GNN 两种子是 −0.0018）；冷门侧只在 ffwd2cold 过时跑 gnn2cold。tune 各侧用判定后的现行特征。判定由 `scripts/probes/arm_verdict.py <arm>` 自动读表（PASS / FAIL / MISSING）。
+- **额外题关**（22:05 UTC 行）：作热门融合第三成员 dm +0.0012 但 A_np −0.0059（−0.0144..）不过 → 不进最终，casmi-v3-s3tq 不用。
 - **输出层融合**（21:38 UTC 行）：目标函数融合（ens3 xendcg + ens3 LambdaRank，z 0.5）过 → **热门低支采用**（+0.001；set3tss 的 final.txt 已有，C 阶段 `export_bundle --m3-blend`）；调参确认时对'融合'比（`scripts/probes/group_blend.py` 组装调参后的 xendcg ×3 + LambdaRank ×3）。热冷融合 ens3 口径：最终两份'热 + 融合'最坏遗憾 0.0021 对'热 + 冷' 0.0026，C 阶段用门控构造重算。比较输出层融合一律按同等模型数（每方三种子平均后再 z）。
 - **种子集成饱和**（21:00 UTC 行）：2 种子对 1 +0.0009，3 对 2 −0.0005 → 不做 6 个种子，提交保持 3 个最终排序器。
 - **队列**：CPU ffwd2arms（冷门种子 0 起于 13:42，约 17:40 完）→ gnn2arms（只在 ffwd2cold 过时跑冷门三种子，约 3.75 h）→ tune（热 → 冷，各约 5 h）。GPU：gnnfin1（GNN 种子 1 最终模型）。冷门过了就在 CPU 空档跑 `SIDE=cold bash scripts/chains/ffwd2_package.sh`。
@@ -25,7 +26,6 @@
   - **B 集成**：~~每边 6 个排序器种子~~（种子曲线已平，不做；experiments.md 10-24 21:00 UTC）；多配置（xendcg + LambdaRank、有无额外题、冷热融合）分数标准化加权，权重在 OOF / 嵌套 dev 上定，不看公榜；混合尺子 + 各边尺子验证。
   - **C 最终两份**：一热一冷（或融合版），打包、等价检查、压测、Kaggle 完整跑。
   - **D 交付材料**（用户指导）→ 停 L40。
-  - 额外题只放热门那份（dm +0.0013），等价检查没跑完（`scripts/chains/xq_eq_rerun.sh`）。
 - **队列（10-24 13:30 亚利桑那）**：CPU ffwd2arms（热门第 3 种子 → 冷门三种子）→ gnn2arms（判据 experiments.md 10-24 19:57 UTC）→ tune（A2，判据 20:26 UTC；输入导出 + `ranker_params.py` 25 组，第 0 折）。GPU：gnnfin1（GNN 种子 1 最终模型）。GNN 平均分数 `runs/fwdcv_20261024T202422Z`、FragForward 平均 `runs/fwdcv_20261024T165349Z`（都已核对）。A2 之后：按选择规则取胜者做五折三种子确认 → B 集成。
 - **资源纪律**：CPU 用量看 cgroup cpuacct.usage（`/proc/loadavg` 是宿主机的）；单个任务给 20–25 个 worker；吃内存的任务（train_m3 约 45–140 GB、forward_cv、等价检查、压测）不叠跑。
 - push 待用户做（最新 f9bf422 之后）。
