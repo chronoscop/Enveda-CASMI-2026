@@ -6,7 +6,8 @@
 
 **2026-10-24 17:22（亚利桑那）——最新（compact 后先读这段）：用户出门，全权；夜里的链**
 - 今天（10-24 下午）定下的：热门低支 = 两目标融合（ens3 xendcg + ens3 LambdaRank，查询内 z 0.5 / 0.5，+0.0011，已采纳）；种子集成到 3 个饱和；额外题关；RRF 算子否定；热冷融合是第二份的首选（最坏遗憾 0.0021 对 0.0026）。比较输出层融合一律按同等模型数（`scripts/probes/group_blend.py`）。
-- **链（screen）**：ffwd2arms（冷门 FragForward 两种子，判定约 17:35）→ gnn2arms（冷门过才跑）；tunehot（热门调参 25 组，nice，约 20:30 完）→ tuneobj（第 0 折加 LambdaRank / binary 目标 + `config_blend.py`）→ tunehf（前 3 复跑 → `tune_select.py` 选胜者 → 有胜者跑五折三种子全量 + 融合对比表）；tune（冷门调参：导出 + 25 组，等热门调参完）→ tunecf（冷门的前 3 复跑 → 胜者 → 全量）。判据都在 experiments.md 10-24 20:26、10-25 00:10 / 00:22 UTC 行。
+- **18:02 冷门 FragForward 两种子：不过（A_np −0.0060，下界 −0.0128；读法全正 +0.003）→ 两侧都关，GNN arm 不跑**；'全正只伤 A_np'是否另定规则 = 留给用户的问题。nice 在这台 pod 上不起作用（cgroup 配额整体限流），两任务按线程数分 CPU；冷门调参 18:06 已和热门调参并行开跑。
+- **链（screen）**：tunehot（热门调参 25 组，nice，约 20:30 完）→ tuneobj（第 0 折加 LambdaRank / binary 目标 + `config_blend.py`）→ tunehf（前 3 复跑 → `tune_select.py` 选胜者 → 有胜者跑五折三种子全量 + 融合对比表）；tune（冷门调参：导出 + 25 组，等热门调参完）→ tunecf（冷门的前 3 复跑 → 胜者 → 全量）。判据都在 experiments.md 10-24 20:26、10-25 00:10 / 00:22 UTC 行。
 - 早上要做：读各链结果，按登记判据定；然后 C 阶段（门控构造下定最终两份 → 导出 → 等价检查 → 干跑 / 压测 → Kaggle）。
 
 **2026-10-24 13:55（亚利桑那）**
