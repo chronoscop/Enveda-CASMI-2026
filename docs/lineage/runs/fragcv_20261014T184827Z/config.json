@@ -1,0 +1,10 @@
+{
+  "pubchem_run": "/root/Enveda-CASMI-2026/runs/pcx_20261014T172314Z",
+  "generated_run": "runs/gen_20261012T182146Z",
+  "m1_run": "runs/m1_20261011T042236Z",
+  "max_queries": 0,
+  "base": "runs/fragcv_20261013T022949Z",
+  "git_commit": "da1091bfb27befa5eede77e5912ecc5dbb7ae526",
+  "git_dirty": true,
+  "git_diff_sha256": "722fa0edea9563dd"
+}

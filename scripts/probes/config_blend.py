@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Configuration ensembles from the tuning arms (wrap-up B, 2026-10-24/25; docs/experiments.md 2026-10-24 21:17 and 2026-10-25 00:10 UTC):
+"""Configuration ensembles from the tuning arms (2026-10-24/25):
 scripts/probes/ranker_params.py --save-scores keeps every arm's predictions on the held-out fold. This blends arms the way the submission
 blends rankers (casmi.ranker.inference.ranker_scores: each member's score standardised within the query, then averaged) and reports, per
 view (raw / dm / dpm, 95% component bootstrap, as ranker_params.py reports its arms):

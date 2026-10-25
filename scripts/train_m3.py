@@ -69,7 +69,7 @@ def query_weights(queries, pi=0.0, density=None, f3=0.0, a_np_share=None, e_shar
     label used only for the weight; default: equal per query, about 10%). E twins (pc_only, cv/design.py role class
     E: timsTOF class-2 queries whose answer is not in COCONUT) get e_share of the B_pc and C_gen weights, equal per
     query; their base B instances get no weight (a test molecule like them would not be in our pool). units (per query, default 1):
-    within a view the weights go in proportion to them instead of equally (extra training queries, docs/extra_queries.md: 1 / the
+    within a view the weights go in proportion to them instead of equally (extra training queries: 1 / the
     number of the structure's instances in the view, so a structure keeps its weight however many bundles it has)."""
     view = queries.view.to_numpy()
     u = np.ones(len(queries)) if units is None else np.asarray(units, np.float64)
@@ -298,7 +298,7 @@ def main():
     parser.add_argument("--rounds", type=int, default=3000)
     parser.add_argument("--final", action="store_true")
     parser.add_argument("--seed", type=int, default=None, help="LightGBM seed (default: PARAMS'); paired comparisons average "
-                        "three ranker seeds per side (external review round 12: the seed noise of one ranker is about 0.007)")
+                        "three ranker seeds per side (the seed noise of one ranker is about 0.007)")
     parser.add_argument("--sample-queries", type=int, default=0, help="random subset of queries (smoke tests; no cache)")
     parser.add_argument("--save-oof", action="store_true", help="also write oof.parquet: every candidate's out-of-fold score, keyed as "
                         "forward_cv.py keys its scores (base query, source, id), for stacking probes (scripts/probes/stack_probe.py)")
@@ -803,7 +803,7 @@ def main():
         log(f"Density weights: class-2 queries with weight > 0: {(density > 0).sum():,}; effective n in view B "
             f"{density[queries.view.eq('B').to_numpy()].sum() ** 2 / max((density[queries.view.eq('B').to_numpy()] ** 2).sum(), 1e-12):,.0f}")
     units, extra_q = None, np.zeros(len(queries), bool)
-    if "extra_of" in queries and queries.extra_of.notna().any():   # extra training queries (docs/extra_queries.md)
+    if "extra_of" in queries and queries.extra_of.notna().any():   # extra training queries
         extra_q = queries.extra_of.notna().to_numpy()
         root = np.where(extra_q, queries.extra_of.to_numpy(dtype=object), queries.query_id.to_numpy(dtype=object))
         n_s = pd.Series(np.ones(len(queries))).groupby([queries.view.to_numpy(dtype=object), root]).transform("size").to_numpy()
@@ -885,7 +885,7 @@ def main():
         log(f"Ranker inputs ({len(used)} features, {len(features):,} rows) dumped to {args.dump_ranker_inputs}")
         return
     # What the report needs from the candidate tables is taken here and the tables are released before training: with
-    # generated candidates at full size they hold as much memory as the feature table (50 GB limit, docs/runpod.md).
+    # generated candidates at full size they hold as much memory as the feature table (tens of GB).
     covered, pc_answer_rank, ax_library_rank = None, None, None
     n_structures = len(structures) if pc_run is not None else 0
     if pc_run is not None:

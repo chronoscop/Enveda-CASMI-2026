@@ -3,7 +3,7 @@
 'AnalytiCon Discovery NPs' collection do, if the test's structures come from Enveda's natural-product library (bought from
 AnalytiCon Discovery, MS2Mol preprint section 4.1.1)?
 
-[证据] behind it: 105 of the 250 enveda-np-examples structures (0.42) are in that collection, against 0.10-0.23 of the COCONUT
+Evidence behind it: 105 of the 250 enveda-np-examples structures (0.42) are in that collection, against 0.10-0.23 of the COCONUT
 structures of the public libraries and 0.0077 of COCONUT.
 
 For the view instances of M3 runs (oof.parquet; the mean over the runs = seeds), the answer's rank after m3 + beta * AC, where AC = a
@@ -13,7 +13,7 @@ C_gen; E twins left out) and answer tag (AC / not AC): MRR@25 per beta (raw and 
 (class 1 0.16 as A_np with its measured AC share, B 0.17 with the AC share of its answers set to p, B_pc 0.15, C_gen 0.52 either as
 all its instances or as the twins of AC answers only: a class-3 answer that is a relative of collection structures).
 
-    python scripts/probes/ac_prior.py [--runs runs/m3_20261022T122216Z,..._2,..._3] [--coconut-full /root/ext/coconut_full_2026-10/coconut_csv-10-2026.zip]
+    python scripts/probes/ac_prior.py [--runs runs/m3_20261022T122216Z,..._2,..._3] [--coconut-full data/external/coconut_full/coconut_csv-10-2026.zip]
 
 Writes runs/probes/ac_prior.md and .parquet (per view instance: tag and reciprocal rank per beta).
 """
@@ -70,7 +70,7 @@ def reciprocal_ranks(run, ac_pool):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--runs", default="runs/m3_20261022T122216Z,runs/m3_20261022T122216Z_2,runs/m3_20261022T122216Z_3")
-    parser.add_argument("--coconut-full", default="/root/ext/coconut_full_2026-10/coconut_csv-10-2026.zip")
+    parser.add_argument("--coconut-full", default="data/external/coconut_full/coconut_csv-10-2026.zip")
     parser.add_argument("--out", default="runs/probes/ac_prior")
     args = parser.parse_args()
     runs = args.runs.split(",")

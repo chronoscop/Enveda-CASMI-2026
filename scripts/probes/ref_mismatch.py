@@ -1,6 +1,6 @@
 #!/usr/bin/env python
-"""Same-family reference mismatch as a candidate score for scripts/probes/stack_probe.py (docs/experiments.md 2026-10-18
-08:25 UTC, registered before the run).
+"""Same-family reference mismatch as a candidate score for scripts/probes/stack_probe.py (2026-10-18,
+registered before the run).
 
 v17 trains with X3 (ranker/features.py apply_x3): a candidate's own reference spectra from the query's instrument family
 are hidden from the ranker, because in the CV an answer never has them and the ranker would read 'has a same-family

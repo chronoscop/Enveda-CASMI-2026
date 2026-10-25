@@ -1,4 +1,4 @@
-"""PubChem compounds as candidate structures (channel 2c, docs/plan.md §3).
+"""PubChem compounds as candidate structures (the PubChem candidate channel).
 
 Class-2 molecules are in PubChem or COCONUT; the train ∪ COCONUT pool misses the PubChem-only ones. The
 index is built from PubChem's CID-Mass and CID-SMILES files (NCBI FTP, public domain) without RDKit:

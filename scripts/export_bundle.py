@@ -64,7 +64,7 @@ def main():
     parser.add_argument("--posthoc-veto", type=float, default=0.0, help="post-hoc veto threshold (ranker.features.posthoc_veto_mask; "
                         "0 = none): pool candidates whose same-family references all stay below it go below every other candidate")
     parser.add_argument("--ac-prior", help="beta_pool,beta_gen,tau of the AnalytiCon-collection prior (ranker.inference.analyticon_prior; "
-                        "docs/experiments.md 2026-10-24 02:48 UTC: 1,1,0.6): the hot-side bundle's low branch only")
+                        "2026-10-24: 1,1,0.6): the hot-side bundle's low branch only")
     parser.add_argument("--ac-keys", default="artifacts/analyticon_keys/ca7619f085d3827d",
                         help="scripts/build_analyticon_keys.py asset (keys.parquet, manifest.json) shipped with --ac-prior")
     parser.add_argument("--m3-extra", help="more final rankers of the same configuration (other seeds), comma separated: the "
@@ -75,7 +75,7 @@ def main():
                         "which the bundle records); its fold models must be byte-identical to the --prank run's")
     parser.add_argument("--forward3-extra", help="more FragForward all-data runs (other seeds, comma separated): the submission averages "
                         "the models' (ll, matched) per candidate, as scripts/average_forward_scores.py does for the CV scores (final-fusion "
-                        "candidate 'FragForward two-seed average', docs/experiments.md 2026-10-22 12:22 UTC)")
+                        "candidate 'FragForward two-seed average', 2026-10-22)")
     parser.add_argument("--forward3-final", help="the fragment-level forward model's all-data run (train_fragforward.py --fold -1) "
                         "when the M3 run used a third forward family (ffwd_*)")
     args = parser.parse_args()

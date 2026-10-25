@@ -1,0 +1,27 @@
+{
+  "m1_run": "runs/m1_20261011T042236Z",
+  "queries": 29473,
+  "rows": 1028103,
+  "max_abs_difference_from_s_lib": 0.0,
+  "share_with_references": {
+    "A_tims": {
+      "rows": 212760,
+      "same": 0.8327,
+      "cross": 0.1764
+    },
+    "B_tims": {
+      "rows": 292596,
+      "same": 0.8427,
+      "cross": 0.1655
+    },
+    "B_other": {
+      "rows": 522747,
+      "same": 0.2235,
+      "cross": 0.8507
+    }
+  },
+  "minutes": 4.8,
+  "git_commit": "e3d987b159157deb633b149cd8af9b7d7360d77c",
+  "git_dirty": true,
+  "git_diff_sha256": "7bd048a3159af221"
+}

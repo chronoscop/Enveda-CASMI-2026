@@ -1,4 +1,4 @@
-"""Peak-sequence transformer for spectrum -> fingerprint (M5, docs/plan.md §6): an alternative to the binned MLP.
+"""Peak-sequence transformer for spectrum -> fingerprint (M5): an alternative to the binned MLP.
 
 The MLP sees 1 Da bins, so the exact masses that tell isomers and formulas apart are lost. Here every peak
 is a token: Fourier features of its m/z and of its neutral loss (precursor m/z - m/z) at wavelengths from

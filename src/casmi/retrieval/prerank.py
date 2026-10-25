@@ -1,4 +1,4 @@
-"""Learned pre-ranking of generated candidates before the forward scorers (A1, docs/experiments.md 2026-10-18 18:20 UTC).
+"""Learned pre-ranking of generated candidates before the forward scorers (2026-10-18).
 
 One feature definition for the CV (scripts/prune_generated.py, cross-fitted) and the submission (the bundle's final model),
 so that both prune the same way: per generated row M2, the generator's fields (parent rank and similarity, number of

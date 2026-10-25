@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Parent lists for the class-3 generator from the learned parent ranker (review sections 20-23; scripts/probes/parent_ltr.py
+"""Parent lists for the class-3 generator from the learned parent ranker (scripts/probes/parent_ltr.py
 --feasibility measured it: verified parent in the top 100 for 0.373 of the novel answers, density-weighted, against 0.221).
 Features: the shift-aware FragForward scores and the others of parent_rank.py, plus parent_feasibility.py's counts.
 

@@ -3,7 +3,7 @@
 Every feature is fold-safe: library similarities, fold-library membership and analog lists come from
 the M1 stage-1 run (computed under each query's fold mask), M2 scores from the fold model trained
 without the query's fold. Source flags of pool structures (in_coconut, annotation level, ...) are not
-features (docs/plan.md §5.2): the CV's class composition would make them spurious.
+features: the CV's class composition would make them spurious.
 
 One source feature is used: pubchem = the candidate came from the PubChem channel (not in train ∪ COCONUT).
 Without it the ranker cannot express that, at equal evidence, a pool structure is far more likely to be a
@@ -40,7 +40,7 @@ GENERATED_FEATURES = ["generated", "gen_sim", "gen_rank", "gen_edit"]
 # answer's relatives in the pool each reach it by one edit, a wrong-site product usually comes from one parent: 68% of the
 # subset's generated B answers have more than one parent against 2.9% of all products (2026-10-14).
 GEN_PARENT_FEATURES = ["gen_parents"]
-# Family consensus for every source (train_m3.py --family; review section 26): the number of distinct parents of the query's
+# Family consensus for every source (train_m3.py --family): the number of distinct parents of the query's
 # generator that yield the candidate, whether it is generated or known (a pool or PubChem structure the parents reach), its
 # rank within the query and its gap to the query's highest count. Symmetric across sources: with gen_parents alone a pool
 # answer has 0 while its generated wrong-site siblings may have more.
@@ -63,7 +63,7 @@ POPULARITY_FEATURES = ["pop_sid", "pop_syn", "pop_pmid", "pop_gap", "pop_rank", 
 # pop_syn. Review section 33: the ranker learns which kind of PubChem presence marks a measured molecule.
 POPULARITY_SPLIT_FEATURES = ["pop_src", "pop_vbio", "pop_vend", "pop_lit", "pop_db", "pop_scr"]
 # A structure prior computed from each candidate's structure alone (allowed with safeguards since 2026-10-12: read on the B
-# and E views separately; review section 30): the RDKit natural-product-likeness score (Ertl et al. 2008, Contrib NP_Score).
+# and E views separately): the RDKit natural-product-likeness score (Ertl et al. 2008, Contrib NP_Score).
 STRUCTURE_PRIOR_FEATURES = ["sp_np", "sp_np_rank", "sp_np_gap"]
 ANALYTICON_FEATURES = ["ac_pool", "ac_near", "ac_q_n"]   # COCONUT's 'AnalytiCon Discovery NPs' collection (2026-10-24)
 # The ionization-mode prior (train_m3.py --ion-prior; scripts/build_ion_prior.py, since 2026-10-17): Enveda measures every
@@ -71,7 +71,7 @@ ANALYTICON_FEATURES = ["ac_pool", "ac_near", "ac_q_n"]   # COCONUT's 'AnalytiCon
 # (acids in negative mode, basic amines in positive). ion_ll is the log-likelihood of the query's observed pattern under the
 # candidate structure's predicted propensities; its gap and rank within the query; the negative / positive propensities.
 ION_FEATURES = ["ion_ll", "ion_gap", "ion_rank", "ion_pneg", "ion_ppos"]
-# The known-or-novel discriminator (review section 31, 1(b); scripts/probes/novelty_probe.py): the query-level probabilities
+# The known-or-novel discriminator (scripts/probes/novelty_probe.py): the query-level probabilities
 # that the answer is a pool, a PubChem or a generated candidate, and the probability of each row's own source.
 NOVELTY_FEATURES = ["nov_pool", "nov_pc", "nov_gen", "nov_own"]
 
@@ -86,14 +86,14 @@ FRAGMENT_FEATURES = ["msf_expl", "msf_npk", "msf_gap", "msf_rank", "msf_rank_src
 # the candidate's best library similarity split by whether the reference was measured on the query's instrument family
 # (s_lib is their maximum), log counts of such references, the consistency of the match over the bundle's spectra and over
 # the candidate's references, and the gaps to the query's best same-family / other-family similarity. Per-fold library
-# evidence (docs/plan.md §5.2): it tells the ranker on which similarity scale a match was made without a query-level
+# evidence: it tells the ranker on which similarity scale a match was made without a query-level
 # instrument flag, which the CV's class composition turns into a class prior (q_tims, experiments.md 2026-10-12).
 REFERENCE_FEATURES = ["ref_same", "ref_cross", "ref_n_same", "ref_n_cross", "ref_mean_q", "ref_mean_r", "ref_same_gap", "ref_cross_gap"]
 # Quality of the match (train_m3.py --match-features; retrieval.rank.MATCH_COLUMNS): the weakest of the bundle's spectra
 # (and its distance to the best), and for the candidate's best (spectrum, reference) pair the matched peaks, the matched
 # intensity shares of both sides and the reference's size. A class-1 answer with one or two reference spectra has a
 # middling similarity like a class-2 decoy's; these features let the ranker trust the similarity of a complete match
-# without trusting every candidate at that similarity (external review round 8, question 2).
+# without trusting every candidate at that similarity.
 MATCH_FEATURES = ["ref_min_q", "ref_range_q", "ref_matched", "ref_q_share", "ref_r_share", "ref_peaks"]
 
 
@@ -115,7 +115,7 @@ def add_reference_features(f, evidence):
     return f
 
 
-# X3 (train_m3.py --x3; external review rounds 6-7): the candidate's own reference spectra count as identity evidence only when
+# X3 (train_m3.py --x3): the candidate's own reference spectra count as identity evidence only when
 # they were measured on another instrument family than the query. In the CV an answer never has a same-family reference
 # (its whole source group is held out) while decoys do, so the ranker reads same-family evidence as a decoy's signature
 # and ranks an exact same-instrument copy far down (placeholder test: MRR 0.05-0.11). Same-family spectra still act
@@ -205,7 +205,7 @@ def add_consensus_features(f, ecfp, k=CONSENSUS_K):
     return f
 
 
-# With source-gating features (train_m3.py --source-features; external review round 7, probe A1): a listed class-3 answer that
+# With source-gating features (train_m3.py --source-features): a listed class-3 answer that
 # is beaten loses to a pool or PubChem candidate 95% of the time, so the ranker needs to compare the best known structure
 # with the best generated one, and to judge forward scores among structures the forward model was not trained on (a candidate
 # with library spectra is a training structure of the forward model and scores high on the spectrum of a near isomer).
@@ -339,7 +339,7 @@ def add_structure_prior_features(f, np_score):
 
 
 def add_analyticon_features(f, listed, near):
-    """Add ANALYTICON_FEATURES (docs/enveda_sources_2026-10-23.md section 5; docs/experiments.md 2026-10-24): ac_pool = the row is a pool
+    """Add ANALYTICON_FEATURES (2026-10-24): ac_pool = the row is a pool
     structure in COCONUT's 'AnalytiCon Discovery NPs' collection; ac_near = a generated row's ECFP4 Tanimoto to its nearest such pool
     structure (0 for the other rows); ac_q_n = the listed rows of the row's query (the context the ranker weighs them in)."""
     listed = np.asarray(listed, bool)

@@ -52,8 +52,8 @@ def main():
                         "popularity_split block; export_popularity_dataset.py --split-table)")
     parser.add_argument("--accelerator", default="none", choices=["none", "NvidiaTeslaT4"],
                         help="Kaggle machine shape; T4 runs M2 and the forward models on the GPU")
-    parser.add_argument("--probe", help="leaderboard probe (an experiment approved by the user, never a final submission; "
-                        'docs/experiments.md): JSON passed to run(probe=...), e.g. {"statistic": "world", "threshold": 25}; '
+    parser.add_argument("--probe", help="leaderboard probe (an experiment, never a final submission; "
+                        'JSON passed to run(probe=...), e.g. {"statistic": "world", "threshold": 25}; '
                         "give the probe its own --kernel-title and --out")
     parser.add_argument("--gated-low", help="query-gated submission (casmi.submission.gated, 2026-10-19): this bundle ranks the "
                         "molecules whose M1 best library similarity is below --gate, --bundle the others; both are attached")

@@ -42,7 +42,7 @@ EDITS = (
     Edit("sulfation", 79.95682, ("[OX2H1;!$(O-C=O):1]>>[O:1]S(=O)(=O)O",)),
 )
 
-# Second edit set (2026-10-13; external review round 13, template gap of scripts/probes/template_gap.py on the answers that
+# Second edit set (2026-10-13; template gap of scripts/probes/template_gap.py on the answers that
 # are absent from PubChem): the commonest differences to a close pool structure that no edit above makes. New names keep
 # the codes of the first set stable (retrieval/generation.EDIT_CODES); a generation channel opts in with edit_set = 2 (or 3).
 EXTRA_EDITS = (
@@ -63,7 +63,7 @@ EXTRA_EDITS = (
     Edit("carboxylation", 43.98983, ("[cH:1]>>[c:1]C(=O)O",)),
     Edit("decarboxylation", -43.98983, ("[#6:1]-[CX3](=O)-[OX2H1]>>[*:1]",)),
 )
-# Relaxed sites (2026-10-19, docs/experiments.md 07:45 UTC): of the truly new answers the second set misses, 0.08 (density-weighted)
+# Relaxed sites (2026-10-19): of the truly new answers the second set misses, 0.08 (density-weighted)
 # are one of its mass changes away from a close pool neighbour but at a site its templates exclude (aliphatic methyl, a CH2 in a
 # chain or ring, OH on any carbon, an ether O, ...). The same mass changes at every eligible atom or bond; the generator's learned
 # pruning (scripts/prune_generated.py) keeps the list length.

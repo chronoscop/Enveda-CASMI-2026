@@ -1,0 +1,26 @@
+{
+  "m1_run": "runs/m1_20261011T042236Z",
+  "m2_run": "runs/m2_20261011T051116Z",
+  "index_dir": "/root/Enveda-CASMI-2026/artifacts/pubchem_blocks/8b181373709bfcbe",
+  "channel": {
+    "k_m2": 100,
+    "k_g": 100,
+    "ppm": 10.0,
+    "max_window": 50000,
+    "k_f": 50,
+    "forward_max": 5000
+  },
+  "index_popularity": "",
+  "forward_models": {
+    "0": "/root/Enveda-CASMI-2026/runs/fwd_20261011T091325Z",
+    "1": "/root/Enveda-CASMI-2026/runs/fwd_20261011T092427Z",
+    "2": "/root/Enveda-CASMI-2026/runs/fwd_20261011T093613Z",
+    "3": "/root/Enveda-CASMI-2026/runs/fwd_20261011T094815Z",
+    "4": "/root/Enveda-CASMI-2026/runs/fwd_20261011T100125Z"
+  },
+  "chunk_size": 150,
+  "max_queries": 0,
+  "git_commit": "9752a58bf573b96c8a6835f02ddcfcf71e3bd2a4",
+  "git_dirty": false,
+  "git_diff_sha256": null
+}

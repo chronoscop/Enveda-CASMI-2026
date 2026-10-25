@@ -1,0 +1,21 @@
+{
+  "models": {
+    "0": "runs/fwd_20261011T091325Z",
+    "1": "runs/fwd_20261011T092427Z",
+    "2": "runs/fwd_20261011T093613Z",
+    "3": "runs/fwd_20261011T094815Z",
+    "4": "runs/fwd_20261011T100125Z"
+  },
+  "pubchem_run": "runs/pcx_20261014T172314Z",
+  "generated_run": "/root/Enveda-CASMI-2026/runs/gen_20261020T084817Z",
+  "folds": "",
+  "sample_queries": 0,
+  "shuffle_spectra": false,
+  "generated_queries": false,
+  "m1_run": "runs/m1_20261011T042236Z",
+  "max_queries": 0,
+  "base": "runs/fwdcv_20261015T082829Z",
+  "git_commit": "f33104724ac6a7f49e874c09c00412119f9e0810",
+  "git_dirty": false,
+  "git_diff_sha256": null
+}

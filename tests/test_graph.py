@@ -47,7 +47,9 @@ def test_masked_pretraining_feeds_fragforward():
     import sys
     from pathlib import Path
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-    from pretrain_encoder import CompactGraphs, MaskedPretrainer, flatten
+    import pytest
+    pretrain_encoder = pytest.importorskip("pretrain_encoder", reason="masked pretraining is an experimental script kept out of the repository")
+    CompactGraphs, MaskedPretrainer, flatten = pretrain_encoder.CompactGraphs, pretrain_encoder.MaskedPretrainer, pretrain_encoder.flatten
     from casmi.models.fragforward import FragForward
     graphs = [featurize(s) for s in ("CCO", "c1ccccc1O", "CC(=O)Nc1ccc(O)cc1", "OC1COC(O)C(O)C1O")]
     n_nodes, n_edges, atoms, edges, bonds = flatten(graphs)

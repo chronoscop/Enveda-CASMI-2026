@@ -6,7 +6,7 @@ spectra were in the library (view A_x of scripts/train_m3.py).
 
 The CV's class 1 (view A) is the 250 enveda-np-examples structures plus enveda-180; 213 of the 250 have more than 30
 reference spectra on other instruments, the best-covered natural products of the public libraries, where half of the
-structures have two spectra or fewer (external review round 7). A typical class-1 test molecule may have one or two
+structures have two spectra or fewer. A typical class-1 test molecule may have one or two
 reference spectra. The B queries offer thousands of natural products with their real reference counts: a B query masks
 its whole component, so here the answer's usable reference spectra measured on another instrument family than the query
 (known families only) are put back one query at a time, and retrieval.rank.Ranker.reference_evidence gives the answer's

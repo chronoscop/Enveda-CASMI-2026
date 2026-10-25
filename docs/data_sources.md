@@ -1,0 +1,34 @@
+# Data and model sources
+
+Everything the submitted models were trained on or look up at inference time, with its licence and its role. No NIST
+library, no proprietary instrument-vendor library and no model weights trained on either were used anywhere in the
+pipeline. Every neural network in the submission was trained from scratch on the competition's `train.parquet`.
+
+## Data
+
+| source | version / files | licence | used for |
+|---|---|---|---|
+| Competition data ([Kaggle](https://www.kaggle.com/competitions/enveda-CASMI26-molecule-id-mass-spectra/data)) | `train.parquet` (SHA256 `9423f90e…bcd98`), `test.parquet` (format placeholder), `sample_submission.csv` | competition rules (training data: a compilation of open spectral libraries; the hosts confirmed it counts as open source) | reference spectral library, training labels of every model, cross-validation queries |
+| [COCONUT](https://coconut.naturalproducts.net/) natural-product database | 2026-10 lite snapshot, `coconut_csv_lite-10-2026.zip` | CC0 | candidate pool (with the training structures: 709,867 structures) |
+| [PubChem](https://pubchem.ncbi.nlm.nih.gov/) | `Compound/Extras/CID-Mass.gz`, `CID-SMILES.gz` (downloaded 2026-10-08); `Compound/Extras/CID-InChI-Key.gz`, `Substance/Extras/SID-Map.gz` (2026-10-16), from `https://ftp.ncbi.nlm.nih.gov/pubchem/` | public domain (NCBI) | PubChem candidate channel (mass index of neutral single-component structures of C, H, N, O, P, S and halogens, 100–1,500 Da); popularity prior = number of depositions (SIDs) per structure, split by depositor type |
+
+## Models and weights
+
+| model | origin | licence | used for |
+|---|---|---|---|
+| Spectrum-to-fingerprint transformer (M2) | trained here (`scripts/train_m2.py`) on `train.parquet` | this repository | fingerprint similarity of candidates; PubChem window ranking |
+| MLP and GNN forward models | trained here (`scripts/train_forward.py`) on `train.parquet` peak annotations | this repository | predicted-spectrum match of every candidate |
+| FragForward (fragment-level forward model) | trained here (`scripts/train_fragforward.py`) | this repository | fragment-level likelihood of every candidate |
+| Parent ranker, generation pre-rankers, LightGBM rankers | trained here (`scripts/parent_lists.py`, `scripts/prune_generated.py`, `scripts/train_m3.py`) | this repository | class-3 generation and the final ranking |
+| NP-likeness fragment model `publicnp.model.gz` | shipped with RDKit (`rdkit/Contrib/NP_Score`; Ertl, Roggo and Schuffenhauer, J. Chem. Inf. Model. 48, 68, 2008) | BSD-3-Clause (RDKit) | NP-likeness feature of candidates |
+
+## Software
+
+Python 3.13 with RDKit 2026.3.3 (BSD-3-Clause), PyTorch 2.11 (BSD-3-Clause), LightGBM 4.7 (MIT), NumPy, pandas, PyArrow,
+numba and scikit-learn (BSD / Apache-2.0); exact versions in [`requirements.txt`](../requirements.txt). The
+official metric (`src/casmi/metric/official.py`) is a verbatim copy of the competition's v14 metric.
+
+## Lineage
+
+[`lineage/`](lineage/README.md) records, for each submitted bundle, every run and asset it was built from (configuration,
+producing script, git commit), so each model can be traced back to the sources above.

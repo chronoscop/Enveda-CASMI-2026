@@ -142,7 +142,7 @@ def analyticon_arrays(pool_keys, ext_pool, ext_ecfp, keys, near=True):
 
 
 def analyticon_prior(pool_keys, ext_pool, ext_ecfp, keys, beta_pool, beta_gen, tau):
-    """Additive M3 score per extended id (2026-10-24, docs/experiments.md 02:48 UTC; the CV's scripts/probes/ac_prior_runs.py):
+    """Additive M3 score per extended id (2026-10-24; the CV's scripts/probes/ac_prior_runs.py):
     beta_pool for a listed pool structure, beta_gen for a generated structure whose nearest listed pool structure has ECFP4
     Tanimoto >= tau (analyticon_arrays); PubChem structures get none."""
     listed, near = analyticon_arrays(pool_keys, ext_pool, ext_ecfp, keys, near=bool(beta_gen))

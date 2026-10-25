@@ -1,4 +1,4 @@
-"""Independent fold workers, one process per visible GPU (one A40 -> sequential folds).
+"""Independent fold workers, one process per visible GPU (one GPU -> sequential folds).
 
 The parent schedules processes, never data-parallel replicas. CUDA visibility is set
 before each child imports torch; shared peak/candidate caches are opened read-only.

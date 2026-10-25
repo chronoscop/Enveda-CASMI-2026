@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Ranker seed averaging (external review round 14): rank every query's candidates by the mean of several rankers'
+"""Ranker seed averaging: rank every query's candidates by the mean of several rankers'
 out-of-fold scores (train_m3.py --reuse-m3 ... --save-oof of each seed) and write a pseudo run whose results.parquet
 carries those ranks, for scripts/scenario_table.py against the single-seed runs.
 

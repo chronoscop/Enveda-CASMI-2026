@@ -1,4 +1,4 @@
-"""Fragment-level forward model (FragForward; external review rounds 9-13): a spectrum as a distribution over the
+"""Fragment-level forward model (FragForward): a spectrum as a distribution over the
 candidate's own fragments.
 
 The GrAFF-style models (models/forward.py) score a fixed vocabulary of product-ion and neutral-loss formulas, which is

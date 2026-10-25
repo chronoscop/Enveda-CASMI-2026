@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Verdict of a wrap-up arm under the registered criteria (docs/experiments.md 2026-10-24 15:01 / 19:57 UTC), read from the tables its chain
+"""Verdict of a wrap-up arm under the criteria registered before the arms ran (2026-10-24), read from the tables its chain
 wrote: (1) runs/logs/<name>_lens.log (scripts/probes/lens_rel.py): the dpm and RELdpm lower bounds of new - base both > 0; (2)
 runs/logs/<name>_vs_base.log (scripts/scenario_table.py): the 12-cell and the A_np checks pass. Prints PASS, FAIL or MISSING (a table absent,
 e.g. after a failed chain) and the reason on stderr.

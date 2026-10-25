@@ -1,8 +1,8 @@
 #!/usr/bin/env python
-"""Ranker parameter arms on one fold (2026-10-23; docs/experiments.md 00:2x UTC): the control of the learning curve
+"""Ranker parameter arms on one fold (2026-10-23): the control of the learning curve
 (scripts/probes/ranker_datasize.py: +0.0066 on classes 2-3 from half to all training queries). With min_data_in_leaf fixed in
 rows, half the data also means a more constrained tree; if a looser min_data_in_leaf at full data gains as much, the curve
-measured regularization, not information, and more training queries (docs/extra_queries.md) would be worth less.
+measured regularization, not information, and more training queries would be worth less.
 
 Same setting as ranker_datasize.py (the inputs train_m3.py dumped, train_m3.PARAMS, early stopping on the nested dev split,
 one fold held out, rank_xendcg with train_m3.XENDCG by default); every arm trains on all training rows and changes only the

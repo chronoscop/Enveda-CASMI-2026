@@ -68,7 +68,7 @@ def main():
     parser.add_argument("--beta-vendor", type=float, default=0.0)
     parser.add_argument("--gate", type=float, default=0.8, help="instances with s* at or above it keep rank_m3 (v25's high branch, "
                         "v17 + veto, takes them; 0 = boost every instance)")
-    parser.add_argument("--coconut-full", default="/root/ext/coconut_full_2026-10/coconut_csv-10-2026.zip")
+    parser.add_argument("--coconut-full", default="data/external/coconut_full/coconut_csv-10-2026.zip")
     args = parser.parse_args()
     keys = analyticon_keys(args.coconut_full)
     out_runs = []

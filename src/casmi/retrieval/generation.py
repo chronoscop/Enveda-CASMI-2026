@@ -49,7 +49,7 @@ class _Lru:
 
 def raw_record(smiles):
     """Stage 1 of the two-stage generation: a product as made, without tautomer canonicalization (76-97% of a product's
-    record time, docs/experiments.md 2026-10-20 05:20 UTC): the InChIKey14 of that form (raw_key: the official key whenever
+    record time, 2026-10-20): the InChIKey14 of that form (raw_key: the official key whenever
     the form is its own canonical tautomer, 92% of set-3 products), exact mass, heavy atoms and packed ECFP4 / MACCS of that
     form; None when RDKit cannot parse it or InChI fails. Mass and heavy atoms equal the full record's."""
     from rdkit import Chem
@@ -235,7 +235,7 @@ class GenerationChannel:
         return out, diagnostics
 
     def two_stage(self, bundle, parents, logits, exclude_keys, count_known, prerank, counter, n_analogs):
-        """query() with canon_top (docs/experiments.md 2026-10-20 05:20 UTC: on 2,000 CV queries of set 3, canonicalizing the top 500
+        """query() with canon_top (2026-10-20: on 2,000 CV queries of set 3, canonicalizing the top 500
         keeps 99.1% of the pruned rows and 1,000 / 1,000 answers at about a third of the generation time).
         Stage 1, every product: raw_record (no canonicalization); duplicates by raw key; a raw key in exclude_keys is a known
         structure (it is the official key of a pool structure); M2 from the raw fingerprints; the pre-ranker on the list.

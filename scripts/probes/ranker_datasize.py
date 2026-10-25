@@ -1,10 +1,9 @@
 #!/usr/bin/env python
-"""Learning-curve premise (2026-10-22; docs/experiments.md 23:1x UTC): does M3 gain from more training lists? Built from
+"""Learning-curve premise (2026-10-22): does M3 gain from more training lists? Built from
 scripts/probes/ranker_objective.py with --fractions: the same fold-0 setting, the objective fixed (--objectives one entry),
 training on a random share of the training queries' components. Original docstring follows.
 
-Premise: does a listwise softmax-type objective (LightGBM rank_xendcg) beat LambdaRank for the M3 ranker? (2026-10-22;
-docs/experiments.md 06:2x UTC.)
+Premise: does a listwise softmax-type objective (LightGBM rank_xendcg) beat LambdaRank for the M3 ranker? (2026-10-22.)
 
 LambdaRank weighs a swap by its NDCG change, 1/log2(1 + rank), which is much flatter than the reciprocal rank MRR@25 scores; the
 listwise network ranker (softmax cross entropy of the answer among its candidates, scripts/train_nn_ranker.py) beat the trees by
@@ -162,7 +161,7 @@ def main():
         lines += ["", f"Seed noise ({base} seed {seeds[1]} − seed {seeds[0]}, B ∪ B_pc ∪ C_gen, dm): {wm(noise[m], dm[m]):+.4f}"]
     pooled = verdict.get("B ∪ B_pc ∪ C_gen", {})
     passed = bool(pooled and pooled["dm"] >= 0.006 and pooled["dm_lo"] > 0)
-    lines.append(f"\nRegistered line (docs/experiments.md 2026-10-22 23:1x UTC): full minus half training share, pooled dm >= +0.006 with lower bound > 0: "
+    lines.append(f"\nRegistered line (2026-10-22): full minus half training share, pooled dm >= +0.006 with lower bound > 0: "
                  f"{'PASS' if passed else 'not passed'}.")
     lines.append(f"\nTotal {(time.monotonic() - started) / 60:.1f} min.")
     if not args.smoke_rows:

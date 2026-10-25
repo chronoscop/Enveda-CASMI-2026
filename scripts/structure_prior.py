@@ -5,7 +5,7 @@
 
 Each table has official_key and output_smiles (a pool.parquet or a PubChem / generation run's structures.parquet). Every
 distinct official key gets the score of its first SMILES (stereo removed); keys already in --out are kept, so the table
-grows run by run. A structure prior from the structure alone (allowed with safeguards since 2026-10-12, review section 30).
+grows run by run. A structure prior from the structure alone (allowed with safeguards since 2026-10-12).
 """
 import argparse
 from pathlib import Path

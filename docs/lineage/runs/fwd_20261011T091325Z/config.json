@@ -1,0 +1,23 @@
+{
+  "annot": "runs/annot_full_20261010T012540Z",
+  "m1_run": "runs/m1_20261011T042236Z",
+  "fold": 0,
+  "k": 30000,
+  "encoder": "mlp",
+  "dim": 384,
+  "gnn_layers": 6,
+  "hidden": 2048,
+  "layers": 3,
+  "dropout": 0.1,
+  "lr": 0.001,
+  "batch_size": 1024,
+  "epochs": 8,
+  "min_explained": 0.5,
+  "min_vocab_share": 0.3,
+  "dev_max": 5000,
+  "max_steps": 0,
+  "binned_dir": "/root/Enveda-CASMI-2026/artifacts/binned/394d5b4a3af8a385",
+  "git_commit": "89c5de0e792594b8cf9218b9795baa6b0d8554e0",
+  "git_dirty": false,
+  "git_diff_sha256": null
+}

@@ -68,7 +68,7 @@ def fragment_flat(pool_name, ids, smiles, workers, support="v1"):
 
 
 def isomer_decoys(train_idx, structure, lib_pool, pool, scaffold_code, args):
-    """The fine-tune's decoys (review section 32): for every training structure up to --decoys pool structures of its formula,
+    """The fine-tune's decoys: for every training structure up to --decoys pool structures of its formula,
     those of its Murcko scaffold first (--decoy-mode scaffold), any of them (formula), or random training structures (random:
     the control, same count; they are on the GPU already). Drawn from the training structures and, among structures without library spectra, from the decoy
     side of cv.isomer_split -- never from held-out structures with spectra nor from the evaluation side. Training spectra are
@@ -170,9 +170,9 @@ def main():
     parser.add_argument("--log-steps", type=int, default=500)
     parser.add_argument("--workers", type=int, default=max(1, available_cpus() - 2), help="processes that enumerate the pieces")
     parser.add_argument("--resume", help="continue runs/ffwd_<UTC> from its last.pt (its saved settings)")
-    parser.add_argument("--all-structures", action="store_true", help="with --fold -1: the dev rows train too (external review round "
-                        "14: the final model on 100% of the structures); every epoch is saved as best.pt, so the last one ships")
-    parser.add_argument("--init", help="isomer fine-tune (review section 32): start from this run's best.pt, with its data and "
+    parser.add_argument("--all-structures", action="store_true", help="with --fold -1: the dev rows train too (the final "
+                        "model on 100% of the structures); every epoch is saved as best.pt, so the last one ships")
+    parser.add_argument("--init", help="isomer fine-tune: start from this run's best.pt, with its data and "
                         "model settings and fold")
     parser.add_argument("--listwise", type=float, default=0.0, help="weight of the listwise isomer loss: cross entropy of the softmax "
                         "of ll over the spectrum's structure and its --decoys decoys (0 = plain training)")

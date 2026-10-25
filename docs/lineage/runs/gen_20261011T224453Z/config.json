@@ -1,0 +1,13 @@
+{
+  "pubchem_run": "/root/Enveda-CASMI-2026/runs/pcx_20261011T154602Z",
+  "m1_run": "runs/m1_20261011T042236Z",
+  "m2_run": "runs/m2_20261011T051116Z",
+  "channel": {
+    "top_analogs": 20,
+    "ppm": 10.0
+  },
+  "max_queries": 0,
+  "git_commit": "1385583fba7223af109bcf202303cc4b22433185",
+  "git_dirty": true,
+  "git_diff_sha256": "341cdfd00b317399"
+}

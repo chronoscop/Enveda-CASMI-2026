@@ -50,7 +50,7 @@ component excluded (the answer's leakage component); its size and the best rank 
 are checked against the audit parquet (fwd_window, fwd_rank).
 
 Timing: per structure CPU time of featurize + fragment_sets in the workers, GPU time per query (embedding + scoring,
-L40, float32, may share the GPU with another job), and an extrapolation to the Kaggle notebook (~400 test queries,
+float32 on the training GPU, possibly shared with another job), and an extrapolation to the Kaggle notebook (~400 test queries,
 4 CPU cores, T4) from the window sizes of a random 400-query draw (structures shared between queries featurized once).
 
 Outputs: runs/probes/parent_rank.parquet (one row per query: best verified rank per ranking, window, timing),
@@ -513,12 +513,12 @@ def main():
               f"- Featurization (graph.featurize + fragments.fragment_sets): {ms_struct:.1f} ms CPU per structure (mean over {len(cpu):,} "
               f"window structures; pieces median {np.median(n_pieces):.0f}); {len(union):,} distinct structures for the {len(win):,} windows "
               f"({t_feat / 60:.1f} min wall on {args.workers} workers).",
-              f"- GPU (L40, float32, embedding + scoring, shared GPU possible): {gpu_q.mean():.2f} s per query on average (median "
+              f"- GPU (training GPU, float32, embedding + scoring, shared GPU possible): {gpu_q.mean():.2f} s per query on average (median "
               f"{np.median(gpu_q):.2f}, max {gpu_q.max():.1f}); {gpu_per_1000:.2f} s per 1,000 window parents; mean {res.spectra.mean():.2f} "
               "spectra per query.",
               f"- Kaggle extrapolation (~400 test queries): a random draw of 400 of these queries needs {union400:,} distinct structures "
               f"({struct_per_query:.0f} per query): {cpu_400 / 60:.0f} CPU-min of featurization, {cpu_400 / 4 / 60:.0f} min on 4 cores "
-              f"(assuming the same per-core speed and no other load); GPU {400 * gpu_q.mean() / 60:.1f} min on the L40, x5-x10 on a T4 [待验] "
+              f"(assuming the same per-core speed and no other load); GPU {400 * gpu_q.mean() / 60:.1f} min on the training GPU, x5-x10 on a T4 (estimate) "
               f"= {400 * gpu_q.mean() * 5 / 60:.0f}-{400 * gpu_q.mean() * 10 / 60:.0f} min. The test windows differ (timsTOF, median mass "
               "348 Da vs these queries' masses), so the window sizes are an estimate.",
               f"- Total probe run time {total_min:.1f} min."]

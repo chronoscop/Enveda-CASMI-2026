@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""A stress copy of test.parquet for the private-LB robustness run (2026-10-16; review section 33, allocation 3): molecules
+"""A stress copy of test.parquet for the private-LB robustness run (2026-10-16): molecules
 built from training spectra in the test's format, chosen where the hidden test may differ from the placeholder -- the rare
 official adducts (water losses, [M+K]+, [M+Cl]-), many spectra per molecule (12-16), negative mode only, large molecules
 (neutral mass > 950 Da; other-instrument spectra relabelled timsTOF, for run time and windows only), a spectrum with a single

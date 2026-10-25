@@ -150,7 +150,7 @@ def main():
                         "the spectra of the structures that run left out (the ranking stage of the two-stage scheme)")
     parser.add_argument("--standardize", action="store_true", help="ranking loss on the candidates' log-likelihoods standardised "
                         "within each spectrum's candidate set (they differ by 1-10 nats: the softmax at tau 1 saturates)")
-    parser.add_argument("--stage2-share", type=float, default=0.0, help="two-stage fine-tuning (external review round 9): this share "
+    parser.add_argument("--stage2-share", type=float, default=0.0, help="two-stage fine-tuning: this share "
                         "of the training structures (by a stable hash of the pool id) stays out of the generative stage, so that "
                         "the ranking stage can fine-tune on structures the model has not memorised")
     parser.add_argument("--save-epochs", action="store_true", help="also keep every epoch's weights (epoch_<k>.pt, half precision)")

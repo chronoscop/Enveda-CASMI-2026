@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Parent feasibility (review section 23, 1b-1): for every window parent of a parent_rank.py sample, how many of the edits
+"""Parent feasibility: for every window parent of a parent_rank.py sample, how many of the edits
 whose mass change matches its delta can act on it, and how many distinct products they make (the edits applied to the
 parent's stereo-free SMILES, as the generator with stereo_free would). A parent with no product matches by mass but cannot
 yield the answer: the hard negatives the parent ranker could not exclude.

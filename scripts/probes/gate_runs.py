@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Query-gated pseudo-runs (external review round 27 B; docs/experiments.md 2026-10-19 05:15 UTC): a view instance whose M1
+"""Query-gated pseudo-runs (2026-10-19): a view instance whose M1
 library best similarity s* is at least the threshold takes the base run's rank, every other one the new run's. Runs are
 paired by position (seed k of the new configuration with seed k of the base); the pseudo-run carries the new run's config
 and goes to scripts/scenario_table.py like any run.

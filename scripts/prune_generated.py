@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Learned pre-ranking and pruning of a wide generation run (A1, docs/experiments.md 2026-10-18 18:20 UTC: on 500 truly new
+"""Learned pre-ranking and pruning of a wide generation run (2026-10-18: on 500 truly new
 answers a learned order over the wide generator's products beats the current list by +0.039 MRR@25 dm, and pruning to the
 top 100-350 of a pre-ranker without forward scores loses nothing at MRR@25).
 

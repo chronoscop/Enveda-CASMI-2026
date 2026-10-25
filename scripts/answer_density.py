@@ -3,7 +3,7 @@
 
     python scripts/answer_density.py runs/m1_<UTC>
 
-Post-mortem of the M1 submission (docs/plan.md §9): CV class-2 answers are training structures, so they
+Post-mortem of the M1 submission: CV class-2 answers are training structures, so they
 come from well-measured families; real class-2 molecules have no public spectra. For every B query this
 computes maxT = Tanimoto (ECFP4) of the answer to its nearest training structure outside its leakage
 component, and the same for a sample of COCONUT structures that are not training structures (the

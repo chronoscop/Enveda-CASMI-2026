@@ -491,17 +491,17 @@ def run_five_fold(train_path, cfg, out_dir, module_hashes, previous_run_dir=None
                     finished_at_utc=datetime.now(timezone.utc).isoformat())
     dump_json(out/"fivefold_manifest.json", manifest)
     dump_json(out/"config.json", cfg)
-    lines = ["# CASMI 五折 CV / OOF", "", f"状态：{'完整五折' if complete else '部分完成，不能当作完整OOF'}",
-             f"已完成折：{completed_folds}", "",
-             "每个结构组件只属于一折；每个分子只有一份由对应留出模型生成的预测。",
-             "整体OOF按全部分子计算MRR，不以折分数的简单平均代替。",
-             "固定训练epoch，未用该折标签挑checkpoint；同一个代表谱池在训练/验证角色间轮换。",
-             "候选目录为预先固定的全训练标签结构库，此分数不代表自然候选覆盖或库外生成。", "",
-             "若部分完成：Save Version保留完整Output，下次Add Input该Output，填写PREVIOUS_RUN_DIR指向含fivefold_manifest.json的目录。",
-             "保持模型/分割配置不变，已完成折会复用，未完成折从最后完整epoch继续。",
-             "结果：oof_comparison.csv；每折训练曲线：training_curves.png / candidate_training_curves.png；质量排序为无需额外训练的诊断参照。",
-             "主OOF执行原官方函数完整核对；对照默认用同身份定义的全量RR并做逐折官方抽样核对，是否完整调用以metrics为准。",
-             "没有读取test或生成提交。"]
+    lines = ["# CASMI five-fold CV / OOF", "", f"Status: {'all five folds' if complete else 'partial, not a complete OOF'}",
+             f"Completed folds: {completed_folds}", "",
+             "Every structure component belongs to one fold; every molecule has one prediction, from the model that held it out.",
+             "The overall OOF MRR is computed over all molecules, not as the mean of the fold scores.",
+             "Training epochs are fixed (no checkpoint chosen on the fold's labels); one representative-spectrum pool rotates between training and validation roles.",
+             "The candidate catalogue is the fixed library of all training-label structures, so this score does not measure natural candidate coverage or out-of-library generation.", "",
+             "If partial: keep the complete output (Save Version), add it as an input next time and point PREVIOUS_RUN_DIR at the directory holding fivefold_manifest.json.",
+             "With unchanged model and split settings, completed folds are reused and unfinished folds resume from their last complete epoch.",
+             "Results: oof_comparison.csv; per-fold training curves: training_curves.png / candidate_training_curves.png; the mass ranking is a training-free diagnostic reference.",
+             "The main OOF is checked in full with the official metric function; the comparisons use full reciprocal ranks under the same identity, spot-checked per fold with the official function (see metrics for whether every call was complete).",
+             "The test file was not read and no submission was written."]
     (out/"oof_report.md").write_text("\n".join(lines)+"\n", encoding="utf-8")
     bundle = _review_bundle(out)
     print("Review bundle:", bundle, flush=True)

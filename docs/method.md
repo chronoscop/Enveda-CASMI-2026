@@ -1,0 +1,152 @@
+# Method
+
+## Task
+
+Each test molecule comes with 1–16 MS/MS spectra (precursor m/z, adduct, ionisation mode, instrument, collision energy) and
+must be answered with up to 25 ranked SMILES; the score is the molecule-level MRR@25 under the official identity (RDKit
+2026.03.3, stereochemistry removed, tautomer-canonicalised, first InChIKey block). The hidden test (~400 molecules) is
+measured on timsTOF instruments and is rich in natural products. The hosts describe three kinds of test molecules:
+
+1. the structure has public reference spectra (it is in the training library);
+2. no public spectra, but the structure is in PubChem or COCONUT;
+3. the structure is in neither (de novo).
+
+We treat the task as retrieval plus learning to rank: collect candidate structures of the right mass from several sources,
+attach evidence that compares each candidate with the query spectra, and rank with a gradient-boosted ranker trained on
+cross-validated evidence.
+
+## Candidates
+
+All candidates lie within ±10 ppm of the query's neutral mass, for each adduct the query can carry.
+
+- **Pool**: every training structure plus COCONUT (709,867 structures). It covers class 1 and the COCONUT part of class 2.
+- **PubChem channel**: a mass index of 100–1,500 Da neutral single-component PubChem structures, built from the CID-Mass
+  and CID-SMILES files. A mass window can hold tens of thousands of structures, so we keep a few hundred per query:
+  - the top 100 by M2 fingerprint similarity (below);
+  - the top 100 by analog score (fingerprint similarity to the query's library neighbours, weighted by their spectral
+    similarity);
+  - the top 50 by forward-model match;
+  - the 50 with the most PubChem depositions.
+- **Generated structures (class 3)**: one-edit transformations of likely parents.
+  - Parents are pool structures ranked by a learned parent ranker: LightGBM over library similarity, M2 and forward-model
+    scores of the window analogs. It is trained on which analogs are verified one-edit parents of CV answers.
+  - Each of the top 300 parents is expanded with 52 edit templates covering ring and chain substitutions, (de)methylation,
+    hydroxylation, glycosylation and other common natural-product differences ("edit set 3").
+  - A per-fold pre-ranker keeps the 500 most promising products before the costly tautomer canonicalisation, and the best
+    350 after it (two-stage generation).
+
+## Evidence (ranker features)
+
+- **Library search**: entropy similarity of the query spectra to reference spectra of the candidate's structure, and the
+  best library similarity of the query overall (s*).
+- **Analog propagation**: similarity-weighted votes of library neighbours for the candidate and for its structural relatives.
+- **M2, spectrum to fingerprint**: a peak-sequence transformer (4 layers, width 256) predicting a 2,215-bit fingerprint
+  (ECFP4 2,048 + MACCS 167); the candidate's predicted-fingerprint likelihood and its rank in the list.
+- **Forward models, structure to spectrum**. Three models score how well each candidate explains the query peaks:
+  - an MLP on ECFP4;
+  - a message-passing GNN (8 layers, width 512);
+  - FragForward, a fragment-level model that scores enumerated substructure fragments against peak formulas.
+
+  All three are trained on peak formulas annotated by mass decomposition. Adding the first forward model was the largest
+  single gain of the project (public LB 0.258 → 0.355).
+- **Fragment evidence**: annotated peak formulas explained by the candidate's substructures.
+- **Reference evidence**: same-family reference spectra in the library. A post-hoc veto demotes pool candidates whose
+  same-family references all mismatch the query.
+- **Priors**: PubChem popularity (log deposition counts, split into curated-collection and other depositions) and
+  NP-likeness (RDKit NP_Score).
+- **Context**: family and consensus counts among the candidates, candidate source, mass error.
+
+Every feature of a CV query is computed with models that never saw that query's structure (fold models, fold-restricted
+library). The submission computes the same features live with the final models.
+
+## Ranker
+
+LightGBM with query-level weights that mirror the test's class mix:
+
+- **Query mix**: class 1 0.15 and class 2 0.45; generated-answer lists (class 3) at f3 = 0.25; half of class 1 as
+  natural-product examples; timsTOF "E twin" queries at 0.3.
+- **Class-2 weights**: matched to the test's analog density ("dm") and, in the popularity-weighted configurations, also to
+  its PubChem popularity ("dpm").
+
+The low-branch rankers were tuned by a random search over 24 LightGBM settings on fold 0, selected on a nested dev split
+and confirmed on five folds × three seeds. The winner, the same on both sides, has 127 leaves, learning rate 0.03,
+min_data_in_leaf 200 and L2 20. Each configuration ships three final rankers (seeds 0–2) whose scores are averaged.
+
+## Two branches and two submissions
+
+Molecules whose best library similarity s* is at least 0.8 (mostly class 1) go to a "high" bundle trained with an earlier,
+class-1-oriented input set. Every other molecule goes to a "low" bundle with the larger class-3 generation and the tuned
+rankers.
+
+Whether the hidden test favours well-known molecules ("hot", popularity is informative) or obscure ones ("cold") is
+uncertain, and the public part of the leaderboard looked colder than the whole test. The two final submissions therefore
+lean to opposite sides:
+
+| submission | high branch (s* ≥ 0.8) | low branch |
+|---|---|---|
+| A, hot | v17: the v16 configuration without popularity weights, + veto | tuned ranker, rank_xendcg objective, + veto |
+| B, cold-leaning | v16 + popularity split, + veto | query-z blend 0.5 / 0.5 of the tuned hot ranker and the tuned popularity-weighted LambdaRank ranker, + veto |
+
+## Cross-validation
+
+**Folds** are five, grouped by connected components over the official identity, supplied InChIKeys and known
+conflicts / near-copies, so all spectra of a structure stay in one fold.
+
+**Views** simulate the test's classes:
+
+| view | what it simulates |
+|---|---|
+| A | a seen structure whose query's whole measurement group is held out of the library |
+| A_np | the 250 natural-product examples the hosts published |
+| A_x | class 1 with cross-instrument references |
+| B | a held-out structure that remains reachable through COCONUT |
+| B_pc | a held-out structure reachable only through PubChem |
+| C_gen | a held-out structure reachable only through generation |
+| E | timsTOF twins of B |
+
+**Reporting**: every comparison is a paired difference with a component bootstrap. A twelve-cell table crosses class-share
+scenarios with four weightings (raw, dm, dpm, density-matched classes). We adopted a change only when the main cell (dm and
+dpm averaged) improved with a positive lower bound, no cell fell below its margin and the natural-product class-1
+examples (A_np) did not drop by more than 0.01.
+
+CV MRR@25 of the two final constructions (gated, three seeds averaged; class-2/3 views exclude PubChem-only twins):
+
+| construction | A_np | A_x | B dm | B dpm | B_pc dm | B_pc dpm | C_gen dm | C_gen dpm |
+|---|---|---|---|---|---|---|---|---|
+| A (hot) | 0.929 | 0.825 | 0.732 | 0.587 | 0.741 | 0.529 | 0.276 | 0.236 |
+| B (cold-leaning) | 0.936 | 0.850 | 0.719 | 0.604 | 0.728 | 0.541 | 0.266 | 0.233 |
+
+CV scores are higher than leaderboard scores: CV answers sit closer to the training structures than the test's do, and
+class 3 is harder on the test.
+
+## What moved the public leaderboard
+
+| version | change | public LB |
+|---|---|---:|
+| M0 | library search + mass over train ∪ COCONUT | 0.184 |
+| | analog propagation | 0.229 |
+| | LightGBM ranker | 0.251 |
+| | PubChem channel | 0.258 |
+| | forward model (MLP) as ranker evidence | 0.355 |
+| | second forward model (GNN) | 0.366 |
+| | popularity prior | 0.387 |
+| v14 | FragForward | 0.410 |
+| v15 | PubChem popularity picks (k_p 50), learned parents, family consensus | 0.418 |
+| v16 | NP-likeness prior | 0.425 |
+| v24 | gated, cold-leaning low branch | 0.423 |
+| v25 | gated, rank_xendcg low branch | 0.416 |
+
+Differences below about 0.02 are within the noise of the public leaderboard (about 124 molecules).
+
+## Tried and not used
+
+None of these entered the submissions:
+
+- contrastive spectrum–structure embeddings;
+- a neural listwise ranker (better on CV overall, worse on timsTOF natural products);
+- MassSpecGym-trained rerankers (ICEBERG / GLACIER);
+- two-edit and de novo generation;
+- seed averaging of forward models (helps classes 2–3, costs the natural-product class-1 examples);
+- extra training queries;
+- a catalogue prior for a suspected vendor library;
+- reciprocal-rank fusion and pointwise boosters.

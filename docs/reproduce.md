@@ -1,0 +1,252 @@
+# Reproducing the submissions
+
+This page lists, stage by stage, the commands behind the two final submissions. The parameters are the ones of the runs
+we submitted; their recorded configurations are in [`lineage/`](lineage/README.md) (one `config.json` per run, plus the
+dependency graph). Run directories are created as `runs/<stage>_<UTC start time>/`; every script prints
+`Run directory: runs/...` on its first line, and later stages take those directories as arguments. Below, shell variables
+stand for them (`$M1`, `$M2`, ...), and the run we used is given in brackets.
+
+A full rebuild is a multi-day job on a single-GPU workstation (CUDA GPU, multi-core CPU, about 128 GB of RAM, about
+200 GB of disk); worker counts follow the available cores. Inference from finished bundles (section 9) is the quick part.
+
+Contents: [0 Environment](#0-environment) · [1 Data](#1-data) · [2 Assets](#2-assets) · [3 Library search (M1)](#3-library-search-m1)
+· [4 Spectrum-to-fingerprint model (M2)](#4-spectrum-to-fingerprint-model-m2) · [5 Forward models](#5-forward-models)
+· [6 Candidates](#6-candidates) · [7 Candidate evidence](#7-candidate-evidence) · [8 Rankers (M3)](#8-rankers-m3)
+· [9 Bundles and submission](#9-bundles-and-submission) · [10 Checks](#10-checks)
+
+## 0. Environment
+
+Python 3.13.16 and the package versions of the Kaggle image (torch 2.11, RDKit 2026.3.3, numpy 2.1.3, pandas 2.3.3,
+pyarrow 23.0.1) so that structure identities, fingerprints and checkpoints match between training and the offline notebook.
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+uv venv --managed-python --python 3.13.16 .venv
+source .venv/bin/activate
+uv pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128   # CUDA 12.8 build
+uv pip install -r requirements.txt
+uv pip install -e . --no-deps
+pytest && pyflakes src scripts tests
+```
+
+Worker processes default to the CPU quota of the container (`casmi.assets.available_cpus()`, cgroup-aware); `CASMI_CPUS=n`
+overrides it.
+
+## 1. Data
+
+| what | where | how |
+|---|---|---|
+| competition files (`train.parquet`, `test.parquet`, `sample_submission.csv`) | `data/raw/` | `bash scripts/download_data.sh` (Kaggle CLI; accept the competition rules first). `train.parquet` must have SHA256 `9423f90e…bcd98` (the ledgers in `data_contracts/` are bound to it). |
+| COCONUT 2026-10 lite snapshot (CC0) | `data/external/coconut/` | `curl -L -o coconut_csv_lite-10-2026.zip https://coconut.s3.uni-jena.de/prod/downloads/2026-10/coconut_csv_lite-10-2026.zip` |
+| PubChem `CID-Mass.gz`, `CID-SMILES.gz` | `data/external/pubchem/` | `https://ftp.ncbi.nlm.nih.gov/pubchem/Compound/Extras/` |
+| PubChem `CID-InChI-Key.gz` (Compound/Extras), `SID-Map.gz` (Substance/Extras) | `data/external/pubchem_meta/` | `https://ftp.ncbi.nlm.nih.gov/pubchem/` |
+
+See [`data_sources.md`](data_sources.md) for licences and what each source is used for. `data/raw/test.parquet` is a
+format placeholder (its spectra are copies of training spectra); the hidden test replaces it when Kaggle scores a notebook.
+
+## 2. Assets
+
+Content-addressed tables under `artifacts/<kind>/<hash>/` (the hash covers inputs and parameters, so re-running reuses them).
+
+```bash
+python scripts/build_assets.py structures     # official identities of every training structure
+python scripts/build_assets.py pool           # candidate pool: training structures ∪ COCONUT (709,867 structures), fingerprints
+python scripts/build_assets.py library        # curated reference library + search view
+python scripts/build_assets.py cv             # grouped 5-fold split, query roles and views (A, B, B_pc, C_gen, E twins)
+python scripts/build_assets.py binned         # binned spectrum features for M2
+python scripts/build_assets.py pubchem        # PubChem mass index (CID-Mass / CID-SMILES)
+python scripts/build_assets.py pubchem-blocks # its compressed block index (the form shipped to Kaggle)
+python scripts/build_popularity.py            # PubChem popularity (deposition counts) per official key
+python scripts/build_index_popularity.py      # the same per row of the PubChem block index
+python scripts/probes/popsplit_audit.py       # audit pairs for the popularity split (writes runs/probes/popsplit_work/)
+python scripts/build_popularity_split.py      # popularity split into curated-collection / other depositions
+```
+
+Our assets: `structures/122c7d310005d68f`, `pool/5af2c82e445b5e69`, `library/b9625c65ef8c5c80`, `cv/b61da58a34ee356e`,
+`binned/394d5b4a3af8a385`, `pubchem_blocks/…`, `pubchem_popularity/c1d1429c293bbf9a`,
+`pubchem_popularity_split/9e71507dfb34b1e4`, `pubchem_index_popularity/8b181373709bfcbe` (full list in
+[`lineage/README.md`](lineage/README.md)).
+
+## 3. Library search (M1)
+
+Entropy-similarity library search, mass windows and analog propagation for every CV query (CPU).
+
+```bash
+python scripts/run_cv.py m1                                                     # -> $M1   [m1_20261011T042236Z]
+python scripts/score_m1.py $M1 --p 1.0 --aggregate max --top-analogs 300 --fingerprint ecfp --tims-weight 1.0 --tag top300
+python scripts/answer_density.py $M1                                            # class-2 analog-density weights (w_B_all)
+python scripts/answer_popularity.py $M1 --popularity artifacts/pubchem_popularity/<key>   # popularity-matched weights (w_B_all_pop)
+```
+
+The final M2 and the MLP / GNN forward finals were trained on an earlier M1 run (`m1_20261008T190411Z`). The CV was
+then rebuilt on `m1_20261011T042236Z` to add the E-twin views (timsTOF class-2 queries); only fold-dependent
+outputs were recomputed, because a final model trains on every structure and does not depend on the folds. A rebuild
+from scratch can use one M1 run throughout.
+
+## 4. Spectrum-to-fingerprint model (M2)
+
+Peak-sequence transformer predicting a 2,215-bit structure fingerprint (GPU; 5 folds, then the final model).
+
+```bash
+python scripts/train_m2.py --m1-run $M1 --arch transformer --d-model 256 --layers 4 --heads 8 --hidden 1024 --dropout 0.1 \
+  --lr 3e-4 --batch-size 512 --warmup-steps 2000 --max-epochs 20 --patience 100 --max-peaks 64 --dev-per-stratum 2500   # -> $M2 [m2_20261011T051116Z]
+python scripts/train_m2.py --m1-run $M1 ...same parameters... --final                       # -> $M2F [m2_20261009T031250Z, final model]
+```
+
+## 5. Forward models
+
+Structure-to-spectrum models scored against the query spectra. Peak formulas first (library annotation by mass decomposition):
+
+```bash
+python scripts/annotate_library.py --floor 0.01 --ppm 10.0 --abs 0.002                # -> $ANNOT [annot_full_20261010T012540Z]
+```
+
+Each model is trained per CV fold (`--fold 0..4`) for the CV features and once on all data (`--fold -1`) for the submission:
+
+```bash
+# MLP on ECFP
+for f in 0 1 2 3 4 -1; do python scripts/train_forward.py --annot $ANNOT --m1-run $M1 --fold $f; done
+# GNN (8 layers, width 512)
+for f in 0 1 2 3 4 -1; do python scripts/train_forward.py --annot $ANNOT --m1-run $M1 --fold $f --encoder gnn --dim 512 --gnn-layers 8; done
+# FragForward: fragment-level forward model; the final model trains on all structures
+for f in 0 1 2 3 4; do python scripts/train_fragforward.py --annot $ANNOT --m1-run $M1 --fold $f; done
+python scripts/train_fragforward.py --annot $ANNOT --m1-run $M1 --fold -1 --all-structures
+```
+
+Ours: MLP folds `fwd_20261011T091325Z`…`T100125Z`, final `fwd_20261010T040025Z`; GNN folds `fwd_20261011T101809Z`…`T144037Z`,
+final `fwd_20261011T034525Z`; FragForward folds `ffwd_20261013T194211Z`…`ffwd_20261014T004957Z`, final `ffwd_20261014T060138Z`
+(all parameters in their `config.json`).
+
+## 6. Candidates
+
+Three candidate sources besides the pool: PubChem (mass windows, M2/fingerprint, forward and popularity picks), and
+structures generated by one-edit transformations of likely parents (class 3).
+
+```bash
+# PubChem channel, then the popularity picks appended (k_p 50)
+python scripts/pubchem_cv.py --m1-run $M1 --m2-run $M2 --k-f 50 --forward-max 5000 --forward-models $MLP_FOLD_RUNS   # -> $PCX [pcx_20261011T154602Z]
+python scripts/pubchem_cv.py --append-to $PCX --k-p 50 --index-popularity artifacts/pubchem_index_popularity/<key>/counts.npy   # -> $PCK [pcx_20261014T172314Z]
+
+# Evidence tables used as ranker features
+python scripts/reference_cv.py --m1-run $M1                    # reference-library evidence      [refcv_20261012T064806Z]
+python scripts/class1_twins.py --m1-run $M1                    # class-1 twin queries            [c1twin_20261012T224858Z]
+
+```
+
+The generator needs likely parents of the unknown answer. They come from a learned parent ranker, which is trained on a
+first generation run whose parents are simply the mass-window analogs (a bootstrap):
+
+```bash
+python scripts/generation_cv.py --pubchem-run $PCX --b-share 1.0 --chunk-size 50                 # -> $GEN0 [gen_20261012T182146Z]
+python scripts/probes/generation_reach.py --per-band 1000000 --gen $GEN0 --tag full            # which window parents reach the answer
+python scripts/probes/parent_rank.py --audit runs/probes/generation_reach_full.parquet --tag full   # parent scores
+python scripts/probes/parent_feasibility.py --tag full                                         # edit feasibility per parent
+python scripts/parent_lists.py --rank full --train full --top 300 --rounds 300 --final          # -> $PRANK [prank_20261015T042015Z]
+```
+
+Two generations are used, one per ranker generation:
+
+```bash
+# (a) for the high-branch rankers (v17 and 'v16 + split'): top 100 parents, the default edit set
+python scripts/generation_cv.py --pubchem-run $PCX --parents $PRANK --top-parents 100 --chunk-size 50 --count-known   # -> $GEN15 [gen_20261015T043315Z]
+python scripts/structure_prior.py --tables $GEN15/structures.parquet       # NP-likeness table artifacts/structure_prior/np_scores.parquet
+
+# (b) for the low-branch rankers: edit set 3 (relaxed sites), two-stage (pre-rank, then canonicalise only the top 500)
+python scripts/generation_cv.py --pubchem-run $PCX --parents $PRANK --top-parents 300 --edit-set 3 --stereo-free --count-known \
+  --product-budget 20000 --chunk-size 10                                   # -> $WIDE [gen_20261019T130950Z]
+python scripts/prune_generated.py --gen-run $WIDE --top 350                # pre-rankers per fold -> $PRUNED [gen_20261020T034716Z]
+python scripts/generation_cv.py --pubchem-run $PCX --parents $PRANK --top-parents 300 --edit-set 3 --stereo-free --count-known \
+  --product-budget 20000 --canon-top 500 --prune-top 350 --prerank-run $PRUNED --chunk-size 10   # -> $GEN3 [gen_20261020T084817Z]
+```
+
+## 7. Candidate evidence
+
+Every forward-model family (its five fold models) scores the PubChem and generated candidates of a generation run, and the
+fragment evidence is computed for the same lists. `--base` reuses the scores of an earlier run for candidates it already had.
+
+```bash
+for MODELS in $MLP_FOLD_RUNS $GNN_FOLD_RUNS $FFWD_FOLD_RUNS; do
+  python scripts/forward_cv.py --models $MODELS --pubchem-run $PCK --generated-run $GEN3     # -> $F1, $F2, $F3 [fwdcv_20261020T132042Z{,_2,_3}]
+done
+python scripts/fragment_cv.py --pubchem-run $PCK --generated-run $GEN3                       # -> $FR [fragcv_20261020T132041Z]
+```
+
+The same with `--generated-run $GEN15` gives the inputs of the high-branch rankers (`fwdcv_20261015T082829Z`,
+`…T083846Z`, `…T091326Z`, `fragcv_20261015T080213Z`). FragForward scoring is the slowest of these (GPU).
+
+## 8. Rankers (M3)
+
+LightGBM rankers on the cross-fitted features of all candidate lists, trained per fold for the CV (out-of-fold ranks) and
+once on all queries for the submission (`--final`); three seeds each (`--seed 0/1/2`).
+
+Common inputs of the low-branch rankers:
+
+```bash
+LOW="--m1-run $M1 --m2-run $M2 --pubchem $PCK --pc-k-p 50 --generated $GEN3 --family $GEN3 --forward $F1,$F2,$F3 --fragments $FR \
+--reference $REFCV --class1-twins $C1TWIN --popularity artifacts/pubchem_popularity/<key> \
+--popularity-split artifacts/pubchem_popularity_split/<key> --structure-prior smiles --a-np-share 0.5 --e-share 0.3 --ax-share 0.5 \
+--x3 --f3 0.25 --drop-features q_tims --final --save-oof"
+TUNED="--lgb-params num_leaves:127;min_data_in_leaf:200;learning_rate:0.03;feature_fraction:0.8;bagging_fraction:0.8;lambda_l2:20"
+```
+
+| ranker | used as | command (seeds 0, 1, 2) | ours |
+|---|---|---|---|
+| r17 hot | low branch of submission A; half of B's low branch | `train_m3.py $LOW --objective rank_xendcg $TUNED --seed $s` | `m3_20261025T063530Z`, `T092355Z`, `T130019Z` |
+| r17 cold | half of B's low branch | `train_m3.py $LOW --popularity-weights $TUNED --seed $s` | `m3_20261025T083525Z`, `T113450Z`, `T135415Z` |
+| v17 | high branch of A | `train_m3.py $HIGH --seed $s` | `m3_20261016T213118Z{,_2,_3}` |
+| v16 + split | high branch of B | `train_m3.py $HIGH --popularity-weights --popularity-split artifacts/pubchem_popularity_split/<key> --seed $s` | `m3_20261017T112800Z{,_2,_3}` |
+
+`$HIGH` is the earlier input set: `--generated $GEN15 --family $GEN15 --forward <GEN15 scores> --fragments <GEN15 fragments>
+--structure-prior artifacts/structure_prior/np_scores.parquet` (an NP-likeness table by official key) with otherwise the
+same options as `$LOW` minus `--popularity-split` and the tuned parameters. The r17 parameters came from a random search
+over 24 LightGBM settings on fold 0 with selection on a nested dev split (`scripts/probes/ranker_params.py`,
+`scripts/probes/tune_select.py`; the search space is `configs/ranker_search_space.txt`).
+
+## 9. Bundles and submission
+
+A bundle is a Kaggle dataset with everything the offline notebook needs for one branch.
+
+```bash
+FINALS="--m1-run $M1 --m1-tag top300 --m2-run $M2F --forward-final $MLP_FINAL --forward2-final $GNN_FINAL \
+--forward3-final $FFWD_FINAL --posthoc-veto 0.6"
+python scripts/export_bundle.py outputs/bundles/casmi-v3-v17v  --m3-run $V17_0 --m3-extra $V17_1,$V17_2 $FINALS
+python scripts/export_bundle.py outputs/bundles/casmi-v3-v16sv --m3-run $V16S_0 --m3-extra $V16S_1,$V16S_2 $FINALS
+python scripts/export_bundle.py outputs/bundles/casmi-v3-s3t17 --m3-run $HOT_0 --m3-extra $HOT_1,$HOT_2 $FINALS
+python scripts/export_bundle.py outputs/bundles/casmi-v3-x17   --m3-run $HOT_0 --m3-extra $HOT_1,$HOT_2 \
+  --m3-blend $COLD_0,$COLD_1,$COLD_2 --m3-blend-weight 0.5 $FINALS
+```
+
+The PubChem index and popularity tables go to Kaggle once (`scripts/export_pubchem_dataset.py`,
+`scripts/export_popularity_dataset.py`, then `kaggle datasets create -p <folder>`); each bundle is uploaded the same way.
+The notebooks route every test molecule by its library similarity s* (s* ≥ 0.8: the high bundle, else the low one):
+
+```bash
+COMMON="--gate 0.8 --pubchem-dataset <you>/casmi-pubchem-index --popularity-dataset <you>/casmi-pubchem-popularity \
+--popularity-split-dataset <you>/casmi-pubchem-popularity-split --accelerator NvidiaTeslaT4"
+python scripts/build_submission.py --bundle outputs/bundles/casmi-v3-v17v  --gated-low outputs/bundles/casmi-v3-s3t17 $COMMON --out build_final_hot/kaggle_submission.ipynb
+python scripts/build_submission.py --bundle outputs/bundles/casmi-v3-v16sv --gated-low outputs/bundles/casmi-v3-x17   $COMMON --out build_final_x1/kaggle_submission.ipynb
+kaggle kernels push -p build_final_hot      # then: kaggle competitions submit <competition> -f submission.csv -k <kernel> -v <version> -m ...
+```
+
+On Kaggle the notebook recognises the placeholder test by its checksum and ranks only 20 molecules (a smoke run); the
+scoring rerun on the hidden test ranks every molecule. Locally, the same code runs as
+
+```bash
+python scripts/predict_gated.py --high outputs/bundles/casmi-v3-v17v --low outputs/bundles/casmi-v3-s3t17 --gate 0.8 --threads 4 --out outputs/dryrun_hot
+```
+
+## 10. Checks
+
+```bash
+# the submission's live ranking path against the CV ranks (stratified sample of 450 queries; run shards side by side)
+python scripts/check_m3_equivalence.py $HOT_0 --per-stratum 50 --shard 0/4        # ... --shard 3/4
+python scripts/check_m3_equivalence.py $HOT_0 --blend-run $COLD_0 --blend-weight 0.5 \
+  --reference runs/probes/blend/<pairwise blend pseudo run> --per-stratum 50       # the blended low branch
+# runtime on natural-product-like queries (the hidden test is timsTOF natural products)
+python scripts/stress_test_set.py && python scripts/predict.py --bundle outputs/bundles/casmi-v3-s3t17 --data-dir runs/stress/data --out outputs/stress
+# CV tables: twelve class-share scenarios x four weightings, A_np, seed noise
+python scripts/scenario_table.py <new runs> <base runs>
+```
+
+Our final bundles agreed on 444 of 450 checked queries each; the six differences are adjacent-rank swaps from
+floating-point ties (two-stage pruning boundary, PubChem duplicates of one structure).

@@ -1,4 +1,4 @@
-"""Positional isomers of a structure -- "relatives" made on purpose (2026-10-16, the user's idea for the isomer fine-tune: the
+"""Positional isomers of a structure -- "relatives" made on purpose (2026-10-16, for the isomer fine-tune: the
 pool holds only 0.39 same-scaffold isomers per training structure on average). A small substituent on a ring carbon (at most
 four heavy atoms, single bond, no ring atom in the branch: OH, OMe, CH3, halogens, NH2, ...) moves to another ring carbon of
 any ring (or, optionally, the same ring system) with a hydrogen and the same aromaticity. The formula and the Murcko scaffold stay; stereo is removed

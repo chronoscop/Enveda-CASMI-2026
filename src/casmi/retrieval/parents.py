@@ -1,4 +1,4 @@
-"""Learned parent ranker for the class-3 generator (review sections 21-27): which pool structures to edit.
+"""Learned parent ranker for the class-3 generator: which pool structures to edit.
 
 For one query bundle every pool structure whose mass is an observed neutral mass minus an edit's mass change (the mass
 window of generation.mass_parents, all ranks) is a possible one-edit parent of the query's molecule. A LightGBM
@@ -184,7 +184,7 @@ def table_features(s, digits=None):
     |delta|, window size and the feasibility columns. s: qidx, pool_id, SCORES, delta, n_edits, n_products. digits: round
     the scores first (rankers from 2026-10-15 on: 5), so that values equal up to the GPU's summation noise (e.g. a gain
     that should be exactly 0) tie exactly and the rank features no longer depend on that noise (v15 parent lists differed
-    between the L40 and the T4 in near-tied groups); None keeps the raw scores (the v15 ranker)."""
+    between the training GPU and the Kaggle T4 in near-tied groups); None keeps the raw scores (the v15 ranker)."""
     s = s.sort_values(["qidx", "pool_id"], kind="stable").reset_index(drop=True)
     if digits is not None:
         s[SCORES] = s[SCORES].astype(np.float64).round(int(digits))

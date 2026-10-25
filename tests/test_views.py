@@ -9,7 +9,7 @@ def test_calibration_constants_match_the_fit():
     y = np.array([p[2] for p in views.CALIBRATION.values()])
     f = np.linalg.solve(x, y)
     assert np.allclose(f, [views.F1, views.F2], atol=5e-4)
-    # Out of sample (docs/handoff.md §4): M3 with A_np 0.8758 and B_all_dm 0.5566 was predicted at 0.247.
+    # Out of sample: M3 with A_np 0.8758 and B_all_dm 0.5566 was predicted at 0.247.
     assert round(views.F1 * 0.8758 + views.F2 * 0.5566, 3) == 0.247
     f1s, f2s = zip(*views.F_CORNERS)
     assert len(views.F_CORNERS) == 4 and min(f1s) < views.F1 < max(f1s) and min(f2s) < views.F2 < max(f2s)

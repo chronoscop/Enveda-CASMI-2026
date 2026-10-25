@@ -1,8 +1,7 @@
 """Filesystem layout: data, reusable artifacts and run outputs live under the repo root.
 
-On RunPod the repo is cloned onto the network volume (/workspace/casmi26), so all of
-these persist across pods. Override with CASMI_DATA_DIR, CASMI_ARTIFACTS_DIR or
-CASMI_RUNS_DIR. Inside a Kaggle notebook competition files are found under /kaggle/input.
+Override with CASMI_DATA_DIR, CASMI_ARTIFACTS_DIR or CASMI_RUNS_DIR (e.g. to keep them on another
+disk). Inside a Kaggle notebook competition files are found under /kaggle/input.
 """
 from datetime import datetime, timezone
 import os

@@ -1,0 +1,24 @@
+{
+  "m1_run": "runs/m1_20261011T042236Z",
+  "variants": [
+    "all",
+    "k1",
+    "k2",
+    "k3"
+  ],
+  "queries": 10789,
+  "with_reference_in_window": 9947,
+  "reference_count_bins": {
+    "1": 1431,
+    "2": 1084,
+    "3-5": 1678,
+    "6-10": 1368,
+    "11-30": 2665,
+    ">30": 1721
+  },
+  "median_ref_cross": 0.6615,
+  "minutes": 1.6,
+  "git_commit": "6ccdc8b700f5733f75af8fb3526d242a7b70f2cd",
+  "git_dirty": true,
+  "git_diff_sha256": "7f56ba527ff926dc"
+}

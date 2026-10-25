@@ -1,7 +1,7 @@
 """Metrics for the v3 CV views: MRR@25 with component-bootstrap CIs, recall@k and the composite.
 
-Subsets follow docs/plan.md §5: A_np (the most test-like class-1 queries), A_e180, B_tims_np, B_tims,
-B_other. Density-matched subsets (docs/plan.md §9, scripts/answer_density.py) reweight B queries so the
+Subsets of the CV views (docs/method.md): A_np (the most test-like class-1 queries), A_e180, B_tims_np, B_tims,
+B_other. Density-matched subsets (scripts/answer_density.py) reweight B queries so the
 analog density of their answers matches COCONUT structures without public spectra: B_all_dm, B_other_dm,
 B_tims_np_dm (weight columns w_B_all, w_B_other, w_B_tims_np, merged by attach_density).
 
@@ -23,8 +23,8 @@ import numpy as np
 import pandas as pd
 
 # Calibration points: (A_np, B_all_dm, public LB) of submitted methods on the CV of runs/m1_20261008T190411Z.
-# Solving F1·A_np + F2·B_all_dm = LB on M0 and M1 gives 0.1609 and 0.1910 (2026-10-08, docs/plan.md §9).
-# Refit when a submission adds a point (docs/plan.md §5.4).
+# Solving F1·A_np + F2·B_all_dm = LB on M0 and M1 gives 0.1609 and 0.1910 (2026-10-08).
+# Refit when a submission adds a point.
 CALIBRATION = {"M0": (0.9310, 0.1788, 0.184), "M1": (0.8647, 0.4703, 0.229)}
 F1, F2 = 0.161, 0.191
 LB_NOISE = 0.03   # public LB noise of one submission (two submissions on the same molecules differ by about this)

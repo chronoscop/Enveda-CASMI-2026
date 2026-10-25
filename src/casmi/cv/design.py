@@ -1,6 +1,6 @@
 """CV design for the three test classes: components, folds, roles, query bundles and masks.
 
-docs/plan.md §5. One query bundle per structure, drawn from one measurement group
+docs/method.md (Cross-validation). One query bundle per structure, drawn from one measurement group
 (structure × source library × instrument family) and curated like the hidden test:
 test adducts only, |precursor_error_ppm| <= 10, base peak >= 1,000 counts where recorded.
 

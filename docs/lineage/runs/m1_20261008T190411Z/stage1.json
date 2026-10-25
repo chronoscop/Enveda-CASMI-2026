@@ -1,0 +1,62 @@
+{
+  "dirs": {
+    "structures": "/root/Enveda-CASMI-2026/artifacts/structures/122c7d310005d68f",
+    "pool": "/root/Enveda-CASMI-2026/artifacts/pool/5af2c82e445b5e69",
+    "library": "/root/Enveda-CASMI-2026/artifacts/library/b9625c65ef8c5c80",
+    "cv": "/root/Enveda-CASMI-2026/artifacts/cv/ae10ec8b3e29071c",
+    "view": "/root/Enveda-CASMI-2026/artifacts/library/b9625c65ef8c5c80/search/96dc83a2f1175c19"
+  },
+  "folds": [
+    0,
+    1,
+    2,
+    3,
+    4
+  ],
+  "max_b_other": 0,
+  "sample": 0,
+  "analog_params": {
+    "tolerance_da": 0.02,
+    "window_da": 200.0,
+    "min_similarity": 0.05,
+    "spectra_per_query": 2000,
+    "structures_per_bundle": 300,
+    "neutral_loss": true
+  },
+  "search_view_tolerance_da": 0.02,
+  "queries": 26473,
+  "query_spectra": 64768,
+  "index": {
+    "spectra": 2147314,
+    "peaks": 56473194,
+    "gigabytes": 1.81
+  },
+  "checks": {
+    "c_view_queries": 37,
+    "b_queries": 23964,
+    "exact_copy_rows_removed": {
+      "0|0": 0,
+      "0|1": 0,
+      "0|2": 0,
+      "0|3": 0,
+      "0|4": 0,
+      "1|0": 0,
+      "1|1": 0,
+      "1|2": 0,
+      "1|3": 0,
+      "1|4": 0
+    }
+  },
+  "timings": {
+    "load_seconds": 4.0,
+    "index_seconds": 19.0,
+    "search_seconds": 1263.6,
+    "assemble_seconds": 96.2,
+    "total_seconds": 1404.8,
+    "search_ms_per_spectrum": 19.5
+  },
+  "numba_threads": 8,
+  "git_commit": "4c3e0a2f6deff5374aa1684ece5338e5e1349047",
+  "git_dirty": true,
+  "git_diff_sha256": "c9130f5cbb355c6a"
+}

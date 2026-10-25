@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Dry-run the v3 submission on the pod before uploading anything to Kaggle.
+"""Dry-run the v3 submission locally before uploading anything to Kaggle.
 
     python scripts/predict.py --bundle outputs/bundles/casmi-v3-m0 --threads 4
     python scripts/predict.py --bundle outputs/bundles/casmi-v3-m1 --threads 4 --mask-test-structures --out outputs/dryrun_masked

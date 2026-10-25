@@ -1,6 +1,6 @@
 """v3 submission entry point: the CV's own ranking code applied to test.parquet.
 
-Runs unchanged in the offline Kaggle notebook (scripts/build_submission.py) and on the pod as a dry run
+Runs unchanged in the offline Kaggle notebook (scripts/build_submission.py) and locally as a dry run
 (scripts/predict.py). Inputs: the competition files and a small bundle (scripts/export_bundle.py) with
 the candidate pool and the training-label -> official-key map. The spectral library is rebuilt here from
 train.parquet with the same functions the CV used, so nothing derived from it has to be uploaded. It is
@@ -43,7 +43,7 @@ from ..retrieval.rank import Ranker, neutral_mass
 BUNDLE_MARKER = "casmi_bundle.json"
 FALLBACK_SMILES = "C"
 # The competition's test.parquet before the scoring rerun: 1,213 copies of enveda-180 training spectra (400 molecules). A Kaggle
-# commit run on it only smoke-tests every stage on SMOKE_MOLECULES molecules (2026-10-19, the user: the full pipeline was already
+# commit run on it only smoke-tests every stage on SMOKE_MOLECULES molecules (2026-10-19: the full pipeline is
 # dry-run locally; the GPU quota goes to the scoring rerun, which replaces the file with the hidden test and runs in full).
 PLACEHOLDER_SHA256 = "2fa29c4aa06e93b48e0cd6619fd2de3f4e956f0019d242141678b7287f2b43e0"
 SMOKE_MOLECULES = 20
@@ -83,7 +83,7 @@ def _test_bundles(test, params):
 
 def find_pubchem_index(pubchem_config, pubchem_dir=None):
     """The PubChem block index the bundle was built with: pubchem_dir, else an attached Kaggle dataset, else
-    the local asset directory (pod dry runs). Its manifest key and every file's SHA256 must match the bundle."""
+    the local asset directory (local dry runs). Its manifest key and every file's SHA256 must match the bundle."""
     from ..chem.pubchem_blocks import FILES, file_sha256
     key = pubchem_config["index_key"]
     if pubchem_dir:
@@ -266,11 +266,11 @@ def validate_submission(submission, test, top_k=25):
 
 
 def probe_value(probe, ranked, ranked_keys, config, popularity_dir=None):
-    """The aggregate statistic of a leaderboard probe over the whole test (docs/experiments.md, 2026-10-17 05:00 row; an
-    experiment approved by the user, never a final submission): "class1_share" = share of molecules whose best library
+    """The aggregate statistic of a leaderboard probe over the whole test (2026-10-17; an
+    experiment, never a final submission): "class1_share" = share of molecules whose best library
     similarity is >= probe["sim"] (default 0.8); "world" = median PubChem deposit count of the top-1 candidate over molecules
     with best library similarity < probe["sim"] (default 0.7) and a non-generated top-1; "gen_share" = share of molecules whose
-    top-1 candidate is a generated structure (the class-3 probe, docs/experiments.md 2026-10-17 21:25 UTC row); "pc_share" =
+    top-1 candidate is a generated structure (the class-3 probe, 2026-10-17); "pc_share" =
     share of molecules whose top-1 candidate comes from PubChem (the PubChem-only class-2 probe, 2026-10-18 00:25 UTC row);
     "ac_share" = share of the molecules with best library similarity < probe["sim"] (default 0.8) whose top-1 official key is in
     probe["keys"] (COCONUT's 'AnalytiCon Discovery NPs' collection; the AnalytiCon probe, 2026-10-24 04:50 UTC row)."""
@@ -406,7 +406,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
             (out_dir / "submission_manifest.json").write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
             print(f"s* of {len(s_star)} molecules written ({summary['timings']['total_seconds']} s)", flush=True)
             return summary
-        # several rankers (seeds of one configuration) average their scores (review round 14; checked on OOF scores)
+        # several rankers (seeds of one configuration) average their scores (checked on OOF scores)
         booster = [lgb.Booster(model_file=str(bundle / name)) for name in config["m3"].get("models", [config["m3"]["model"]])]
         if config["m3"].get("blend"):   # a second configuration's rankers, blended by within-query z-scores (ranker.inference.ranker_scores)
             blend = config["m3"]["blend"]
@@ -534,7 +534,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                 analyticon = analyticon_arrays(pool.official_key.to_numpy(dtype=object), ext_pool, ext_ecfp,
                                                pd.read_parquet(bundle / config["m3"]["ac_features"]["keys"]).key.tolist())
             prior = None
-            if config["m3"].get("ac_prior"):   # AnalytiCon-collection prior (docs/experiments.md 2026-10-24 02:48 UTC)
+            if config["m3"].get("ac_prior"):   # AnalytiCon-collection prior (2026-10-24)
                 from ..ranker.inference import analyticon_prior
                 ac = config["m3"]["ac_prior"]
                 prior = analyticon_prior(pool.official_key.to_numpy(dtype=object), ext_pool, ext_ecfp,

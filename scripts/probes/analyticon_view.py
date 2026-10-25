@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""AnalytiCon-style view of the CV (2026-10-24; docs/enveda_sources_2026-10-23.md section 4): the class-2/3 views reweighted so
+"""AnalytiCon-style view of the CV (2026-10-24): the class-2/3 views reweighted so
 their answers' NPClassifier superclasses follow the 16-superclass counts of the MS2Mol preprint's Figure 3d (the purified natural
 products Enveda bought from AnalytiCon Discovery: EnvedaLight / EnvedaDark, the paper's class-2/3 benchmarks).
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Post-hoc veto of same-family reference mismatches (docs/experiments.md 2026-10-18 11:55 UTC, registered before the run).
+"""Post-hoc veto of same-family reference mismatches (2026-10-18, registered before the run).
 
 Retraining the ranker with the mismatch feature (train_m3.py --ref-mismatch) moved points from class 3 to classes 1-2,
 while the stacking probe on a fixed ranker was positive everywhere. This keeps the ranker as it is: a pool candidate whose

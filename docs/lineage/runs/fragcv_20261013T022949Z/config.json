@@ -1,0 +1,10 @@
+{
+  "pubchem_run": "runs/pcx_20261011T154602Z",
+  "generated_run": "runs/gen_20261012T182146Z",
+  "m1_run": "runs/m1_20261011T042236Z",
+  "max_queries": 0,
+  "base": "runs/fragcv_20261012T025834Z",
+  "git_commit": "526402eedf1a5b425792ca63108d09d5519909fd",
+  "git_dirty": false,
+  "git_diff_sha256": null
+}

@@ -1,4 +1,4 @@
-"""Official-key split of structures without training spectra for the isomer fine-tune (2026-10-16, Fable section 32): the
+"""Official-key split of structures without training spectra for the isomer fine-tune (2026-10-16): the
 fine-tune draws its decoys from one side, the held-out pair evaluation (scripts/probes/isomer_pairs_eval.py) its isomers B from
 the other, so the evaluation never meets a structure the fine-tune was taught to push down."""
 from __future__ import annotations

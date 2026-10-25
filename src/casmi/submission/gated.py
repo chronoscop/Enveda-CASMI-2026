@@ -1,4 +1,4 @@
-"""Query-gated submission (docs/experiments.md 2026-10-19 13:05 and 15:40 UTC; external review round 27 B): molecules whose M1
+"""Query-gated submission (2026-10-19): molecules whose M1
 library best similarity s* is at least the threshold take the "high" bundle's list (v17 + post-hoc veto: class-1-like
 molecules, where A1's wider generation costs a little), every other molecule the "low" bundle's (A1 + veto).
 

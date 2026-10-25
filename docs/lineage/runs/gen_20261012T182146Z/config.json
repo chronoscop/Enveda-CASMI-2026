@@ -1,0 +1,16 @@
+{
+  "pubchem_run": "runs/pcx_20261011T154602Z",
+  "m1_run": "runs/m1_20261011T042236Z",
+  "m2_run": "runs/m2_20261011T051116Z",
+  "channel": {
+    "top_analogs": 20,
+    "ppm": 10.0,
+    "top_parents": 100
+  },
+  "max_queries": 0,
+  "b_share": 1.0,
+  "chunk_size": 50,
+  "git_commit": "2f7160c7e156681966ff589a0ddf69df20044d84",
+  "git_dirty": false,
+  "git_diff_sha256": null
+}

@@ -123,7 +123,7 @@ def main():
     parser.add_argument("--dev-per-stratum", type=int, default=2500)
     parser.add_argument("--sim", help="scripts/simulate_spectra.py run whose fold_<k>.npz spectra join fold k's training rows")
     parser.add_argument("--models-from", help="no training: a new run whose fold_<k> link to this M2 run's fold models scores the "
-                        "--m1-run candidates with them (extra training queries, docs/extra_queries.md)")
+                        "--m1-run candidates with them (extra training queries)")
     for field, value in TrainParams().as_dict().items():
         parser.add_argument(f"--{field.replace('_', '-')}", type=type(value), default=value)
     args = parser.parse_args()

@@ -4,7 +4,7 @@
     python scripts/score_m1.py runs/m1_<UTC>                      # default ScoreParams
     python scripts/score_m1.py runs/m1_<UTC> --p 2 --tag p2       # one-variable experiment on the same cache
 
-Rankings scored on the same queries (docs/plan.md §5 views):
+Rankings scored on the same queries (the CV views of docs/method.md):
   mass        mass error only (control)
   library     M0: library similarity, then mass (list 1, the class-1 specialist)
   c2          list 2 alone (the class-2 specialist: non-library structures by analog score G)

@@ -1,17 +1,17 @@
 #!/usr/bin/env python
-"""Scenario table of an M3 run against a baseline: the one yardstick for adoption decisions (docs/plan.md §0, 2026-10-12).
+"""Scenario table of an M3 run against a baseline: the one yardstick for adoption decisions (since 2026-10-12).
 
     python scripts/scenario_table.py runs/m3_<new>[,runs/m3_<new seed 2>,...] runs/m3_<base>[,...]
 
 The test's class shares and the density of its class-2 / class-3 answers are unknown and must not be measured with
-leaderboard submissions, so a change has to hold over a grid (external review rounds 6-7):
+leaderboard submissions, so a change has to hold over a grid:
   weightings of the B / B_pc / C_gen queries: raw (every query alike: the CV's own, dense distribution), dm (analog-density
     matched, scripts/answer_density.py), dpm (density and popularity matched), dmc (dm with every density bin's share moved
     to the next colder bin);
   class shares (class 1, class 2 in the pool, class 2 only in PubChem, class 3):
     S1 0.16 / 0.26 / 0.26 / 0.32 (our working prior), S2 0.16 / 0.47 / 0.05 / 0.32 (PubChem-only molecules are rare),
     S3 0.28 / 0.20 / 0.00 / 0.52 (the shares another team inferred from its submissions).
-  class 1 (external review round 8), when both runs carry the class-1 twins A_x of train_m3.py --class1-twins:
+  class 1, when both runs carry the class-1 twins A_x of train_m3.py --class1-twins:
     A_1(alpha) = (1 - alpha)·A_np + alpha·A_x with alpha 0 (the test's class 1 looks like the 250 examples, most of them
     with more than 30 reference spectra) or 0.8 (it has the public libraries' reference counts, which A_x has; unweighted).
     f1 moves with alpha because M0's public score fixes f1 × (class-1 score of M0): with alpha 0.8 S1 and S2 take
@@ -252,7 +252,7 @@ def main():
         main_cells[s_name] = (point, lo, hi)
         lines.append(f"| {s_name} {' / '.join(f'{x:.2f}' for x in SHARES[s_name])} | {point:+.4f} ({lo:+.4f}..{hi:+.4f}) |")
     # Ranker seed noise (2026-10-13: a seed change alone moved the main cell by 0.003, outside the component CI): each run's own
-    # main-cell level, the spread within each side, and intervals widened by sigma_seed^2 (1/k_new + 1/k_base) (review round 14).
+    # main-cell level, the spread within each side, and intervals widened by sigma_seed^2 (1/k_new + 1/k_base).
     def level(rr, shares):
         total = 0.0
         for coefficient, name, weighting in main_terms(shares, ("C_gen_novel", "dm")):

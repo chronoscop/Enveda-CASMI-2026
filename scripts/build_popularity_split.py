@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""PubChem depositors per structure by kind (2026-10-16; review section 33, allocation 1: split the popularity count so the
+"""PubChem depositors per structure by kind (2026-10-16: split the popularity count so the
 ranker learns which kind of PubChem presence marks a measured molecule, instead of one total). For every structure (the CIDs
 sharing a standard InChIKey's 14-character block, as build_popularity.py), the number of distinct depositing sources in each
 category:

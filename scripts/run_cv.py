@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Evaluate a method on the v3 CV views (docs/plan.md §5) and write a report.
+"""Evaluate a method on the v3 CV views (docs/method.md, Cross-validation) and write a report.
 
     python scripts/run_cv.py m0                        # all folds, both role seeds
     python scripts/run_cv.py m0 --folds 0              # quick check on fold 0

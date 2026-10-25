@@ -38,7 +38,7 @@ class JointEmbedding(nn.Module):
 
 
 class LateInteraction(nn.Module):
-    """FLARE-style late interaction (bioRxiv 2026.01.27.702086; 2026-10-22, docs/experiments.md 19:3x UTC): the peak tokens of
+    """FLARE-style late interaction (bioRxiv 2026.01.27.702086; 2026-10-22): the peak tokens of
     the peak transformer and the atom states of the graph encoder are projected into one space, and a spectrum-structure score
     is the mean over the peaks of each peak's best atom similarity and the mean over the atoms of each atom's best peak
     similarity, averaged. JointEmbedding pools both sides first (one vector each) and added +0.0005 at ranker level (10-15);

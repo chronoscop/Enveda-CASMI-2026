@@ -62,7 +62,7 @@ def nearest_two(fp):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--runs", default="runs/m3_20261022T122216Z,runs/m3_20261022T122216Z_2,runs/m3_20261022T122216Z_3")
-    parser.add_argument("--coconut-full", default="/root/ext/coconut_full_2026-10/coconut_csv-10-2026.zip")
+    parser.add_argument("--coconut-full", default="data/external/coconut_full/coconut_csv-10-2026.zip")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--weight", default="w_B_all", choices=["w_B_all", "w_B_all_pop"], help="class-2/3 weights: dm, or dpm (the cold reading)")
     parser.add_argument("--grid", help="beta_pool:beta_gen:tau triples, comma separated (default: the 2026-10-24 grid)")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Winner of the ranker tuning (wrap-up A2; selection rule registered in docs/experiments.md 2026-10-24 20:26 UTC). Step 1 (--print-top3):
+"""Winner of the ranker tuning (selection rule registered before the search, 2026-10-24). Step 1 (--print-top3):
 the top 3 arms by nested dev map@25 of the seed-0 search (scripts/probes/ranker_params.py --save-scores), printed with the base as an
 --arms string for the seed-1 rerun on the same fold. Step 2 (default): per arm the two-seed mean dev map@25 and, on the held-out fold, the
 FIT composite of the two seeds' mean reciprocal ranks (class 1 = 0.2 A_np + 0.8 A_x raw, B 0.17, B_pc 0.15, C_gen 0.52 without the
@@ -36,7 +36,7 @@ def spec(values):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--search", required=True, help="--out of the seed-0 search")
-    parser.add_argument("--arms-file", default="runs/probes/tune/arms.txt")
+    parser.add_argument("--arms-file", default="configs/ranker_search_space.txt")
     parser.add_argument("--print-top3", action="store_true")
     parser.add_argument("--rerun", help="--out of the seed-1 rerun of the base and the top 3")
     parser.add_argument("--m3-run", help="the configuration's seed-0 run (views, weights)")

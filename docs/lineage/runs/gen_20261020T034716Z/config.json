@@ -1,0 +1,59 @@
+{
+  "pubchem_run": "runs/pcx_20261011T154602Z",
+  "m1_run": "runs/m1_20261011T042236Z",
+  "m2_run": "runs/m2_20261011T051116Z",
+  "channel": {
+    "top_analogs": 20,
+    "ppm": 10.0,
+    "top_parents": 300,
+    "edit_set": 3,
+    "stereo_free": true,
+    "product_budget": 20000
+  },
+  "max_queries": 0,
+  "b_share": 1.0,
+  "chunk_size": 10,
+  "chunk_order": "mass",
+  "batch": null,
+  "parents": "runs/prank_20261015T042015Z",
+  "count_known": true,
+  "queries_file": null,
+  "pruned_from": "/root/Enveda-CASMI-2026/runs/gen_20261019T130950Z",
+  "top": 350,
+  "features": [
+    "m2",
+    "gen_rank",
+    "gen_sim",
+    "gen_parents",
+    "gen_edit",
+    "mass_ppm",
+    "list_rank",
+    "heavy_atoms",
+    "m2_pct",
+    "m2_gap",
+    "n_list"
+  ],
+  "params": {
+    "objective": "lambdarank",
+    "metric": "map",
+    "eval_at": [
+      25
+    ],
+    "learning_rate": 0.05,
+    "num_leaves": 15,
+    "min_data_in_leaf": 100,
+    "feature_fraction": 0.8,
+    "bagging_fraction": 0.8,
+    "bagging_freq": 1,
+    "lambdarank_truncation_level": 30,
+    "verbosity": -1,
+    "deterministic": true,
+    "force_row_wise": true
+  },
+  "seeds": 3,
+  "train_queries": 4000,
+  "rounds": 300,
+  "git_commit": "fe4f5649eb582a459e7436be24caac72cf914a51",
+  "git_dirty": true,
+  "git_diff_sha256": "b9ea9cb723e9de07"
+}

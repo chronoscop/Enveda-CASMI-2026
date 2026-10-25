@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Blend of two rankers' out-of-fold scores (2026-10-17; registered in docs/experiments.md 21:15 UTC). Within every query
+"""Blend of two rankers' out-of-fold scores (2026-10-17). Within every query
 each side's m3 is standardised over the query's candidates (z; a constant query gets 0) and the two are added,
 w·z_A + (1 - w)·z_B. The answer's rank under the blend replaces rank_m3 in a pseudo run (side A's results.parquet and
 config.json) for scripts/scenario_table.py. Runs are paired in the given order (same seeds); the candidate rows of the two
