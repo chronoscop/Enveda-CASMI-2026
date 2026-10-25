@@ -52,6 +52,7 @@ def main():
     parser.add_argument("--blend-weight", type=float, default=0.5, help="weight of m3_run's group in the blend")
     parser.add_argument("--reference", help="run whose results.parquet holds the blended CV ranks (blend_rankers.py pseudo run)")
     parser.add_argument("--qidx", help="debugging: check only these CV qidx (comma list) instead of the stratified sample")
+    parser.add_argument("--shard", help="k/n: check only every n-th query of the sample from position k (run n processes side by side and add their counts; the per-query loop is mostly one core)")
     parser.add_argument("--dump", help="debugging: write the live candidates (identity, score, features) of the checked queries "
                         "to this parquet, to compare with the run's oof.parquet")
     parser.add_argument("--veto", type=float, default=0.0, help="post-hoc veto threshold applied after the ranker (as the bundle's "
@@ -91,6 +92,9 @@ def main():
               .apply(lambda g: g.sample(min(args.per_stratum, len(g)), random_state=2)).sort_values("qidx"))
     if args.qidx:
         sample = queries[queries.qidx.isin([int(x) for x in args.qidx.split(",")])].sort_values("qidx")
+    if args.shard:
+        k, n = (int(x) for x in args.shard.split("/"))
+        sample = sample.iloc[k::n].copy()
     sample["qidx_base"] = results.qidx_base.reindex(sample.qidx).to_numpy()   # the base query (a twin's generated list and parents)
     pool, ecfp, maccs = load_pool(dirs["pool"])
     fps = {"ecfp": np.asarray(ecfp), "maccs": np.asarray(maccs)}
