@@ -7,8 +7,8 @@ cd /root/Enveda-CASMI-2026 || exit 1
 source .venv/bin/activate
 log() { echo "[$(TZ=America/Phoenix date +%H:%M:%S)] $*"; }
 while ! grep -qE "gnn2 arms done|gnn2 arms failed" runs/logs/gnn2_arms_chain.log 2>/dev/null; do sleep 120; done
-# the hot side runs early and niced (scripts/chains/tune_hot_now.sh, 2026-10-24 22:2x UTC); the cold side waits for it too
-while ! grep -qE "tune hot done|tune hot failed" runs/logs/tune_hot_chain.log 2>/dev/null; do sleep 120; done
+# the hot side runs in scripts/chains/tune_hot_now.sh; the cold side runs next to it (2026-10-25: nice gives no priority under the cgroup
+# quota, two jobs share the CPU by thread demand and fill each other's serial phases, aggregate ~+30%)
 FAVG=$(cat runs/logs/ffwd2_avg_run.txt); GAVG=$(cat runs/logs/gnn2_avg_run.txt)
 eval "$(tr ' ' '\n' < runs/logs/set3ts_inputs.txt)"   # GEN FR F1 F2 F3
 COMMON="--m1-run runs/m1_20261011T042236Z --m2-run runs/m2_20261011T051116Z --a-np-share 0.5 \
