@@ -26,10 +26,19 @@ def key_of(frame):
     return (frame.qidx.to_numpy(np.int64) << 34) | (frame.source.to_numpy(np.int64) << 32) | frame.id.to_numpy(np.int64)
 
 
+def within_rank(qidx, score):
+    """1-based rank of each row by descending score within its query (ties: row order)."""
+    order = np.lexsort((np.arange(len(score)), -score, qidx))
+    rank = np.empty(len(score), np.float64)
+    rank[order] = pd.Series(qidx[order]).groupby(qidx[order], sort=False).cumcount().to_numpy() + 1
+    return rank
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("groups", nargs="+", help="comma separated runs with oof.parquet, one argument per configuration")
     parser.add_argument("--weights", help="one per group (default: equal)")
+    parser.add_argument("--rrf", type=float, help="reciprocal rank fusion instead of query z: sum_g w_g / (K + rank of the group's mean score within the query), the public notebook's operator (v7c: weights 0.6 / 0.4, K 3)")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
     groups = [[Path(r) for r in g.split(",")] for g in args.groups]
@@ -58,7 +67,10 @@ def main():
             total += o.m3.to_numpy(np.float64)
         means.append(total / len(g))
     q = frame.qidx.to_numpy()
-    score = means[0] if len(means) == 1 else sum(w * query_z(q, m) for w, m in zip(weights, means))
+    if args.rrf is not None and len(means) > 1:
+        score = sum(w / (args.rrf + within_rank(q, m)) for w, m in zip(weights, means))
+    else:
+        score = means[0] if len(means) == 1 else sum(w * query_z(q, m) for w, m in zip(weights, means))
     res = pd.read_parquet(first / "results.parquet")
     own = answer_ranks(frame, pd.read_parquet(first / "oof.parquet", columns=["m3"]).m3.to_numpy(np.float64)).reindex(res.qidx).to_numpy()
     ranked = res.rank_m3.to_numpy() > 0
