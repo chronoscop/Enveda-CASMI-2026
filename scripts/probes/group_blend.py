@@ -39,6 +39,7 @@ def main():
     parser.add_argument("groups", nargs="+", help="comma separated runs with oof.parquet, one argument per configuration")
     parser.add_argument("--weights", help="one per group (default: equal)")
     parser.add_argument("--rrf", type=float, help="reciprocal rank fusion instead of query z: sum_g w_g / (K + rank of the group's mean score within the query), the public notebook's operator (v7c: weights 0.6 / 0.4, K 3)")
+    parser.add_argument("--veto", help="post-hoc veto as the bundles apply it (export_bundle --posthoc-veto; blend_rankers.py --veto): a scripts/probes/ref_mismatch.py scores run, e.g. runs/probes/ref_mismatch_t06; its penalised candidates go below all others")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
     groups = [[Path(r) for r in g.split(",")] for g in args.groups]
@@ -46,7 +47,7 @@ def main():
     if len(weights) != len(groups):
         raise SystemExit("one weight per group")
     first = groups[0][0]
-    frame = pd.read_parquet(first / "oof.parquet", columns=["qidx", "source", "id", "is_answer"])
+    frame = pd.read_parquet(first / "oof.parquet", columns=["qidx", "qidx_base", "source", "id", "is_answer"])
     keys = None
     means = []
     for g in groups:
@@ -71,6 +72,14 @@ def main():
         score = sum(w / (args.rrf + within_rank(q, m)) for w, m in zip(weights, means))
     else:
         score = means[0] if len(means) == 1 else sum(w * query_z(q, m) for w, m in zip(weights, means))
+    if args.veto:
+        pen = pd.read_parquet(Path(args.veto) / "scores.parquet")
+        pen = pen[pen.neg_penalty < 0]
+        vetoed = pd.Index((pen.qidx.to_numpy(np.int64) << 26) | (pen.source.to_numpy(np.int64) << 24) | pen.id.to_numpy(np.int64))
+        hit = vetoed.get_indexer((frame.qidx_base.to_numpy(np.int64) << 26) | (frame.source.to_numpy(np.int64) << 24)
+                                 | frame.id.to_numpy(np.int64)) >= 0
+        score = np.where(hit, score - 1e6, score)
+        print(f"veto: {float(hit.mean()):.4f} of the candidate rows penalised", flush=True)
     res = pd.read_parquet(first / "results.parquet")
     own = answer_ranks(frame, pd.read_parquet(first / "oof.parquet", columns=["m3"]).m3.to_numpy(np.float64)).reindex(res.qidx).to_numpy()
     ranked = res.rank_m3.to_numpy() > 0
