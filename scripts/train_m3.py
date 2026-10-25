@@ -325,6 +325,7 @@ def main():
     parser.add_argument("--num-leaves", type=int, help="LightGBM num_leaves (default %d)" % PARAMS["num_leaves"])
     parser.add_argument("--min-data-in-leaf", type=int, help="LightGBM min_data_in_leaf (default %d)" % PARAMS["min_data_in_leaf"])
     parser.add_argument("--learning-rate", type=float, help="LightGBM learning_rate (default %g)" % PARAMS["learning_rate"])
+    parser.add_argument("--lgb-params", help="more LightGBM parameter overrides, 'key:value;key:value' (e.g. a tuning winner from scripts/probes/ranker_params.py: feature_fraction:0.5;bagging_fraction:0.6;lambda_l2:5); the named options above take precedence")
     parser.add_argument("--objective", choices=["lambdarank", "rank_xendcg"], help="LightGBM ranking objective (default %s; rank_xendcg: "
                         "listwise cross entropy, scripts/probes/ranker_objective.py)" % PARAMS["objective"])
     parser.add_argument("--a-np-share", type=float, help="share of view A's training weight on natural-product queries "
@@ -408,8 +409,12 @@ def main():
     if unknown:
         raise SystemExit(f"Unknown features: {unknown}")
     pi = args.pi if args.pubchem else 0.0
-    overrides = {k: v for k, v in (("num_leaves", args.num_leaves), ("min_data_in_leaf", args.min_data_in_leaf),
-                                   ("learning_rate", args.learning_rate), ("seed", args.seed), ("objective", args.objective)) if v is not None}
+    overrides = {}
+    for item in filter(None, (args.lgb_params or "").split(";")):
+        key, _, value = item.partition(":")
+        overrides[key] = json.loads(value) if value[:1] in "-0123456789.[{tf" else value
+    overrides.update({k: v for k, v in (("num_leaves", args.num_leaves), ("min_data_in_leaf", args.min_data_in_leaf),
+                                        ("learning_rate", args.learning_rate), ("seed", args.seed), ("objective", args.objective)) if v is not None})
     if args.generated and not args.pubchem:
         raise SystemExit("--generated needs --pubchem")
     used = [f for f in FEATURES if f not in dropped and (args.pubchem or f not in PUBCHEM_FEATURES)
