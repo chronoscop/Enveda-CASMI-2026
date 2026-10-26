@@ -19,8 +19,8 @@ Everything runs offline in a Kaggle notebook (T4, no internet) generated from th
 
 | final submission | high branch (library similarity s* ≥ 0.8) | low branch | public LB |
 |---|---|---|---:|
-| A, popularity-trusting ("hot") | v17 ranker + veto | tuned rank_xendcg ranker + veto | pending |
-| B, cold-leaning | v16 + popularity-split ranker + veto | 0.5 / 0.5 query-z blend of the tuned hot and tuned popularity-weighted rankers + veto | pending |
+| A, popularity-trusting ("hot") | v17 ranker + veto | tuned rank_xendcg ranker + veto | 0.415 |
+| B, cold-leaning | v16 + popularity-split ranker + veto | 0.5 / 0.5 query-z blend of the tuned hot and tuned popularity-weighted rankers + veto | 0.415 |
 
 Earlier versions scored 0.425 (v16), 0.423 (v24) and 0.416 (v25) on the public leaderboard; the history is in
 [docs/method.md](docs/method.md#what-moved-the-public-leaderboard).

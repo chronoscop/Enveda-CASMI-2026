@@ -135,6 +135,8 @@ class 3 is harder on the test.
 | v16 | NP-likeness prior | 0.425 |
 | v24 | gated, cold-leaning low branch | 0.423 |
 | v25 | gated, rank_xendcg low branch | 0.416 |
+| final A | v25 with the tuned ranker (127 leaves, learning rate 0.03) | 0.415 |
+| final B | 'v16 + split' high branch, blend of the tuned hot and cold rankers | 0.415 |
 
 Differences below about 0.02 are within the noise of the public leaderboard (about 124 molecules).
 
