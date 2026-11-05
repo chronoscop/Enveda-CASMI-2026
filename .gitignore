@@ -36,6 +36,8 @@ kaggle.json
 
 # Milestone 2026-10-25: working notes, experiment history and closed experiments stay on disk, out of git.
 /build_final_*/
+/build_fusion*/
+/build_external_public/
 /docs/*
 !/docs/method.md
 !/docs/reproduce.md

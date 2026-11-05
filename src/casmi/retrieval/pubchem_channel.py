@@ -355,6 +355,8 @@ def run_bundles(index_dir, pool_path, ecfp_path, channel_config, bundles, worker
     tasks = [[(int(i), *bundles[i][:4], bundles[i][4] if len(bundles[i]) > 4 else None) for i in order[s:s + chunk]]
              for s in range(0, len(order), chunk)]
     results = [None] * len(bundles)
+    # Each worker holds its own forward model on the GPU (about 2.6 GB): local dry runs with many threads cap them with CASMI_GPU_WORKERS.
+    workers = min(int(workers), int(os.environ.get("CASMI_GPU_WORKERS", workers)))
     with concurrent.futures.ProcessPoolExecutor(max_workers=max(1, int(workers)), mp_context=multiprocessing.get_context("spawn"),
                                                 initializer=_run_init,
                                                 initargs=(str(index_dir), str(pool_path), str(ecfp_path), dict(channel_config),

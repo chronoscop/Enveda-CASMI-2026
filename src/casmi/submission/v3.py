@@ -488,7 +488,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
             if "forward2" in config:  # the second forward model (graph encoder): gfwd_* features
                 t_fwd = time.monotonic()
                 forward2 = forward_candidate_scores(_forward_scorer(bundle, config["forward2"]), merged, molecule_rows, curated,
-                                                    *_forward_inputs(test), pool, extra, fingerprints)
+                                                    *_forward_inputs(test), pool, extra, fingerprints, workers=threads or available_cpus())
                 timings["forward2_seconds"] = round(time.monotonic() - t_fwd, 1)
             forward3 = None
             if "forward3" in config:  # the fragment-level forward model (FragForward): ffwd_* features

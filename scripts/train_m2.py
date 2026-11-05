@@ -162,8 +162,9 @@ def main():
     # the M1 run's assets (its CV design), as train_forward.py: run_cv.locate also demands the search view, whose code
     # hash moved on 10-13 (a function added to retrieval/entropy.py) although M2 never reads it
     dirs = {k: Path(v) for k, v in read_json(Path(args.m1_run) / "stage1.json")["dirs"].items()}
-    s_spec = B.structures_spec(cfg)
-    binned_dir = asset_dir("binned", B.binned_spec(cfg, B.library_spec(cfg, s_spec))) if not args.models_from else \
+    # the binned features of the M1 run's library, not the current code's spec: the 10-25 tidy edited chem/structures.py, which moved the
+    # structures and library keys although the assets are the same
+    binned_dir = asset_dir("binned", B.binned_spec(cfg, read_json(dirs["library"] / "manifest.json")["spec"])) if not args.models_from else \
         Path(read_json(Path(args.models_from) / "config.json")["binned_dir"])
     if not is_complete(binned_dir):
         raise SystemExit("Build the features first: python scripts/build_assets.py binned")
