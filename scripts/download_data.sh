@@ -3,7 +3,7 @@
 #
 #   bash scripts/download_data.sh [data_dir]      # default: $CASMI_DATA_DIR or <repo>/data/raw
 #
-# Creates a small tool venv (.venv-kaggle-tools, kaggle==2.2.4) and checks Kaggle
+# Creates a small tool venv (.venv-kaggle-tools, kaggle==2.2.4 + six) and checks Kaggle
 # authentication. When a login is needed it prints a browser authorization link: open it,
 # sign in, and paste the verification code back. The account must have accepted the
 # competition rules on kaggle.com.
@@ -26,7 +26,7 @@ else
     python3 -m venv "$TOOLS"
   fi
   if ! "$PY" -c 'from importlib.metadata import version; assert version("kaggle") == "2.2.4"' >/dev/null 2>&1; then
-    "$PY" -m pip install --quiet 'kaggle==2.2.4'
+    "$PY" -m pip install --quiet 'kaggle==2.2.4' six
   fi
   # A command that needs a valid login but not competition access. Kaggle 2.2.4's
   # login exits 1 when credentials already exist, so probe first.
