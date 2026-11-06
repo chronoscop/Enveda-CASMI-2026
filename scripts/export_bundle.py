@@ -18,7 +18,10 @@ the final M2 model (m2_final.pt) and the MACCS array, and list 2 orders its non-
 --list2-mode ("m2" or "mix"), with that mode's final dispatch rule from the report. When the --m3-run
 ranker was trained with PubChem candidates (train_m3.py --pubchem), the bundle records the PubChem channel
 settings and the block index's key and SHA256; the index itself is its own dataset
-(scripts/export_pubchem_dataset.py).
+(scripts/export_pubchem_dataset.py). With --c-model, the ranker groups named by --c-groups read model C's M2-family features
+(submission.v3 "m2c" block): the bundle adds C's final weights (c_final.pt), its selected wide-fingerprint bits (c_selected.npy)
+and the pool's canonical-tautomer SMILES (c_pool_taut.parquet, ~17 MB) from which the pool candidates' wide fingerprints are
+computed at run time.
 """
 import argparse
 from datetime import datetime, timezone
@@ -43,6 +46,42 @@ def kaggle_username():
         if not user and config.is_file():
             user = json.loads(config.read_text()).get("username")
     return user or "<kaggle-username>"
+
+
+def export_c_model(out, run, groups, pool_dir, rankers, features, unmarked=False, precision="bf16"):
+    """Copy model C's final weights and selected bits into the bundle, write the pool's canonical-tautomer SMILES, return the m2c block.
+    rankers: {"main": [run dirs], "blend": [run dirs]}; the named groups' rankers must say arm C in their config.json (unless unmarked)."""
+    import numpy as np
+    from casmi.chem.pubchem_blocks import file_sha256
+    from casmi.ranker.features import M2_FAMILY
+    names = [g for g in groups.split(",") if g]
+    if not names or set(names) - {"main", "blend"}:
+        raise SystemExit(f"--c-groups: main and / or blend, got {groups!r}")
+    if "blend" in names and not rankers["blend"]:
+        raise SystemExit("--c-groups blend needs --m3-blend")
+    if not set(M2_FAMILY) & set(features):
+        raise SystemExit("the rankers use no M2-family feature: model C would change nothing")
+    for name in names:
+        for ranker in rankers[name]:
+            arm = json.loads((ranker / "config.json").read_text(encoding="utf-8")).get("arm")
+            if arm != "C" and not unmarked:
+                raise SystemExit(f"{ranker}: config.json says arm {arm!r}, not a ranker trained on C's features (--c-unmarked for a smoke test)")
+    c_config = json.loads((run / "config.json").read_text(encoding="utf-8"))
+    selected = np.load(run / "selected.npy")
+    if c_config.get("arm") != "C" or int(c_config["n_bits"]) != len(selected) or not (run / "final.pt").is_file():
+        raise SystemExit(f"{run}: not a finished C run with its selected bits")
+    if Path(c_config["dirs"]["pool"]).resolve() != Path(pool_dir).resolve():
+        raise SystemExit(f"{run} was trained on another pool asset than this bundle's")
+    shutil.copyfile(run / "final.pt", out / "c_final.pt")
+    shutil.copyfile(run / "selected.npy", out / "c_selected.npy")
+    taut = pd.read_parquet(Path(pool_dir) / "pool.parquet", columns=["official_key", "taut_smiles"])
+    if taut.taut_smiles.isna().any():
+        raise SystemExit("pool structures without a canonical tautomer")
+    taut.to_parquet(out / "c_pool_taut.parquet", index=False, compression="zstd")
+    files = ("c_final.pt", "c_selected.npy", "c_pool_taut.parquet")
+    return {"weights": "c_final.pt", "selected": "c_selected.npy", "pool_taut": "c_pool_taut.parquet", "n_bits": int(len(selected)),
+            "groups": names, "precision": precision, "run": str(run), "selection": c_config.get("selection"), "steps": c_config.get("steps"),
+            "rankers": {name: [str(r) for r in rankers[name]] for name in names}, "sha256": {name: file_sha256(out / name) for name in files}}
 
 
 def main():
@@ -78,7 +117,17 @@ def main():
                         "candidate 'FragForward two-seed average', 2026-10-22)")
     parser.add_argument("--forward3-final", help="the fragment-level forward model's all-data run (train_fragforward.py --fold -1) "
                         "when the M3 run used a third forward family (ffwd_*)")
+    parser.add_argument("--c-model", help="model C's final run (scripts/probes/c_cold/train_c_final.py: final.pt, selected.npy, config.json): "
+                        "the rankers of --c-groups read C's M2-family features instead of M2's (bundle block m2c; needs --m3-run)")
+    parser.add_argument("--c-groups", default="blend", help="ranker groups that read C's M2 family: blend (the --m3-blend rankers), main "
+                        "(--m3-run and --m3-extra) or main,blend")
+    parser.add_argument("--c-precision", default="bf16", choices=["bf16", "fp32"], help="C's inference precision, the one its rankers' "
+                        "C features were computed with (G2-C's dumps: bf16 autocast)")
+    parser.add_argument("--c-unmarked", action="store_true", help="accept rankers whose config.json does not say arm C (rankers trained "
+                        "on M2's features: only to smoke-test the code path, never for a submission)")
     args = parser.parse_args()
+    if args.c_model and not args.m3_run:
+        parser.error("--c-model needs --m3-run (model C feeds ranker groups)")
     cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
     s_spec = B.structures_spec(cfg)
     p_spec, l_spec = B.pool_spec(cfg, s_spec), B.library_spec(cfg, s_spec)
@@ -152,6 +201,10 @@ def main():
                     shutil.copyfile(run / "final.txt", out / f"m3_blend_{k}.txt")
                     blend["models"].append(f"m3_blend_{k}.txt")
                     blend["runs"].append(str(run))
+            if args.c_model:   # model C's M2 family for the rankers of --c-groups
+                m1["m2c"] = export_c_model(out, Path(args.c_model), args.c_groups, p_dir,
+                                           {"main": [m3_run] + extra_runs, "blend": [Path(r) for r in blend["runs"]] if blend else []},
+                                           m3_config["features"], args.c_unmarked, args.c_precision)
             m1.update({"method": "m3", "m3": {"model": "m3_model.txt", **({"models": models, "runs": [str(m3_run)] + [str(r) for r in extra_runs]} if extra_runs else {}),
                                              **({"blend": blend} if blend else {}),
                                              "features": m3_config["features"], "x3": bool(m3_config.get("x3", False)),
