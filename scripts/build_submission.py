@@ -58,6 +58,9 @@ def main():
     parser.add_argument("--gated-low", help="query-gated submission (casmi.submission.gated, 2026-10-19): this bundle ranks the "
                         "molecules whose M1 best library similarity is below --gate, --bundle the others; both are attached")
     parser.add_argument("--gate", type=float, default=0.8)
+    parser.add_argument("--docker-image", help="pin the kernel's Docker image (kernel-metadata docker_image, e.g. "
+                        "gcr.io/kaggle-private-byod/python@sha256:<digest>): a kernel version otherwise runs on whatever image the "
+                        "server picks, which can be another version's pin (2026-11-07: versions 24-26 were pinned to a Python 3.12 image)")
     args = parser.parse_args()
     if args.gated_low and args.probe:
         parser.error("--gated-low and --probe are separate notebooks")
@@ -147,9 +150,11 @@ def main():
                     "competition_sources": [args.competition], "kernel_sources": [], "model_sources": []}
         if args.accelerator != "none":
             metadata["machine_shape"] = args.accelerator
+        if args.docker_image:
+            metadata["docker_image"] = args.docker_image
         (out.parent / "kernel-metadata.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
         print(f"Wrote {out.parent / 'kernel-metadata.json'}: kernel {metadata['id']}, inputs {metadata['dataset_sources']}, "
-              f"accelerator {args.accelerator}")
+              f"accelerator {args.accelerator}, image {args.docker_image or 'server default'}")
 
 
 if __name__ == "__main__":

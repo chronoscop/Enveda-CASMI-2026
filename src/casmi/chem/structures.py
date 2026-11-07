@@ -112,7 +112,7 @@ def resolve_workers(workers=None):
 def limit_child_threads():
     """Spawned workers inherit this environment. Each worker needs one thread; by default OpenBLAS
     starts one per core and pyarrow's jemalloc adds background threads, which with ~90 workers exceeds
-    a container's task limit (pids.max, e.g. 5120) and kills workers."""
+    the container's task limit (pids.max 5120 on the RunPod pod) and kills workers."""
     for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
         os.environ[name] = "1"
     os.environ["ARROW_DEFAULT_MEMORY_POOL"] = "system"

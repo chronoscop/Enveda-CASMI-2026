@@ -39,7 +39,9 @@ from .fusion import tanimoto_packed
 
 _FAST = {}
 _MISSING = object()
-RECORD_FIELDS = ("status", "official_key", "output_smiles", "formula", "exact_mass", "heavy_atoms", "ecfp", "maccs")
+# taut_smiles (the official canonical tautomer the fingerprints come from) rides along for model C's wide fingerprints
+# (chem/wide_fp.py, submission.v3 with an m2c block); nothing ranks or keys on it.
+RECORD_FIELDS = ("status", "official_key", "output_smiles", "formula", "exact_mass", "heavy_atoms", "ecfp", "maccs", "taut_smiles")
 
 
 def init_worker(ecfp_radius=2, ecfp_bits=2048):

@@ -362,9 +362,36 @@ def forward_feature_names(prefix="fwd"):
     """FORWARD_FEATURES of a forward model whose columns start with prefix (a second model: e.g. "gfwd")."""
     return [prefix + name[3:] for name in FORWARD_FEATURES]
 FWD_LL_FLOOR = -50.0   # a candidate whose ion formula cannot be formed under the spectrum's adduct
+# The M2 family: a fingerprint model's candidate score and its ranks / gaps / z within the query and within the candidate's source.
+# build_features computes them from the m2 column; m2_family_columns is that one definition, also used to give a ranker group the
+# family of another fingerprint model (model C, ranker.inference.m3_orders(m2_alt=...)).
+M2_FAMILY = ["m2", "m2_gap", "m2_rank", "m2_z", "m2_gap_src", "m2_rank_src"]
 FEATURES = ["s_lib", "in_lib", "lib_gap", "lib_rank", "g", "g_gap", "g_rank", "self_hybrid", "m2", "m2_gap", "m2_rank",
             "m2_z", "mass_ppm", "mass_rank", "formula_rank", "formula_size", "heavy_atoms",
             "q_s_star", "q_top_analog", "q_n_candidates", "q_n_spectra", "q_tims", "q_mass", *PUBCHEM_FEATURES, *GENERATED_FEATURES]
+
+
+def m2_family_columns(f, m2):
+    """{name: values} of M2_FAMILY for scores m2 aligned with the rows of a build_features table f (its qidx, pubchem and generated
+    columns): the score as float32, its gap to the query's best, rank within the query (min method), z within the query (sample SD;
+    0 where the SD is 0 or undefined), gap and rank within the candidate's source (qidx, pubchem, generated)."""
+    s = pd.DataFrame({"qidx": f.qidx.to_numpy(), "pubchem": f.pubchem.to_numpy(), "generated": f.generated.to_numpy(),
+                      "m2": np.asarray(m2, np.float32)}, index=f.index)
+    grouped = s.groupby("qidx", sort=False)
+    out = {"m2": s.m2, "m2_gap": grouped.m2.transform("max") - s.m2, "m2_rank": grouped.m2.rank(ascending=False, method="min").astype(np.float32)}
+    std = grouped.m2.transform("std").replace(0, np.nan)
+    out["m2_z"] = ((s.m2 - grouped.m2.transform("mean")) / std).fillna(0.0).astype(np.float32)
+    by_source = s.groupby(["qidx", "pubchem", "generated"], sort=False)
+    out["m2_gap_src"] = by_source.m2.transform("max") - s.m2
+    out["m2_rank_src"] = by_source.m2.rank(ascending=False, method="min").astype(np.float32)
+    return out
+
+
+def replace_m2_family(f, m2):
+    """f with M2_FAMILY recomputed from other scores m2 (aligned with its rows), every other column untouched; in place, returns f."""
+    for name, values in m2_family_columns(f, m2).items():
+        f[name] = values
+    return f
 
 
 def _ranges(sorted_qidx, query_ids):
@@ -447,19 +474,16 @@ def build_features(queries, candidates, analogs, pool, ecfp, m2=None, log=print,
     for column in GENERATED_FEATURES[1:]:
         f[column] = candidates[column].to_numpy(np.float32) if column in candidates else np.zeros(len(candidates), np.float32)
     grouped = f.groupby("qidx", sort=False)
+    family = m2_family_columns(f, f.m2.to_numpy())
     f["lib_gap"] = grouped.s_lib.transform("max") - f.s_lib
     f["lib_rank"] = grouped.s_lib.rank(ascending=False, method="min").astype(np.float32)
     f["g_gap"] = grouped.g.transform("max") - f.g
     f["g_rank"] = grouped.g.rank(ascending=False, method="min").astype(np.float32)
-    f["m2_gap"] = grouped.m2.transform("max") - f.m2
-    f["m2_rank"] = grouped.m2.rank(ascending=False, method="min").astype(np.float32)
-    std = grouped.m2.transform("std").replace(0, np.nan)
-    f["m2_z"] = ((f.m2 - grouped.m2.transform("mean")) / std).fillna(0.0).astype(np.float32)
+    f["m2_gap"], f["m2_rank"], f["m2_z"] = family["m2_gap"], family["m2_rank"], family["m2_z"]
     by_source = f.groupby(["qidx", "pubchem", "generated"], sort=False)
     f["g_gap_src"] = by_source.g.transform("max") - f.g
     f["g_rank_src"] = by_source.g.rank(ascending=False, method="min").astype(np.float32)
-    f["m2_gap_src"] = by_source.m2.transform("max") - f.m2
-    f["m2_rank_src"] = by_source.m2.rank(ascending=False, method="min").astype(np.float32)
+    f["m2_gap_src"], f["m2_rank_src"] = family["m2_gap_src"], family["m2_rank_src"]
     f["mass_rank"] = grouped.mass_ppm.rank(method="min").astype(np.float32)
     formula_err = f.groupby(["qidx", "formula"], sort=False).mass_ppm.transform("min")
     f["formula_size"] = f.groupby(["qidx", "formula"], sort=False).pool_id.transform("size").astype(np.float32)

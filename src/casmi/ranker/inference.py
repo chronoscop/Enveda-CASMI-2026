@@ -17,7 +17,7 @@ from ..retrieval.m1 import m2_candidate_scores
 from ..retrieval.rank import EVIDENCE_COLUMNS
 from .features import (SOURCE_FEATURES, add_analyticon_features, add_consensus_features, add_family_features, add_forward_features, add_fragment_features, add_popularity_features,
                        add_ref_mismatch, add_reference_features, add_source_features, add_structure_prior_features, apply_x3,
-                       build_features, posthoc_veto_mask)
+                       build_features, posthoc_veto_mask, replace_m2_family)
 from .pubchem import extended_pool, merge_candidates, pubchem_rows, structures_from_records
 
 
@@ -97,15 +97,20 @@ def query_z(qidx, scores):
     return np.where(std > 0, z, 0.0)
 
 
-def ranker_scores(model, features, used):
+def ranker_scores(model, features, used, tables=None):
     """M3 scores of a feature table: one LightGBM ranker, a list of them (seeds of one configuration: their mean score), or a
     blend {"groups": [list of rankers, ...], "weights": [...]} (2026-10-17, scripts/probes/blend_rankers.py): each group's
-    mean score standardized within the query (query_z), then the weighted sum."""
+    mean score standardized within the query (query_z), then the weighted sum. tables: per group (a single ranker or list: one
+    entry), the feature table that group reads instead of `features`, same rows (None = features): a group trained on another
+    fingerprint model's M2 family (m3_orders(m2_alt=...))."""
     if not len(features):
         return np.zeros(0)
     if isinstance(model, dict):
-        return sum(w * query_z(features.qidx.to_numpy(), ranker_scores(g, features, used))
-                   for g, w in zip(model["groups"], model["weights"]))
+        tables = [None] * len(model["groups"]) if tables is None else list(tables)
+        return sum(w * query_z(features.qidx.to_numpy(), ranker_scores(g, features if table is None else table, used))
+                   for g, w, table in zip(model["groups"], model["weights"], tables))
+    if tables is not None and tables[0] is not None:
+        features = tables[0]
     models = model if isinstance(model, (list, tuple)) else [model]
     return np.mean([m.predict(features[used]) for m in models], axis=0)
 
@@ -151,7 +156,7 @@ def analyticon_prior(pool_keys, ext_pool, ext_ecfp, keys, beta_pool, beta_gen, t
 
 def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward=None, forward2=None, popularity=None,
               fragments=None, reference=None, x3=False, forward3=None, family=None, structure_prior=None, workers=1,
-              ref_mismatch=0.0, veto=0.0, prior=None, analyticon=None):
+              ref_mismatch=0.0, veto=0.0, prior=None, analyticon=None, m2_alt=None, alt_groups=()):
     """Ranked pool ids per query (list aligned with queries.qidx) and the feature table. forward / forward2: (ll, cosine)
     arrays aligned with candidates (models/forward.py ForwardScorer) when the ranker uses FORWARD_FEATURES (fwd_*) /
     the second forward model's gfwd_* features; popularity: [len(candidates), 3] PubChem counts (POPULARITY_FEATURES);
@@ -162,7 +167,10 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward
     STRUCTURE_PRIOR_FEATURES; workers: processes for the analog features (build_features; same values as one process);
     ref_mismatch: the threshold of train_m3.py --ref-mismatch (features.add_ref_mismatch; 0 = not used); veto: the post-hoc
     veto's threshold (features.posthoc_veto_mask: those candidates go below all others; 0 = no veto); prior: an additive score
-    per (extended) pool id, e.g. analyticon_prior(), added before the veto; analyticon: analyticon_arrays() for ANALYTICON_FEATURES."""
+    per (extended) pool id, e.g. analyticon_prior(), added before the veto; analyticon: analyticon_arrays() for ANALYTICON_FEATURES;
+    m2_alt: another fingerprint model's scores aligned with candidates (model C, c_candidate_scores): the ranker groups in alt_groups
+    (0 = the main group, 1 = the blend group) read the M2 family (features.M2_FAMILY) computed from them, every other feature
+    unchanged; the other groups and the returned table keep M2's."""
     features = build_features(queries, candidates, analogs, pool, ecfp, m2, log=lambda *a, **k: None, workers=workers)
     if forward is not None:
         add_forward_features(features, *forward)
@@ -193,7 +201,16 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward
         add_source_features(features)
     if any(name.startswith("cons_") for name in used):   # candidate consensus (CONSENSUS_FEATURES), from the tables at hand
         add_consensus_features(features, np.asarray(ecfp))
-    scores = ranker_scores(model, features, used)
+    tables = None
+    if m2_alt is not None:
+        if any(name.startswith("cons_") for name in used):
+            raise ValueError("consensus features over another model's M2 scores are not defined")
+        n_groups = len(model["groups"]) if isinstance(model, dict) else 1
+        if not set(alt_groups) <= set(range(n_groups)):
+            raise ValueError(f"alt_groups {list(alt_groups)} outside the model's {n_groups} group(s)")
+        alt = replace_m2_family(features.copy(), m2_alt)
+        tables = [alt if g in set(alt_groups) else None for g in range(n_groups)]
+    scores = ranker_scores(model, features, used, tables)
     if prior is not None:
         scores = scores + np.asarray(prior)[features.pool_id.to_numpy(np.int64)]
     if veto:
@@ -202,6 +219,77 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward
     ordered = features.iloc[order]
     lists = {q: g.pool_id.to_numpy() for q, g in ordered.groupby("qidx", sort=False)}
     return [lists.get(q, np.empty(0, np.int64)) for q in queries.qidx], features
+
+
+def c_candidate_bits(candidates, pool_taut, extra, selected, workers=1):
+    """Model C's selected wide bits (chem/wide_fp.py) of every distinct candidate structure: (packed bits [n distinct, bytes], inverse:
+    row -> distinct structure, report). candidates: rows with pool_id = extended id (pool, then each table of extra in order:
+    PubChem, generated structures); pool_taut: the canonical-tautomer SMILES of every pool id; extra tables: their taut_smiles where
+    the records carried it, else their output_smiles is canonicalized first (the same official steps); selected: the C run's raw-bit
+    positions. Fingerprints are computed once per distinct structure, in `workers` processes."""
+    import time
+    from ..chem.wide_fp import wide_rows
+    started = time.monotonic()
+    ids = candidates.pool_id.to_numpy(np.int64)
+    uniq, inverse = np.unique(ids, return_inverse=True)
+    starts = np.cumsum([0, len(pool_taut)] + [len(e) for e in extra])
+    src = np.searchsorted(starts, uniq, side="right") - 1
+    smiles = np.empty(len(uniq), dtype=object)
+    canonicalize = np.zeros(len(uniq), bool)
+    for s in np.unique(src):
+        sel, local = src == s, uniq[src == s] - starts[s]
+        if s == 0:
+            smiles[sel] = np.asarray(pool_taut, dtype=object)[local]
+            continue
+        e = extra[s - 1]
+        taut = e.taut_smiles.to_numpy(dtype=object)[local] if "taut_smiles" in e else np.full(len(local), None, dtype=object)
+        missing = np.array([not isinstance(x, str) for x in taut], bool)
+        smiles[sel] = np.where(missing, e.output_smiles.to_numpy(dtype=object)[local], taut)
+        canonicalize[np.flatnonzero(sel)[missing]] = True
+    packed, ok = wide_rows(smiles, np.asarray(selected, np.int64), workers=workers, canonicalize=canonicalize)
+    report = {"rows": int(len(ids)), "structures": int(len(uniq)), "by_source": np.bincount(src, minlength=len(starts) - 1).tolist(),
+              "failed": int((~ok).sum()), "canonicalized": int(canonicalize.sum()), "bits_seconds": round(time.monotonic() - started, 1)}
+    return packed, inverse, report
+
+
+def c_scores_from_bits(logits, owner, packed, inverse, device=None, chunk=5_000):
+    """Score of row r = logits[owner[r]] . bits of structure inverse[r] (the CV's scripts/probes/m2_arms/common.score_rows: unpacked bits
+    times the query's logits, summed over the bits), by torch on `device` in chunks of `chunk` rows, accumulated in float64 and returned
+    as float32: the sum does not depend on the chunking or the device (float32 accumulation, the CV's, moves it by up to ~2e-5)."""
+    import torch
+    device = device or torch.device("cpu")
+    logits = np.ascontiguousarray(logits, np.float32)
+    n_bits = logits.shape[1]
+    if packed.shape[1] != (n_bits + 7) // 8:
+        raise ValueError(f"C logits have {n_bits} bits, the packed rows {packed.shape[1]} bytes")
+    if device.type != "cuda":   # [chunk, n_bits] float32 and float64 temporaries: ~0.3 GB per 2,000 rows
+        chunk = min(chunk, 2000)
+    owner = np.asarray(owner, np.int64)
+    scores = np.empty(len(owner), np.float32)
+    shifts = torch.arange(8, device=device, dtype=torch.uint8)
+    with torch.no_grad():
+        logits_t = torch.as_tensor(logits, device=device)
+        owner_t = torch.as_tensor(owner, device=device)
+        for a in range(0, len(owner), chunk):
+            b = min(a + chunk, len(owner))
+            rows = torch.as_tensor(packed[inverse[a:b]], device=device)
+            bits = ((rows.unsqueeze(-1) >> shifts) & 1).reshape(len(rows), -1)[:, :n_bits].float()
+            scores[a:b] = (bits * logits_t[owner_t[a:b]]).sum(dim=1, dtype=torch.float64).cpu().numpy().astype(np.float32)
+    return scores
+
+
+def c_candidate_scores(logits, candidates, pool_taut, extra, selected, workers=1, device=None, chunk=5_000):
+    """Model C's score of every candidate row (models/fpnet.py, chem/wide_fp.py): its query's C logits . the candidate structure's
+    selected wide bits (c_candidate_bits, c_scores_from_bits). logits: [n queries, n bits] float32 (fpnet.query_logits); candidates:
+    rows with qidx = query position and pool_id = extended id. Returns (scores float32 aligned with candidates, report)."""
+    import time
+    started = time.monotonic()
+    if np.asarray(logits).shape[1] != len(selected):
+        raise ValueError(f"C logits have {np.asarray(logits).shape[1]} bits, the selection {len(selected)}")
+    packed, inverse, report = c_candidate_bits(candidates, pool_taut, extra, selected, workers)
+    scores = c_scores_from_bits(logits, candidates.qidx.to_numpy(np.int64), packed, inverse, device, chunk)
+    report["seconds"] = round(time.monotonic() - started, 1)
+    return scores, report
 
 
 def family_counts(candidates, keys, generated_runs):

@@ -15,6 +15,12 @@ With a "pubchem" block in the bundle config, each molecule's PubChem candidates 
 worker processes) join its pool candidates before M3 ranks them; the block index (chem/pubchem_blocks.py,
 about 2 GB) is a separate Kaggle dataset, checked against the key and SHA256 the bundle records.
 
+Model C (bundle block "m2c", scripts/export_bundle.py --c-model; 2026-11-06): the ranker groups it names ("main" = m3.models, "blend" =
+m3.blend.models) read the M2-family features (ranker.features.M2_FAMILY) of a second fingerprint model, our FPNet rewrite
+(models/fpnet.py: query logits from the merged spectra) scored against wide fingerprints of each candidate's canonical tautomer
+(chem/wide_fp.py: the pool's from c_pool_taut.parquet, PubChem and generated ones from their records), every other feature and
+every candidate set unchanged (retrieval stays on M2). Without the block nothing of this runs.
+
 Sanity check: test spectra whose curated peaks and precursor equal a training spectrum are matched to
 that structure. The released placeholder test is made of training copies, so its MRR against those
 matches must be ~1; the hidden test should have no matches. Dry runs only: mask_test_structures=True
@@ -210,6 +216,63 @@ def _forward_scorer(bundle, forward_config):
     return ForwardScorer(model, vocab, device, **forward_config.get("scorer", {}))
 
 
+def _verify_file(bundle, name, digest):
+    from ..chem.pubchem_blocks import file_sha256
+    if file_sha256(bundle / name) != digest:
+        raise AssertionError(f"{name} differs from the bundle's record")
+
+
+def c_groups(c_config, m3_config):
+    """Ranker group indices (0 = main, 1 = blend) that read model C's M2 family."""
+    names = list(c_config["groups"])
+    if not names or set(names) - {"main", "blend"}:
+        raise ValueError(f"m2c groups must be 'main' and / or 'blend', got {names}")
+    if "blend" in names and not m3_config.get("blend"):
+        raise ValueError("m2c names the blend group, the bundle has no m3 blend")
+    return tuple(0 if name == "main" else 1 for name in names)
+
+
+def c_model_logits(bundle, c_config, test, curated, molecule_rows):
+    """Model C's logits of every test molecule ([n_molecules, n_bits] float32; models/fpnet.query_logits on compute_device()), the
+    precision used and the model's selected bit positions. Precision: the bundle's (the one its rankers' C features were computed
+    with); "bf16" = bfloat16 autocast on a GPU that runs it, else float32 (logged), "fp32" = float32 everywhere."""
+    import torch
+    from ..models.fpnet import Spectra, inference_precision, load_fpnet, query_logits
+    for key in ("weights", "selected", "pool_taut"):
+        _verify_file(bundle, c_config[key], c_config["sha256"][c_config[key]])
+    selected = np.load(bundle / c_config["selected"])
+    model = load_fpnet(bundle / c_config["weights"], compute_device())
+    if model.n_bits != len(selected) or model.n_bits != int(c_config["n_bits"]):
+        raise AssertionError(f"C model predicts {model.n_bits} bits; selection {len(selected)}, bundle {c_config['n_bits']}")
+    wanted = c_config.get("precision", "bf16")
+    if wanted not in ("bf16", "fp32"):
+        raise ValueError(f"m2c precision {wanted!r}")
+    precision = inference_precision(model) if wanted == "bf16" else "fp32"
+    spectra = Spectra.from_table(test, curated)
+    try:
+        logits = query_logits(model, spectra, molecule_rows, precision=precision, fallback_adducts=True)
+    except RuntimeError as error:   # a GPU whose bfloat16 kernels fail on some batch shape: the whole step in float32
+        if precision == "fp32":
+            raise
+        print(f"C model: bfloat16 inference failed ({error!r}); float32", flush=True)
+        precision = "fp32"
+        logits = query_logits(model, spectra, molecule_rows, precision=precision, fallback_adducts=True)
+    if precision != wanted:
+        print(f"C model: the rankers' features were computed in {wanted}, this device ran {precision}", flush=True)
+    del model
+    if compute_device().type == "cuda":
+        torch.cuda.empty_cache()
+    return logits, precision, selected
+
+
+def c_pool_taut(bundle, c_config, pool):
+    """The pool's canonical-tautomer SMILES (c_pool_taut.parquet), checked row by row against pool.parquet's official keys."""
+    table = pd.read_parquet(bundle / c_config["pool_taut"])
+    if len(table) != len(pool) or not (table.official_key.to_numpy() == pool.official_key.to_numpy()).all():
+        raise AssertionError(f"{c_config['pool_taut']} is not aligned with pool.parquet")
+    return table.taut_smiles.to_numpy(dtype=object)
+
+
 def _device_summary():
     """Device the models ran on, with the GPU name and peak memory when it was CUDA."""
     if _DEVICE is None or _DEVICE.type != "cuda":
@@ -384,6 +447,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     keys = pool.official_key.to_numpy()
     records, ranked_keys = [], {}
     m3_lists, pc_diagnostics, gen_count = None, None, None
+    c_info = None   # model C's summary (m2c bundles)
     if method == "m3":
         import lightgbm as lgb
         from ..ranker.inference import (add_pubchem, bundle_spectra, forward_candidate_scores, m3_orders, m3_tables, pubchem_inputs,
@@ -406,6 +470,13 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
             (out_dir / "submission_manifest.json").write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
             print(f"s* of {len(s_star)} molecules written ({summary['timings']['total_seconds']} s)", flush=True)
             return summary
+        c_config, c_logits = config.get("m2c"), None
+        if c_config is not None:   # model C's logits (the ranker groups in c_config["groups"] read its M2 family)
+            t_c = time.monotonic()
+            alt_groups = c_groups(c_config, config["m3"])
+            c_logits, c_precision, c_selected = c_model_logits(bundle, c_config, test, curated, molecule_rows)
+            c_info = {"groups": list(c_config["groups"]), "precision": c_precision}
+            timings["c_logits_seconds"] = round(time.monotonic() - t_c, 1)
         # several rankers (seeds of one configuration) average their scores (checked on OOF scores)
         booster = [lgb.Booster(model_file=str(bundle / name)) for name in config["m3"].get("models", [config["m3"]["model"]])]
         if config["m3"].get("blend"):   # a second configuration's rankers, blended by within-query z-scores (ranker.inference.ranker_scores)
@@ -539,12 +610,21 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                 ac = config["m3"]["ac_prior"]
                 prior = analyticon_prior(pool.official_key.to_numpy(dtype=object), ext_pool, ext_ecfp,
                                          pd.read_parquet(bundle / ac["keys"]).key.tolist(), ac["beta_pool"], ac["beta_gen"], ac["tau"])
+            c_scores = None
+            if c_logits is not None:   # model C's score of every candidate row (pool, PubChem, generated)
+                from ..ranker.inference import c_candidate_scores
+                t_c = time.monotonic()
+                c_scores, c_report = c_candidate_scores(c_logits, merged, c_pool_taut(bundle, c_config, pool), extra, c_selected,
+                                                        workers=threads or available_cpus(), device=compute_device())
+                c_info.update(c_report)
+                timings["c_scores_seconds"] = round(time.monotonic() - t_c, 1)
             orders, _ = m3_orders(booster, config["m3"]["features"], queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, forward,
                                   forward2, popularity, fragments,
                                   reference_candidate_evidence(tables[1], merged) if use_reference else None, x3=config["m3"].get("x3", False),
                                   forward3=forward3, family=family, structure_prior=structure_prior, workers=threads or available_cpus(),
                                   ref_mismatch=config["m3"].get("ref_mismatch", 0.0),
-                                  veto=config["m3"].get("posthoc_veto", 0.0), prior=prior, analyticon=analyticon)
+                                  veto=config["m3"].get("posthoc_veto", 0.0), prior=prior, analyticon=analyticon,
+                                  **({"m2_alt": c_scores, "alt_groups": alt_groups} if c_scores is not None else {}))
             gen_count = len(generated) if generated is not None else None
             smiles = np.concatenate([smiles] + [e.output_smiles.to_numpy() for e in extra])
             keys = np.concatenate([keys] + [e.official_key.to_numpy() for e in extra])
@@ -559,10 +639,19 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                 timings["forward_seconds"] = round(time.monotonic() - t_fwd, 1)
             popularity = (_popularity_counts(config, popularity_dir, tables[1], pool.official_key.to_numpy(dtype=object))
                           if "popularity" in config else None)
+            c_scores = None
+            if c_logits is not None:
+                from ..ranker.inference import c_candidate_scores
+                t_c = time.monotonic()
+                c_scores, c_report = c_candidate_scores(c_logits, tables[1], c_pool_taut(bundle, c_config, pool), [], c_selected,
+                                                        workers=threads or available_cpus(), device=compute_device())
+                c_info.update(c_report)
+                timings["c_scores_seconds"] = round(time.monotonic() - t_c, 1)
             orders, _ = m3_orders(booster, config["m3"]["features"], *tables, pool, fingerprints["ecfp"], forward, None, popularity,
                                   reference=reference_candidate_evidence(tables[1], tables[1]) if use_reference else None, x3=config["m3"].get("x3", False),
                                   workers=threads or available_cpus(), ref_mismatch=config["m3"].get("ref_mismatch", 0.0),
-                                  veto=config["m3"].get("posthoc_veto", 0.0))
+                                  veto=config["m3"].get("posthoc_veto", 0.0),
+                                  **({"m2_alt": c_scores, "alt_groups": alt_groups} if c_scores is not None else {}))
         m3_lists = dict(zip(rows_by_molecule.keys(), zip(orders, tables[0].to_dict("records"))))
         if pc_diagnostics is not None:
             pc_diagnostics = dict(zip(rows_by_molecule.keys(), pc_diagnostics))
@@ -626,6 +715,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                "generated": ({"top1_share": round(float(ranked.top1_generated.mean()), 4),
                               "in_top25_mean": round(float(ranked.gen_in_top25.mean()), 2), "structures": gen_count}
                              if gen_count is not None else None),
+               **({"m2c": c_info} if c_info is not None else {}),
                "placeholder_check": placeholder_check(test, hashes, library, ranked_keys),
                "device": _device_summary(),
                "timings": {**timings, "total_seconds": round(time.monotonic() - started, 1)}}

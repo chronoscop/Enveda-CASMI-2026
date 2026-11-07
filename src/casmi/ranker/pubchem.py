@@ -179,6 +179,9 @@ def class1_twins(queries, pool_rows, pc_rows, gen_rows, analogs, answers, min_an
 
 STRUCTURE_FIELDS = ["official_key", "output_smiles", "formula", "exact_mass", "heavy_atoms", "ecfp", "maccs", "cid"]
 STRUCTURE_DTYPES = {"exact_mass": np.float64, "heavy_atoms": np.int64, "cid": np.int64}   # also when a source lists nothing
+# Carried when the records have it (the channels' records since 2026-11-06; None otherwise): the canonical tautomer that model
+# C's wide fingerprints come from (submission.v3 with an m2c block).
+OPTIONAL_STRUCTURE_FIELDS = ["taut_smiles"]
 
 
 def structures_from_records(lists, id_column="pc_id", skip=None):
@@ -196,9 +199,9 @@ def structures_from_records(lists, id_column="pc_id", skip=None):
                 continue
             if key not in seen:
                 seen[key] = len(structures)
-                structures.append({k: rec[k] for k in fields})
+                structures.append({**{k: rec[k] for k in fields}, **{k: rec.get(k) for k in OPTIONAL_STRUCTURE_FIELDS}})
             rows.append((qidx, seen[key], rec["m2"], rec["mass_ppm"], *([rec[c] for c in GEN_ROW_COLUMNS] if generated else [])))
-    structures = pd.DataFrame(structures, columns=fields).astype({k: v for k, v in STRUCTURE_DTYPES.items() if k in fields}) \
+    structures = pd.DataFrame(structures, columns=fields + OPTIONAL_STRUCTURE_FIELDS).astype({k: v for k, v in STRUCTURE_DTYPES.items() if k in fields}) \
         .assign(**{id_column: np.arange(len(structures), dtype=np.int64)})
     columns = ["qidx", id_column, "m2", "mass_ppm"] + (GEN_ROW_COLUMNS if generated else [])
     return structures, pd.DataFrame(rows, columns=columns).assign(is_answer=False)
