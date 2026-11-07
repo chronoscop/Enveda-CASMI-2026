@@ -22,10 +22,10 @@ fp32 sample vs fp32 fold (whether float32 removes the dependence on the batch), 
 Checks on the way: the curated peaks of the test rows equal the library's arrays; the wide bits of every sampled structure equal the
 CV's stored arrays (runs/probes/m2_arms/wide).
 
---rankers DIR (fold models trained on C features, e.g. scripts/probes/c_cold/prod_rank.py's runs/probes/c_cold_prod/C_s0: fold_<k>.txt
-and config.json "features"): what the differences do to a ranker. Fold k's model scores the sampled rows with the dump's features and
-with the same rows whose M2 family comes from each reading; reported: MRR@25 of the answers (rank = 1 + rows scored above the answer),
-answers whose rank changes.
+--rankers DIR[,DIR...] (a ranker group trained on C features, its seeds: e.g. scripts/probes/c_cold/prod_rank.py's
+runs/probes/c_cold_prod/C_s0,C_s1,C_s2 with fold_<k>.txt, oof_f<k>.npy and config.json): the group's score as the submission computes
+it (mean of the seeds) on the sampled rows, with the dump's features (must reproduce the stored OOF) and with each reading's M2 family,
+against the stored OOF: score differences, changed answer ranks and top candidates, MRR@25.
 """
 import argparse
 import concurrent.futures
@@ -134,11 +134,21 @@ def explain_rank_mismatch(f, cv_m2, column):
     return gaps
 
 
-def ranker_reading(fold, sample, rows, tables, rankers, log):
-    """Fold k's ranker on the sampled rows: the dump's features, then each reading's M2 family in their place (MRR@25, changed ranks)."""
+def ranker_reading(fold, sample, rows, tables, rankers, keep, log):
+    """A ranker group trained on C features (rankers: its seeds' directories, each with fold_<k>.txt, oof_f<k>.npy aligned with fold k's
+    dump rows, config.json "features"), scored as the submission scores a group (mean of the seeds' predictions) on the sampled rows:
+    with the dump's features (must reproduce the stored OOF) and with each reading's M2 family in place of the dump's. Reported against
+    the group's stored OOF: max |score difference|, answers whose rank changes, instances whose top candidate changes, MRR@25 of the
+    answers (rank = 1 + the instance's rows scored above the answer)."""
     import lightgbm as lgb
-    used = read_json(rankers / "config.json")["features"]
-    model = lgb.Booster(model_file=str(rankers / f"fold_{fold}.txt"))
+    used = read_json(rankers[0] / "config.json")["features"]
+    if any(read_json(r / "config.json")["features"] != used for r in rankers):
+        raise SystemExit("the rankers of the group use different features")
+    models = [lgb.Booster(model_file=str(r / f"fold_{fold}.txt")) for r in rankers]
+    oofs = [np.load(r / f"oof_f{fold}.npy") for r in rankers]
+    if any(len(o) != len(keep) for o in oofs):
+        raise SystemExit(f"fold {fold}: stored OOF not aligned with the dump's rows")
+    oof = np.mean([o[keep].astype(np.float64) for o in oofs], axis=0)
     full = pq.read_table(dump_path(fold), columns=["qidx"] + used, filters=[("qidx", "in", sample.qidx.tolist())]).to_pandas()
     if not (full.qidx.to_numpy() == rows.qidx.to_numpy()).all():
         raise SystemExit(f"fold {fold}: the dump's sampled rows are not in the check's order")
@@ -152,21 +162,31 @@ def ranker_reading(fold, sample, rows, tables, rankers, log):
         above = frame.s.to_numpy() > best.reindex(frame.q).to_numpy()
         return (pd.Series(above).groupby(qidx).sum() + 1).reindex(best.index)
 
+    def top_rows(score):
+        frame = pd.DataFrame({"q": qidx, "s": np.asarray(score, np.float64), "i": np.arange(len(qidx))})
+        return frame.sort_values(["q", "s"], ascending=[True, False], kind="stable").groupby("q").i.first()
+
     def mrr(ranks):
         r = ranks.to_numpy(np.float64)
         return float(np.where(r <= 25, 1.0 / r, 0.0).mean()) if len(r) else 0.0
 
-    base = answer_ranks(model.predict(full[used]))
-    out = {"instances_with_answer": int(len(base)), "mrr25 dump": mrr(base)}
+    def group_score(x):
+        return np.mean([m.predict(x[used]) for m in models], axis=0)
+
+    base_ranks, base_top = answer_ranks(oof), top_rows(oof)
+    dump_score = group_score(full)
+    out = {"seeds": [str(r) for r in rankers], "instances": int(qidx.size and pd.Series(qidx).nunique()), "instances_with_answer": int(len(base_ranks)),
+           "mrr25 stored OOF": mrr(base_ranks), "dump features vs stored OOF, max |score difference|": float(np.abs(dump_score - oof).max())}
     for name in [n for n in tables if n != "dump"]:
-        x = full[used].copy()
+        x = full.copy()
         for column in M2_FAMILY:
             if column in x:
                 x[column] = tables[name][column].to_numpy()
-        ranks = answer_ranks(model.predict(x))
-        out[f"mrr25 {name}"] = mrr(ranks)
-        out[f"answers whose rank changes, {name}"] = int((ranks != base).sum())
-    log(f"fold {fold} rankers {rankers}: " + json.dumps(out))
+        score = group_score(x)
+        ranks = answer_ranks(score)
+        out[name] = {"max |score difference|": float(np.abs(score - oof).max()), "mrr25": mrr(ranks),
+                     "answers whose rank changes": int((ranks != base_ranks).sum()), "instances whose top candidate changes": int((top_rows(score) != base_top).sum())}
+    log(f"fold {fold} rankers: " + json.dumps(out))
     return out
 
 
@@ -296,7 +316,7 @@ def check_fold(fold, per_stratum, args, log):
         report[f"features {name} vs {ref_name}"] = out
         log(f"fold {fold} [{name} vs {ref_name}]: " + json.dumps(out))
     if args.rankers:
-        report["rankers"] = ranker_reading(fold, sample, rows, tables, Path(args.rankers), log)
+        report["rankers"] = ranker_reading(fold, sample, rows, tables, [Path(r) for r in args.rankers.split(",")], keep, log)
     report["minutes"] = round((time.monotonic() - started) / 60, 1)
     return report
 
@@ -310,7 +330,8 @@ def main():
     parser.add_argument("--generated-run", default="runs/gen_20261020T084817Z")
     parser.add_argument("--train", default="data/raw/train.parquet")
     parser.add_argument("--workers", type=int, default=1)
-    parser.add_argument("--rankers", help="fold models trained on C features (fold_<k>.txt, config.json): the readings' effect on their ranks")
+    parser.add_argument("--rankers", help="one ranker group trained on C features, its seeds' directories comma separated (fold_<k>.txt, "
+                        "oof_f<k>.npy, config.json; e.g. scripts/probes/c_cold/prod_rank.py's runs): the readings against the group's stored OOF")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
     out = Path(args.out)
