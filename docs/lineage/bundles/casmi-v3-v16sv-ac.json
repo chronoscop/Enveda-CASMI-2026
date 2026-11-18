@@ -1,0 +1,367 @@
+{
+  "format": "casmi-v3",
+  "method": "m3",
+  "search_params": {
+    "tolerance_da": 0.02,
+    "precursor_removal_da": 1.6,
+    "centroid_da": 0.05,
+    "noise_threshold": 0.01,
+    "max_peaks": 0,
+    "entropy_weighting": true
+  },
+  "window_ppm": 10.0,
+  "library_above_precursor_da": 2.0,
+  "assets": {
+    "structures": "122c7d310005d68f",
+    "pool": "6dd6aa17000da74f",
+    "pool_extends": "5af2c82e445b5e69",
+    "library": "b9625c65ef8c5c80",
+    "search_view": "24760d3f86468714"
+  },
+  "pool_size": 710139,
+  "label_strings": 277566,
+  "git_commit": "f7fb7dc5f81119c4131e619dee912f72c4c8c64f",
+  "git_dirty": false,
+  "created_utc": "2026-11-18T11:28:05+00:00",
+  "analog_params": {
+    "tolerance_da": 0.02,
+    "window_da": 200.0,
+    "min_similarity": 0.05,
+    "spectra_per_query": 2000,
+    "structures_per_bundle": 300,
+    "neutral_loss": true
+  },
+  "score_params": {
+    "p": 1.0,
+    "aggregate": "max",
+    "top_analogs": 300,
+    "fingerprint": "ecfp",
+    "tims_weight": 1.0
+  },
+  "dispatch_rule": {
+    "lo": 0.7,
+    "hi": Infinity,
+    "first": 1
+  },
+  "cv_reference": {
+    "run": "runs/m1_20261011T042236Z",
+    "tag": "top300",
+    "lb_hat": null,
+    "lb_hat_range": null,
+    "rules_per_fold": {
+      "0": {
+        "lo": 0.7,
+        "hi": Infinity,
+        "first": 1
+      },
+      "1": {
+        "lo": 0.7,
+        "hi": Infinity,
+        "first": 1
+      },
+      "2": {
+        "lo": 0.7,
+        "hi": Infinity,
+        "first": 1
+      },
+      "3": {
+        "lo": 0.7,
+        "hi": Infinity,
+        "first": 1
+      },
+      "4": {
+        "lo": 0.7,
+        "hi": Infinity,
+        "first": 1
+      }
+    },
+    "stage1_git_commit": "7c4df60d4b018b7f92c7f85be8e9233b538f16fd",
+    "stage1_git_dirty": false,
+    "m3_lb_hat": 0.2799,
+    "m3_lb_hat_range": [
+      0.2161,
+      0.3437
+    ],
+    "m3_lb_hat_pc": {
+      "0.064": 0.3232,
+      "0.191": 0.4091,
+      "0.382": 0.5383
+    }
+  },
+  "list2_mode": "mix",
+  "m2": {
+    "weights": "m2_final.pt",
+    "train_params": {
+      "hidden": 1024,
+      "layers": 4,
+      "dropout": 0.1,
+      "lr": 0.0003,
+      "weight_decay": 0.0001,
+      "batch_size": 512,
+      "max_epochs": 20,
+      "patience": 100,
+      "warmup_steps": 2000,
+      "seed": 0,
+      "arch": "transformer",
+      "d_model": 256,
+      "heads": 8,
+      "n_freq": 32,
+      "max_peaks": 64
+    },
+    "feature_params": {
+      "floor": 0.01,
+      "offset": 0.2,
+      "n_fragment_bins": 1500,
+      "n_loss_bins": 1000,
+      "min_loss": 1.0,
+      "transform": "sqrt"
+    },
+    "run": "runs/m2_20261009T031250Z",
+    "final_best": {
+      "epoch": 17,
+      "train_loss": 0.05339973581841739,
+      "lr": 7.34152255572697e-06,
+      "seconds": 222.1,
+      "mrr": 0.500718651704087,
+      "n": 3800,
+      "mrr_coconut": 0.3792031813884079,
+      "mrr_other": 0.5639066962682402,
+      "selection": 0.47155493882832406
+    }
+  },
+  "m3": {
+    "model": "m3_model.txt",
+    "models": [
+      "m3_model.txt",
+      "m3_model_1.txt",
+      "m3_model_2.txt"
+    ],
+    "runs": [
+      "runs/m3_20261017T112800Z",
+      "runs/m3_20261017T112800Z_2",
+      "runs/m3_20261017T112800Z_3"
+    ],
+    "features": [
+      "s_lib",
+      "in_lib",
+      "lib_gap",
+      "lib_rank",
+      "g",
+      "g_gap",
+      "g_rank",
+      "m2",
+      "m2_gap",
+      "m2_rank",
+      "m2_z",
+      "mass_ppm",
+      "mass_rank",
+      "formula_rank",
+      "formula_size",
+      "heavy_atoms",
+      "q_s_star",
+      "q_top_analog",
+      "q_n_candidates",
+      "q_n_spectra",
+      "q_mass",
+      "pubchem",
+      "g_gap_src",
+      "g_rank_src",
+      "m2_gap_src",
+      "m2_rank_src",
+      "generated",
+      "gen_sim",
+      "gen_rank",
+      "gen_edit",
+      "fwd_ll",
+      "fwd_cos",
+      "fwd_gap",
+      "fwd_rank",
+      "fwd_gap_src",
+      "fwd_rank_src",
+      "gfwd_ll",
+      "gfwd_cos",
+      "gfwd_gap",
+      "gfwd_rank",
+      "gfwd_gap_src",
+      "gfwd_rank_src",
+      "ffwd_ll",
+      "ffwd_cos",
+      "ffwd_gap",
+      "ffwd_rank",
+      "ffwd_gap_src",
+      "ffwd_rank_src",
+      "pop_syn",
+      "pop_pmid",
+      "pop_gap",
+      "pop_rank",
+      "pop_rank_src",
+      "pop_src",
+      "pop_vbio",
+      "pop_vend",
+      "pop_lit",
+      "pop_db",
+      "pop_scr",
+      "sp_np",
+      "sp_np_rank",
+      "sp_np_gap",
+      "msf_expl",
+      "msf_npk",
+      "msf_gap",
+      "msf_rank",
+      "msf_rank_src",
+      "ref_cross",
+      "ref_n_cross",
+      "ref_cross_gap",
+      "fam_parents",
+      "fam_rank",
+      "fam_gap"
+    ],
+    "x3": true,
+    "ref_mismatch": 0.0,
+    "posthoc_veto": 0.6,
+    "run": "runs/m3_20261017T112800Z",
+    "best_iterations": {
+      "0": 747,
+      "1": 518,
+      "2": 714,
+      "3": 884,
+      "4": 790,
+      "final": 601
+    }
+  },
+  "structure_prior": {
+    "model": "np_model.pkl",
+    "sha256": "e0fac0ff02fccf8969a664bce7ee0188d69c7233bcd0dff21e6a8e04fddc3aba"
+  },
+  "pubchem": {
+    "index_key": "8b181373709bfcbe",
+    "sha256": {
+      "mass.npy": "cadf23acc58ca0733181e8c33367c3200bf4a76aeebea8cdb6c9bd6c1803e641",
+      "cid.npy": "2e7103a37ae410a060f8a80e07b3a82e4fe8f6048d95034f45042d58f70ffe80",
+      "blocks.bin": "cb909e64df5e65ee936cd9449d0883fc887c73aa5a2f58d1a8688e5f7c683b08",
+      "block_offsets.npy": "47c5448f7280a0505107f879261ddc7e8942644cec1cbf9d0b67c207074296e4"
+    },
+    "compounds": 107070105,
+    "cv_run": "runs/pcx_20261014T172314Z",
+    "channel": {
+      "k_m2": 100,
+      "k_g": 100,
+      "ppm": 10.0,
+      "max_window": 50000,
+      "k_f": 50,
+      "forward_max": 5000,
+      "k_p": 50
+    },
+    "index_popularity": {
+      "file": "index_counts.npy",
+      "sha256": "b4f0c46ba111d32fc66b5cd2e9399859c353813c03c2cf1d858f364240a85a63"
+    }
+  },
+  "popularity": {
+    "key": "c1d1429c293bbf9a",
+    "structures": 105880815,
+    "sha256": {
+      "keys.npy": "bceed8ac8a8e6f1f51bfaa96084dcc0c1076f6303c9df4ebb232bd7eb982099f",
+      "counts.npy": "ff7f2cff738f3f1147c6919b0a1ff14ae1f73e2d0d5e0443582c28095bd712fe"
+    }
+  },
+  "popularity_split": {
+    "key": "9e71507dfb34b1e4",
+    "sha256": {
+      "counts.npy": "b61049acead96e59c31a5e71d444e8a21ad2a1a849106e087d8bc5fad3e15296",
+      "manifest.json": "3adee61567d0b7f7614a89e4b16132ebd4c5d545a46dd2ad13794b65e7bb75a7"
+    }
+  },
+  "generated": {
+    "cv_run": "runs/gen_20261015T043315Z",
+    "channel": {
+      "top_analogs": 20,
+      "ppm": 10.0,
+      "top_parents": 100
+    },
+    "parents": {
+      "model": "parent_ranker.txt",
+      "top": 100,
+      "run": "runs/prank_20261015T042015Z",
+      "sha256": "96b7dd1237683d160a49adf3e48dbb482d73e51cfb4e12f6fbd41c7fb740604a",
+      "round": null
+    },
+    "count_known": true
+  },
+  "forward": {
+    "weights": "forward_best.pt",
+    "vocab": "forward_vocab.npz",
+    "config": "forward_config.json",
+    "run": "runs/fwd_20261010T040025Z",
+    "cv_run": "runs/fwdcv_20261015T082829Z",
+    "scorer": {}
+  },
+  "forward2": {
+    "weights": "forward2_best.pt",
+    "vocab": "forward2_vocab.npz",
+    "config": "forward2_config.json",
+    "run": "runs/fwd_20261011T034525Z",
+    "cv_run": "runs/fwdcv_20261015T083846Z",
+    "scorer": {}
+  },
+  "forward3": {
+    "weights": "forward3_best.pt",
+    "config": "forward3_config.json",
+    "kind": "fragfwd",
+    "run": "runs/ffwd_20261014T060138Z",
+    "cv_run": "runs/fwdcv_20261015T091326Z",
+    "scorer": {}
+  },
+  "catalog": {
+    "keys": "catalog_keys.parquet",
+    "sha256": "bbfb0cc7eda040973006c765500584301547c101aaf887cc5fe41f78b2884024",
+    "structures": 272,
+    "rule": "1a",
+    "generated_wins": false,
+    "source": {
+      "url": "https://ac-discovery.com/screening-library-downloads/",
+      "release": "2026-09-01 (download page 'Last update 05.01.2026'; downloaded 2026-10-24)"
+    }
+  },
+  "lineage": {
+    "summary": "casmi-v3-v16sv with its candidate pool extended by 272 catalog structures: the AnalytiCon Discovery screening-library structures (MEGx, NATx, MACROx, releases of 2026-09-01) that are in neither PubChem nor the pool. The pool asset artifacts/pool/6dd6aa17000da74f extends artifacts/pool/5af2c82e445b5e69 (every earlier structure, its identity columns and fingerprints unchanged) and gives pool.parquet, ecfp4_2048.npy and maccs167.npy; catalog_keys.parquet lists the added keys; catalog rule 1a (block catalog): the added structures are pool structures for every channel, so the generator drops them as known structures and the PubChem channel leaves them out as pool structures; they are never generation parents. Every other file and setting is casmi-v3-v16sv's (casmi-v3-v16sv.json): nothing was retrained. It is the high branch (library similarity s* >= 0.8) next to casmi-v3-x17c-ac.",
+    "export": "python scripts/export_bundle.py outputs/bundles/casmi-v3-v16sv-ac --m3-run runs/m3_20261017T112800Z --m3-extra runs/m3_20261017T112800Z_2,runs/m3_20261017T112800Z_3 --m1-run runs/m1_20261011T042236Z --m1-tag top300 --m2-run runs/m2_20261009T031250Z --forward-final runs/fwd_20261010T040025Z --forward2-final runs/fwd_20261011T034525Z --forward3-final runs/ffwd_20261014T060138Z --posthoc-veto 0.6 --pool-dir artifacts/pool/6dd6aa17000da74f --catalog-rule 1a",
+    "compared": "against the uploaded casmi-v3-v16sv (the version the earlier submissions used), file by file: every model and setting file byte-identical; pool.parquet, ecfp4_2048.npy and maccs167.npy hold the 709,867 earlier rows unchanged and in the same order plus the 272 added (sorted by exact mass, keys unique); casmi_bundle.json differs in the pool key, pool_extends, pool_size and the catalog block (and the git commit, its dirty flag and the creation time); catalog_keys.parquet is new",
+    "files": {
+      "pool.parquet": {
+        "sha256": "ba0880a61554d32aa8fcc029d7b6469ed761bc2449015f8e85d90a9efca8ca6c",
+        "made_by": "scripts/export_bundle.py --pool-dir (official_key, output_smiles, exact_mass, formula and heavy_atoms of the pool asset, sorted by exact mass)",
+        "inputs": [
+          "artifacts/pool/6dd6aa17000da74f/pool.parquet"
+        ]
+      },
+      "ecfp4_2048.npy": {
+        "sha256": "d81ec5530006fc4b81198b35b6d08efd40c8060c033ab785a967e3affada8bf3",
+        "copied_from": "artifacts/pool/6dd6aa17000da74f/ecfp4_2048.npy"
+      },
+      "maccs167.npy": {
+        "sha256": "e9a535b75f2b8f91cb4ef685f431afdbba010c829f3300c3f46a4df5e900a365",
+        "copied_from": "artifacts/pool/6dd6aa17000da74f/maccs167.npy"
+      },
+      "catalog_keys.parquet": {
+        "sha256": "bbfb0cc7eda040973006c765500584301547c101aaf887cc5fe41f78b2884024",
+        "made_by": "scripts/export_bundle.py --pool-dir --catalog-rule 1a (official_key of the pool asset's catalog.parquet: the added structures)",
+        "inputs": [
+          "artifacts/pool/6dd6aa17000da74f/catalog.parquet"
+        ]
+      }
+    },
+    "pool_asset": {
+      "key": "6dd6aa17000da74f",
+      "extends": "5af2c82e445b5e69",
+      "made_by": "scripts/build_catalog_pool.py --catalog-dir <folder with the extracted SD files> --archives <folder with the downloaded .7z archives>",
+      "checked_by": "scripts/check_catalog_pool.py artifacts/pool/6dd6aa17000da74f --c-model <model C's final run, m2armCfinal_20261106T120016Z>: every lookup the submission makes at inference time covers the 272 added structures (official key, canonical tautomer, ECFP4 / MACCS, own +-10 ppm window, NP-likeness, PubChem counts 0, model C's wide fingerprint)",
+      "data": "AnalytiCon Discovery screening-library downloads (https://ac-discovery.com/screening-library-downloads/), releases of 2026-09-01: MEGx (6,642 compounds and the 187 newly available), NATx (32,634), MACROx (3,950); the SD files' and archives' SHA256 are in scripts/build_catalog_pool.py and the asset's manifest.json; no licence stated on the download page",
+      "rule": "catalog records that pass the pool's filters (neutral, one fragment, 100-1,500 Da) and whose official key is neither in the base pool nor among PubChem's InChIKey14 (the keys of pubchem_popularity/c1d1429c293bbf9a): 272 of 42,709 distinct keys",
+      "inputs": [
+        "artifacts/pool/5af2c82e445b5e69",
+        "artifacts/pubchem_popularity/c1d1429c293bbf9a"
+      ]
+    }
+  }
+}
