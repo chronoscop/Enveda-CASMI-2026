@@ -1,0 +1,51 @@
+{
+ "rule": "frequency in [0.005, 0.995] over the 251,414 unique structures of the fold-0 model's training rows",
+ "n_bits": 10113,
+ "per_family": {
+  "ecfp4": 1449,
+  "ecfp6": 3244,
+  "fcfp4": 793,
+  "rdk6": 2048,
+  "ap": 1628,
+  "tt": 813,
+  "maccs": 138
+ },
+ "fold": 0,
+ "n_train_rows": 1917155,
+ "n_usable_rows": 2174898,
+ "n_dev_component_rows": 109106,
+ "n_train_structures": 251414,
+ "n_all_library_structures": 273241,
+ "constant_in_training": 289,
+ "mean_bits_on_per_structure_selected": 948.6506837328072,
+ "blocks": [
+  [
+   "ecfp4",
+   4096
+  ],
+  [
+   "ecfp6",
+   4096
+  ],
+  [
+   "fcfp4",
+   2048
+  ],
+  [
+   "rdk6",
+   2048
+  ],
+  [
+   "ap",
+   2048
+  ],
+  [
+   "tt",
+   2048
+  ],
+  [
+   "maccs",
+   167
+  ]
+ ]
+}

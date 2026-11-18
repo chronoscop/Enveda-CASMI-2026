@@ -30,6 +30,44 @@
   "run:pcx_20261014T172314Z",
   "run:prank_20261015T042015Z"
  ],
+ "bundle:casmi-v3-s3t17c-ac": [
+  "artifact:binned/394d5b4a3af8a385",
+  "artifact:cv/b61da58a34ee356e",
+  "artifact:library/b9625c65ef8c5c80",
+  "artifact:pool/5af2c82e445b5e69",
+  "artifact:pool/6dd6aa17000da74f",
+  "artifact:pubchem_popularity/c1d1429c293bbf9a",
+  "artifact:structures/122c7d310005d68f",
+  "run:ffwd_20261014T060138Z",
+  "run:fwd_20261010T040025Z",
+  "run:fwd_20261011T034525Z",
+  "run:fwdcv_20261020T132042Z",
+  "run:fwdcv_20261020T132042Z_2",
+  "run:fwdcv_20261020T132042Z_3",
+  "run:gen_20261020T034716Z",
+  "run:gen_20261020T084817Z",
+  "run:m1_20261011T042236Z",
+  "run:m2_20261009T031250Z",
+  "run:m2_20261011T051116Z",
+  "run:m2armC_20261105T185431Z",
+  "run:m2armCf1_20261105T230815Z",
+  "run:m2armCf2_20261106T012329Z",
+  "run:m2armCf3_20261106T024755Z",
+  "run:m2armCf4_20261106T041253Z",
+  "run:m2armCfinal_20261106T120016Z",
+  "run:m3_20261025T063530Z",
+  "run:m3_20261025T092355Z",
+  "run:m3_20261025T130019Z",
+  "run:pcx_20261014T172314Z",
+  "run:prank_20261015T042015Z",
+  "run:probes/hot_c/hot_C_s0",
+  "run:probes/hot_c/hot_C_s1",
+  "run:probes/hot_c/hot_C_s2",
+  "run:probes/hot_c/hot_read",
+  "run:probes/hot_c/repro_base_s0_final",
+  "run:repro_x17c",
+  "run:widefp_20261118T025503Z"
+ ],
  "bundle:casmi-v3-v16sv": [
   "run:ffwd_20261014T060138Z",
   "run:fwd_20261010T040025Z",
@@ -66,6 +104,25 @@
   "run:prank_20261015T042015Z"
  ],
  "bundle:casmi-v3-v17v": [
+  "run:ffwd_20261014T060138Z",
+  "run:fwd_20261010T040025Z",
+  "run:fwd_20261011T034525Z",
+  "run:fwdcv_20261015T082829Z",
+  "run:fwdcv_20261015T083846Z",
+  "run:fwdcv_20261015T091326Z",
+  "run:gen_20261015T043315Z",
+  "run:m1_20261011T042236Z",
+  "run:m2_20261009T031250Z",
+  "run:m3_20261016T213118Z",
+  "run:m3_20261016T213118Z_2",
+  "run:m3_20261016T213118Z_3",
+  "run:pcx_20261014T172314Z",
+  "run:prank_20261015T042015Z"
+ ],
+ "bundle:casmi-v3-v17v-ac": [
+  "artifact:pool/5af2c82e445b5e69",
+  "artifact:pool/6dd6aa17000da74f",
+  "artifact:pubchem_popularity/c1d1429c293bbf9a",
   "run:ffwd_20261014T060138Z",
   "run:fwd_20261010T040025Z",
   "run:fwd_20261011T034525Z",
@@ -824,6 +881,27 @@
   "run:probes/m2rank/base",
   "run:refcv_20261012T064806Z"
  ],
+ "run:probes/hot_c/hot_C_s0": [
+  "run:m1_20261011T042236Z",
+  "run:m3_20261025T063530Z",
+  "run:m3_20261025T092355Z",
+  "run:m3_20261025T130019Z",
+  "run:repro_x17c"
+ ],
+ "run:probes/hot_c/hot_C_s1": [
+  "run:m1_20261011T042236Z",
+  "run:m3_20261025T063530Z",
+  "run:m3_20261025T092355Z",
+  "run:m3_20261025T130019Z",
+  "run:repro_x17c"
+ ],
+ "run:probes/hot_c/hot_C_s2": [
+  "run:m1_20261011T042236Z",
+  "run:m3_20261025T063530Z",
+  "run:m3_20261025T092355Z",
+  "run:m3_20261025T130019Z",
+  "run:repro_x17c"
+ ],
  "run:probes/m2rank/base": [
   "run:gen_20261020T084817Z",
   "run:m1_20261011T042236Z",
@@ -832,5 +910,30 @@
  ],
  "run:refcv_20261012T064806Z": [
   "run:m1_20261011T042236Z"
+ ],
+ "run:repro_x17c": [
+  "artifact:pubchem_popularity/c1d1429c293bbf9a",
+  "artifact:pubchem_popularity_split/9e71507dfb34b1e4",
+  "run:c1twin_20261012T224858Z",
+  "run:fragcv_20261020T132041Z",
+  "run:fwdcv_20261020T132042Z",
+  "run:fwdcv_20261020T132042Z_2",
+  "run:fwdcv_20261020T132042Z_3",
+  "run:gen_20261020T084817Z",
+  "run:m1_20261011T042236Z",
+  "run:m2_20261011T051116Z",
+  "run:m2armC_20261105T185431Z",
+  "run:m2armCf1_20261105T230815Z",
+  "run:m2armCf2_20261106T012329Z",
+  "run:m2armCf3_20261106T024755Z",
+  "run:m2armCf4_20261106T041253Z",
+  "run:pcx_20261014T172314Z",
+  "run:refcv_20261012T064806Z",
+  "run:widefp_20261118T025503Z"
+ ],
+ "run:widefp_20261118T025503Z": [
+  "run:gen_20261020T084817Z",
+  "run:m1_20261011T042236Z",
+  "run:pcx_20261014T172314Z"
  ]
 }

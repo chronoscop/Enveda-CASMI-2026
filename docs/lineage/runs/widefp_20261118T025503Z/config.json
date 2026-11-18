@@ -1,0 +1,29 @@
+{
+  "sources": {
+    "pool": {
+      "m1_run": "runs/m1_20261011T042236Z",
+      "chunk": 20000,
+      "git_commit": "f837c2611d9a2598547beb1d5339a3ebd6ff3120",
+      "git_dirty": true,
+      "git_diff_sha256": "d6f45dfaba4286b9"
+    },
+    "pc": {
+      "m1_run": "runs/m1_20261011T042236Z",
+      "pubchem_run": "runs/pcx_20261014T172314Z",
+      "folds": "0,1,2,3,4",
+      "chunk": 20000,
+      "git_commit": "a18ee3d38841b0a48e8c2bbddb7a4c78cd6c77dd",
+      "git_dirty": true,
+      "git_diff_sha256": "764fa95e2f49106b"
+    },
+    "gen": {
+      "m1_run": "runs/m1_20261011T042236Z",
+      "generated_run": "runs/gen_20261020T084817Z",
+      "folds": "0,1,2,3,4",
+      "chunk": 20000,
+      "git_commit": "a18ee3d38841b0a48e8c2bbddb7a4c78cd6c77dd",
+      "git_dirty": true,
+      "git_diff_sha256": "764fa95e2f49106b"
+    }
+  }
+}

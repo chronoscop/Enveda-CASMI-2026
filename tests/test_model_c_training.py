@@ -159,5 +159,7 @@ def test_cold_weights_x3_and_class_guard():
 def test_lineage_run_names():
     assert EL.stage_of("m2armCf3_20261106T024755Z") == "m2armCf3" and EL.stage_of("fwdcv_20261020T132042Z_2") == "fwdcv"
     assert EL.SCRIPT[EL.stage_of("probes/c_cold_prod/C_s2")].startswith("train_c_rankers.py")
+    assert EL.SCRIPT[EL.stage_of("probes/hot_c/hot_C_s1")].startswith("train_c_rankers.py --config hot")
+    assert EL.stage_of("widefp_20261118T025503Z") in EL.SCRIPT and "repro_x17c" in EL.SCRIPT
     assert EL.RUN_RE.findall("runs/probes/c_cold_prod/C_s0, runs/m1_20261011T042236Z/x") == ["probes/c_cold_prod/C_s0", "m1_20261011T042236Z"]
     assert EL.relative('"/x/repo/runs/m1_1", "/x/repo/artifacts/pool/k"', ["/x/repo/"]) == '"runs/m1_1", "artifacts/pool/k"'

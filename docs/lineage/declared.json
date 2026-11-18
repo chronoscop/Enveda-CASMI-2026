@@ -66,8 +66,29 @@
   "artifact:pool/5af2c82e445b5e69",
   "artifact:pubchem_popularity/c1d1429c293bbf9a"
  ],
+ "run:repro_x17c": [
+  "run:m2armC_20261105T185431Z",
+  "run:m2armCf1_20261105T230815Z",
+  "run:m2armCf2_20261106T012329Z",
+  "run:m2armCf3_20261106T024755Z",
+  "run:m2armCf4_20261106T041253Z",
+  "run:widefp_20261118T025503Z",
+  "run:m1_20261011T042236Z",
+  "run:m2_20261011T051116Z",
+  "run:pcx_20261014T172314Z",
+  "run:gen_20261020T084817Z",
+  "run:fwdcv_20261020T132042Z",
+  "run:fwdcv_20261020T132042Z_2",
+  "run:fwdcv_20261020T132042Z_3",
+  "run:fragcv_20261020T132041Z",
+  "run:refcv_20261012T064806Z",
+  "run:c1twin_20261012T224858Z",
+  "artifact:pubchem_popularity/c1d1429c293bbf9a",
+  "artifact:pubchem_popularity_split/9e71507dfb34b1e4"
+ ],
  "_notes": {
   "Model C (bundle casmi-v3-x17c)": "the final C model (`m2armCfinal_20261106T120016Z`, the bundle's `c_final.pt` and `c_selected.npy`) and the five fold models (`m2armC_20261105T185431Z`, `m2armCf1..4_*`) were trained by `scripts/train_c.py` on the wide fingerprints of `scripts/wide_fingerprints.py` with the bit selections of `scripts/select_wide_bits.py` (the final run keeps its selection, its `selection.json` is copied here; the fold runs did not keep theirs, which the script regenerates with the recorded widths). The cold rankers on C's features (`probes/c_cold_prod/C_s0..2`, the bundle's `m3_blend_0..2.txt`) were trained by `scripts/train_c_rankers.py` on per-fold ranker inputs that were not kept: for each CV fold, the production rows (`scripts/c_features.py --keep-stored`, then `scripts/train_m3.py --dump-ranker-inputs` with production M2; fold 0's tables are `probes/m2rank/base`) and the same rows with that fold's C scores (`scripts/c_features.py` with the fold model, then the same dump). Their inputs are declared (*); the per-file SHA256 and commands are in `bundles/casmi-v3-x17c.json` (`lineage`) and `../reproduce.md`.",
-  "Catalog pool (bundles casmi-v3-v16sv-ac, casmi-v3-x17c-ac)": "`pool/6dd6aa17000da74f` is `pool/5af2c82e445b5e69` (every structure, identity column and fingerprint unchanged) plus 272 structures of the AnalytiCon Discovery screening libraries MEGx, NATx and MACROx (releases of 2026-09-01) that are in neither PubChem (the keys of `pubchem_popularity/c1d1429c293bbf9a`) nor the base pool. It was made by `scripts/build_catalog_pool.py` from the vendor's SD files (their SHA256 and the archives' are in the script and in the asset's `manifest.json`) and checked by `scripts/check_catalog_pool.py`; these two inputs are declared in `declared.json`. The two bundles are casmi-v3-v16sv and casmi-v3-x17c with this pool (`scripts/export_bundle.py --pool-dir artifacts/pool/6dd6aa17000da74f --catalog-rule 1a`): nothing was retrained, every model file is byte-identical to the earlier bundle's. Per-file SHA256 and the export commands are in `bundles/casmi-v3-v16sv-ac.json` and `bundles/casmi-v3-x17c-ac.json` (`lineage`)."
+  "Catalog pool (bundles casmi-v3-v16sv-ac, casmi-v3-x17c-ac, casmi-v3-v17v-ac, casmi-v3-s3t17c-ac)": "`pool/6dd6aa17000da74f` is `pool/5af2c82e445b5e69` (every structure, identity column and fingerprint unchanged) plus 272 structures of the AnalytiCon Discovery screening libraries MEGx, NATx and MACROx (releases of 2026-09-01) that are in neither PubChem (the keys of `pubchem_popularity/c1d1429c293bbf9a`) nor the base pool. It was made by `scripts/build_catalog_pool.py` from the vendor's SD files (their SHA256 and the archives' are in the script and in the asset's `manifest.json`) and checked by `scripts/check_catalog_pool.py`; these two inputs are declared in `declared.json`. The two bundles are casmi-v3-v16sv and casmi-v3-x17c with this pool (`scripts/export_bundle.py --pool-dir artifacts/pool/6dd6aa17000da74f --catalog-rule 1a`): nothing was retrained, every model file is byte-identical to the earlier bundle's. Per-file SHA256 and the export commands are in `bundles/casmi-v3-v16sv-ac.json` and `bundles/casmi-v3-x17c-ac.json` (`lineage`). casmi-v3-v17v-ac is casmi-v3-v17v with this pool in the same way (every model file byte-identical to the uploaded casmi-v3-v17v's); casmi-v3-s3t17c-ac is casmi-v3-s3t17 with this pool and the hot-C ranker group (next note).",
+  "hot-C rankers (bundle casmi-v3-s3t17c-ac)": "the bundle's second ranker group (`m3_blend_0..2.txt`, blended 0.5 / 0.5 with the tuned hot rankers by within-query z-scores) is `probes/hot_c/hot_C_s0..2/final.txt`: `scripts/train_c_rankers.py --config hot --arm C --final` (the r17 hot runs' configuration and weights, LightGBM seeds 0-2, 27 threads) on the per-fold ranker inputs of the x17c reproduction (`repro_x17c`: for each CV fold the production rows, `scripts/c_features.py --keep-stored` then `scripts/train_m3.py --dump-ranker-inputs`, and the same rows with that fold's C scores from the fold model and the wide fingerprints `widefp_20261118T025503Z`; kept on the machine, inputs declared *). Model C's files are casmi-v3-x17c's. The same script with `--arm base --seed 0` on these inputs reproduced the stored r17 hot seed 0 bit for bit (fold models, OOF scores and final.txt). Per-file SHA256 and commands are in `bundles/casmi-v3-s3t17c-ac.json` (`lineage`)."
  }
 }

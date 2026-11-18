@@ -30,7 +30,9 @@ SCRIPT = {"m1": "run_cv.py m1", "m2": "train_m2.py", "m3": "train_m3.py", "fwd":
           "refcv": "reference_cv.py", "c1twin": "class1_twins.py", "annot_full": "annotate_library.py",
           "m2armC": "train_c.py --fold 0", "m2armCf1": "train_c.py --fold 1", "m2armCf2": "train_c.py --fold 2", "m2armCf3": "train_c.py --fold 3",
           "m2armCf4": "train_c.py --fold 4", "m2armCfinal": "train_c.py --final", "probes/c_cold_prod/C": "train_c_rankers.py --arm C",
-          "probes/m2rank/base": "c_features.py --keep-stored --fold 0"}
+          "probes/m2rank/base": "c_features.py --keep-stored --fold 0", "probes/hot_c/hot_C": "train_c_rankers.py --config hot --arm C --final",
+          "repro_x17c": "c_features.py, then train_m3.py --dump-ranker-inputs (per fold; reproduce.md section 9)",
+          "widefp": "wide_fingerprints.py, then select_wide_bits.py"}
 
 
 def relative(text, prefixes):
