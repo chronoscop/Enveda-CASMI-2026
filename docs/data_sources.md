@@ -18,6 +18,7 @@ pipeline. Every neural network in the submission was trained from scratch on the
 | model | origin | licence | used for |
 |---|---|---|---|
 | Spectrum-to-fingerprint transformer (M2) | trained here (`scripts/train_m2.py`) on `train.parquet` | this repository | fingerprint similarity of candidates; PubChem window ranking |
+| Spectrum-to-wide-fingerprint transformer (model C) | trained here (`scripts/train_c.py`; bit selection `scripts/select_wide_bits.py`) on `train.parquet` only; design and training settings follow FPNet from public notebooks of this competition (`docs/method.md`); no public weights | this repository | features of one ranker group in each final submission (final B's cold group, final A's hot-C group; rankers from `scripts/train_c_rankers.py`) |
 | MLP and GNN forward models | trained here (`scripts/train_forward.py`) on `train.parquet` peak annotations | this repository | predicted-spectrum match of every candidate |
 | FragForward (fragment-level forward model) | trained here (`scripts/train_fragforward.py`) | this repository | fragment-level likelihood of every candidate |
 | Parent ranker, generation pre-rankers, LightGBM rankers | trained here (`scripts/parent_lists.py`, `scripts/prune_generated.py`, `scripts/train_m3.py`) | this repository | class-3 generation and the final ranking |
