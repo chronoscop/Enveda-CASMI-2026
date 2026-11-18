@@ -16,7 +16,7 @@
   "min_vocab_share": 0.3,
   "dev_max": 5000,
   "max_steps": 0,
-  "binned_dir": "/root/Enveda-CASMI-2026/artifacts/binned/394d5b4a3af8a385",
+  "binned_dir": "artifacts/binned/394d5b4a3af8a385",
   "git_commit": "9752a58bf573b96c8a6835f02ddcfcf71e3bd2a4",
   "git_dirty": false,
   "git_diff_sha256": null

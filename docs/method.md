@@ -42,6 +42,10 @@ All candidates lie within ±10 ppm of the query's neutral mass, for each adduct 
 - **Analog propagation**: similarity-weighted votes of library neighbours for the candidate and for its structural relatives.
 - **M2, spectrum to fingerprint**: a peak-sequence transformer (4 layers, width 256) predicting a 2,215-bit fingerprint
   (ECFP4 2,048 + MACCS 167); the candidate's predicted-fingerprint likelihood and its rank in the list.
+- **Model C** (one ranker group of submission B only): a second spectrum-to-fingerprint transformer (8 layers, width 512;
+  the spectra of a query merged per polarity) predicting a wide fingerprint (about 10,100 of 16,551 bits of seven RDKit
+  families, chosen by their frequency in training), trained with a ranking loss against same-mass pool structures. Its
+  scores replace M2's six features in that group's rankers.
 - **Forward models, structure to spectrum**. Three models score how well each candidate explains the query peaks:
   - an MLP on ECFP4;
   - a message-passing GNN (8 layers, width 512);
@@ -85,7 +89,12 @@ lean to opposite sides:
 | submission | high branch (s* ≥ 0.8) | low branch |
 |---|---|---|
 | A, hot | v17: the v16 configuration without popularity weights, + veto | tuned ranker, rank_xendcg objective, + veto |
-| B, cold-leaning | v16 + popularity split, + veto | query-z blend 0.5 / 0.5 of the tuned hot ranker and the tuned popularity-weighted LambdaRank ranker, + veto |
+| B, cold-leaning | v16 + popularity split, + veto | query-z blend 0.5 / 0.5 of the tuned hot ranker and the tuned popularity-weighted LambdaRank ranker on model C's features, + veto |
+
+In B the cold group uses model C's features (since 2026-11-07). On its own, C did not make the cold ranker better (paired CV
+difference about +0.001), but the blend of a hot group on M2's features with a cold group on C's improved B's CV main cell by
++0.0050 (95% interval +0.0030 to +0.0071) with LightGBM seeds 0–2 and +0.0042 (+0.0026 to +0.0059) with fresh seeds 3–5. The
+CV table below is the construction before that change.
 
 ## Cross-validation
 
@@ -136,7 +145,8 @@ class 3 is harder on the test.
 | v24 | gated, cold-leaning low branch | 0.423 |
 | v25 | gated, rank_xendcg low branch | 0.416 |
 | final A | v25 with the tuned ranker (127 leaves, learning rate 0.03) | 0.415 |
-| final B | 'v16 + split' high branch, blend of the tuned hot and cold rankers | 0.415 |
+| final B (until 2026-11-07) | 'v16 + split' high branch, blend of the tuned hot and cold rankers | 0.415 |
+| final B | the cold rankers on model C's features | 0.436 |
 
 Differences below about 0.02 are within the noise of the public leaderboard (about 124 molecules).
 

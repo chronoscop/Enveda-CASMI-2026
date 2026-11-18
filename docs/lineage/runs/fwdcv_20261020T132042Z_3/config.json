@@ -7,7 +7,7 @@
     "4": "runs/ffwd_20261014T004957Z"
   },
   "pubchem_run": "runs/pcx_20261014T172314Z",
-  "generated_run": "/root/Enveda-CASMI-2026/runs/gen_20261020T084817Z",
+  "generated_run": "runs/gen_20261020T084817Z",
   "folds": "",
   "sample_queries": 0,
   "shuffle_spectra": false,

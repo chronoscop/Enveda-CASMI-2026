@@ -4,23 +4,40 @@ paths recorded in the bundle's casmi_bundle.json and, recursively, in each run's
 docs/lineage/ and writes docs/lineage/README.md (one row per run: producing script, git commit, direct inputs).
 
     python scripts/export_lineage.py outputs/bundles/casmi-v3-v17v outputs/bundles/casmi-v3-s3t17 ... [--out docs/lineage]
+        [--declared docs/lineage/declared.json]
+
+A bundle directory without casmi_bundle.json falls back to its earlier copy in <out>/bundles/<name>.json, and a "lineage" block
+(per-file provenance) written into an earlier copy is kept. Runs and assets are read from the runs and artifacts directories
+(casmi.paths: CASMI_RUNS_DIR, CASMI_ARTIFACTS_DIR); absolute paths in the copied records are written relative to the repository
+(runs/..., artifacts/...). --declared adds inputs a run used through intermediate files that were not kept (JSON: {"run:<name>":
+["run:<name>" | "artifact:<kind>/<key>", ...], "_notes": {title: text}}); they join the graph and the README like recorded ones,
+marked *.
 """
 import argparse
 import json
 from pathlib import Path
 import re
-import shutil
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from casmi import paths  # noqa: E402
 
-RUN_RE = re.compile(r"runs/([A-Za-z0-9_]+)")
+RUN_RE = re.compile(r"runs/((?:probes/[A-Za-z0-9_]+/)?[A-Za-z0-9_]+)")
 ART_RE = re.compile(r"artifacts/([A-Za-z0-9_]+/[0-9a-f]{16})")
-RECORDS = ("config.json", "stage1.json")
+RECORDS = ("config.json", "stage1.json", "selection.json")
 SCRIPT = {"m1": "run_cv.py m1", "m2": "train_m2.py", "m3": "train_m3.py", "fwd": "train_forward.py", "ffwd": "train_fragforward.py",
           "fwdcv": "forward_cv.py", "fragcv": "fragment_cv.py", "gen": "generation_cv.py", "pcx": "pubchem_cv.py", "prank": "parent_lists.py",
-          "refcv": "reference_cv.py", "c1twin": "class1_twins.py", "annot_full": "annotate_library.py"}
+          "refcv": "reference_cv.py", "c1twin": "class1_twins.py", "annot_full": "annotate_library.py",
+          "m2armC": "train_c.py --fold 0", "m2armCf1": "train_c.py --fold 1", "m2armCf2": "train_c.py --fold 2", "m2armCf3": "train_c.py --fold 3",
+          "m2armCf4": "train_c.py --fold 4", "m2armCfinal": "train_c.py --final", "probes/c_cold_prod/C": "train_c_rankers.py --arm C",
+          "probes/m2rank/base": "c_features.py --keep-stored --fold 0"}
+
+
+def relative(text, prefixes):
+    """Absolute paths under the repository (or the runs / artifacts directories' parents) written relative to it."""
+    for prefix in prefixes:
+        text = text.replace(prefix, "")
+    return text
 
 
 def records(directory):
@@ -31,19 +48,41 @@ def references(text):
     return set(RUN_RE.findall(text)), set(ART_RE.findall(text))
 
 
+def stage_of(name):
+    """The stage of a run directory name: <stage>_<UTC start time>[_k]; a probe group's run without its seed (C_s0 -> C)."""
+    return re.sub(r"_s\d+$", "", re.sub(r"_\d{8}T\d{6}Z.*", "", name))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("bundles", nargs="+")
     parser.add_argument("--out", default="docs/lineage")
+    parser.add_argument("--declared", help="inputs not visible in the records (see above)")
     args = parser.parse_args()
     root = paths.repo_root()
+    runs_root, art_root = paths.runs_dir(), paths.artifacts_dir()
+    prefixes = sorted({str(p) + "/" for p in (root, runs_root.parent, art_root.parent, runs_root.resolve().parent, art_root.resolve().parent)},
+                      key=len, reverse=True)
     out = root / args.out
+    declared_path = None
+    if args.declared:
+        declared_path = Path(args.declared) if Path(args.declared).is_file() else root / args.declared   # relative to the repository too
+    declared = json.loads(declared_path.read_text(encoding="utf-8")) if declared_path else {}
+    notes = declared.pop("_notes", {})
     edges, todo, seen = {}, [], set()
     for b in args.bundles:
         bundle = Path(b)
-        text = (bundle / "casmi_bundle.json").read_text(encoding="utf-8")
+        source = bundle / "casmi_bundle.json"
+        if not source.is_file():
+            source = out / "bundles" / f"{bundle.name}.json"
+        text = relative(source.read_text(encoding="utf-8"), prefixes)
+        target = out / "bundles" / f"{bundle.name}.json"
+        if target.is_file() and source != target:   # a per-file provenance block written into the earlier copy is kept
+            earlier, fresh = json.loads(target.read_text(encoding="utf-8")), json.loads(text)
+            if "lineage" in earlier and "lineage" not in fresh:
+                text = json.dumps({**fresh, "lineage": earlier["lineage"]}, indent=2)
         (out / "bundles").mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(bundle / "casmi_bundle.json", out / "bundles" / f"{bundle.name}.json")
+        target.write_text(text, encoding="utf-8")
         runs, arts = references(text)
         edges[f"bundle:{bundle.name}"] = sorted([f"run:{r}" for r in runs] + [f"artifact:{a}" for a in arts])
         todo += [("run", r) for r in runs] + [("artifact", a) for a in arts]
@@ -52,38 +91,50 @@ def main():
         if (kind, name) in seen:
             continue
         seen.add((kind, name))
-        directory = root / ("runs" if kind == "run" else "artifacts") / name
+        directory = (runs_root if kind == "run" else art_root) / name
         if not directory.is_dir():
             continue
-        recs = records(directory)
+        recs = {k: relative(v, prefixes) for k, v in records(directory).items()}
         if kind == "run" and recs:
             (out / "runs" / name).mkdir(parents=True, exist_ok=True)
             for fname, text in recs.items():
                 (out / "runs" / name / fname).write_text(text, encoding="utf-8")
         runs, arts = references("\n".join(recs.values()))
         runs.discard(name)
-        edges[f"{kind}:{name}"] = sorted([f"run:{r}" for r in runs if (root / "runs" / r).is_dir()]
-                                         + [f"artifact:{a}" for a in arts if (root / "artifacts" / a).is_dir()])
+        extra = declared.get(f"{kind}:{name}", [])
+        runs |= {e.split(":", 1)[1] for e in extra if e.startswith("run:")}
+        arts |= {e.split(":", 1)[1] for e in extra if e.startswith("artifact:")}
+        edges[f"{kind}:{name}"] = sorted([f"run:{r}" for r in runs if (runs_root / r).is_dir()]
+                                         + [f"artifact:{a}" for a in arts if (art_root / a).is_dir()])
         todo += [("run", r) for r in runs] + [("artifact", a) for a in arts]
     (out / "graph.json").write_text(json.dumps(edges, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    command = "python scripts/export_lineage.py " + " ".join(args.bundles) + (f" --declared {args.declared}" if args.declared else "")
     lines = ["# Lineage of the submission bundles", "",
-             "Generated by `python scripts/export_lineage.py " + " ".join(args.bundles) + "`. Every run and asset directory the bundles depend on,",
-             "found from the paths recorded in the bundles' `casmi_bundle.json` and in each run's `config.json` / `stage1.json`",
-             "(copied to `runs/<run>/`); `graph.json` holds the edges. Run directories are named `<stage>_<UTC start time>`.", "",
-             "| run | producing script | git commit | direct inputs |", "|---|---|---|---|"]
-    for kind, name in sorted(n for n in seen if n[0] == "run"):
-        rec = records(root / "runs" / name)
+             f"Generated by `{command}`. Every run and asset directory the bundles depend on,",
+             "found from the paths recorded in the bundles' `casmi_bundle.json` and in each run's `config.json` / `stage1.json` /",
+             "`selection.json` (copied to `runs/<run>/`); `graph.json` holds the edges. Run directories are named `<stage>_<UTC start time>`."]
+    if declared:
+        lines += [f"Inputs a run used through intermediate files that were not kept are declared in `{Path(args.declared).name}` and marked * below."]
+    lines += ["", "| run | producing script | git commit | direct inputs |", "|---|---|---|---|"]
+    files = {name for kind, name in seen if kind == "run" and any((runs_root / name).parent.glob((runs_root / name).name + ".*"))}   # a file, not a run
+    missing = sorted(name for kind, name in seen if kind == "run" and not (runs_root / name).is_dir() and name not in files)
+    for kind, name in sorted(n for n in seen if n[0] == "run" and (runs_root / n[1]).is_dir()):
+        rec = records(runs_root / name)
         commit = ""
         for text in rec.values():
             m = re.search(r'"git_commit": "([0-9a-f]{7})', text)
             if m:
                 commit = m.group(1)
                 break
-        stage = re.sub(r"_\d{8}T\d{6}Z.*", "", name)
-        inputs = ", ".join(e.split(":", 1)[1] for e in edges.get(f"run:{name}", []))
-        lines.append(f"| {name} | `scripts/{SCRIPT.get(stage, '?')}` | {commit} | {inputs or '—'} |")
+        marked = set(declared.get(f"run:{name}", []))
+        inputs = ", ".join(e.split(":", 1)[1] + ("*" if e in marked else "") for e in edges.get(f"run:{name}", []))
+        lines.append(f"| {name} | `scripts/{SCRIPT.get(stage_of(name), '?')}` | {commit} | {inputs or '—'} |")
+    if missing:
+        lines += ["", "Named in the records but not kept: " + ", ".join(f"`runs/{name}`" for name in missing) + "."]
     lines += ["", "Assets (`artifacts/<kind>/<content hash>`):", ""]
     lines += [f"- `{name}`" for kind, name in sorted(n for n in seen if n[0] == "artifact")]
+    for title, text in notes.items():
+        lines += ["", f"**{title}**: {text}"]
     (out / "README.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"{sum(1 for k, _ in seen if k == 'run')} runs, {sum(1 for k, _ in seen if k == 'artifact')} assets -> {out}")
 

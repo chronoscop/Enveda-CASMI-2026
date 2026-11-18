@@ -1,0 +1,68 @@
+{
+ "run:probes/c_cold_prod/C_s0": [
+  "run:m2armC_20261105T185431Z",
+  "run:m2armCf1_20261105T230815Z",
+  "run:m2armCf2_20261106T012329Z",
+  "run:m2armCf3_20261106T024755Z",
+  "run:m2armCf4_20261106T041253Z",
+  "run:m1_20261011T042236Z",
+  "run:m2_20261011T051116Z",
+  "run:pcx_20261014T172314Z",
+  "run:gen_20261020T084817Z",
+  "run:fwdcv_20261020T132042Z",
+  "run:fwdcv_20261020T132042Z_2",
+  "run:fwdcv_20261020T132042Z_3",
+  "run:fragcv_20261020T132041Z",
+  "run:refcv_20261012T064806Z",
+  "run:c1twin_20261012T224858Z",
+  "artifact:pubchem_popularity/c1d1429c293bbf9a",
+  "artifact:pubchem_popularity_split/9e71507dfb34b1e4"
+ ],
+ "run:probes/c_cold_prod/C_s1": [
+  "run:m2armC_20261105T185431Z",
+  "run:m2armCf1_20261105T230815Z",
+  "run:m2armCf2_20261106T012329Z",
+  "run:m2armCf3_20261106T024755Z",
+  "run:m2armCf4_20261106T041253Z",
+  "run:m1_20261011T042236Z",
+  "run:m2_20261011T051116Z",
+  "run:pcx_20261014T172314Z",
+  "run:gen_20261020T084817Z",
+  "run:fwdcv_20261020T132042Z",
+  "run:fwdcv_20261020T132042Z_2",
+  "run:fwdcv_20261020T132042Z_3",
+  "run:fragcv_20261020T132041Z",
+  "run:refcv_20261012T064806Z",
+  "run:c1twin_20261012T224858Z",
+  "artifact:pubchem_popularity/c1d1429c293bbf9a",
+  "artifact:pubchem_popularity_split/9e71507dfb34b1e4"
+ ],
+ "run:probes/c_cold_prod/C_s2": [
+  "run:m2armC_20261105T185431Z",
+  "run:m2armCf1_20261105T230815Z",
+  "run:m2armCf2_20261106T012329Z",
+  "run:m2armCf3_20261106T024755Z",
+  "run:m2armCf4_20261106T041253Z",
+  "run:m1_20261011T042236Z",
+  "run:m2_20261011T051116Z",
+  "run:pcx_20261014T172314Z",
+  "run:gen_20261020T084817Z",
+  "run:fwdcv_20261020T132042Z",
+  "run:fwdcv_20261020T132042Z_2",
+  "run:fwdcv_20261020T132042Z_3",
+  "run:fragcv_20261020T132041Z",
+  "run:refcv_20261012T064806Z",
+  "run:c1twin_20261012T224858Z",
+  "artifact:pubchem_popularity/c1d1429c293bbf9a",
+  "artifact:pubchem_popularity_split/9e71507dfb34b1e4"
+ ],
+ "run:probes/m2rank/base": [
+  "run:m1_20261011T042236Z",
+  "run:m2_20261011T051116Z",
+  "run:pcx_20261014T172314Z",
+  "run:gen_20261020T084817Z"
+ ],
+ "_notes": {
+  "Model C (bundle casmi-v3-x17c)": "the final C model (`m2armCfinal_20261106T120016Z`, the bundle's `c_final.pt` and `c_selected.npy`) and the five fold models (`m2armC_20261105T185431Z`, `m2armCf1..4_*`) were trained by `scripts/train_c.py` on the wide fingerprints of `scripts/wide_fingerprints.py` with the bit selections of `scripts/select_wide_bits.py` (the final run keeps its selection, its `selection.json` is copied here; the fold runs did not keep theirs, which the script regenerates with the recorded widths). The cold rankers on C's features (`probes/c_cold_prod/C_s0..2`, the bundle's `m3_blend_0..2.txt`) were trained by `scripts/train_c_rankers.py` on per-fold ranker inputs that were not kept: for each CV fold, the production rows (`scripts/c_features.py --keep-stored`, then `scripts/train_m3.py --dump-ranker-inputs` with production M2; fold 0's tables are `probes/m2rank/base`) and the same rows with that fold's C scores (`scripts/c_features.py` with the fold model, then the same dump). Their inputs are declared (*); the per-file SHA256 and commands are in `bundles/casmi-v3-x17c.json` (`lineage`) and `../reproduce.md`."
+ }
+}

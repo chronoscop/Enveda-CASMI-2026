@@ -281,7 +281,7 @@
     "parents": {
       "model": "parent_ranker.txt",
       "top": 100,
-      "run": "/root/Enveda-CASMI-2026/runs/prank_20261015T042015Z",
+      "run": "runs/prank_20261015T042015Z",
       "sha256": "96b7dd1237683d160a49adf3e48dbb482d73e51cfb4e12f6fbd41c7fb740604a",
       "round": null
     },

@@ -1,10 +1,10 @@
 {
   "dirs": {
-    "structures": "/root/Enveda-CASMI-2026/artifacts/structures/122c7d310005d68f",
-    "pool": "/root/Enveda-CASMI-2026/artifacts/pool/5af2c82e445b5e69",
-    "library": "/root/Enveda-CASMI-2026/artifacts/library/b9625c65ef8c5c80",
-    "cv": "/root/Enveda-CASMI-2026/artifacts/cv/ae10ec8b3e29071c",
-    "view": "/root/Enveda-CASMI-2026/artifacts/library/b9625c65ef8c5c80/search/96dc83a2f1175c19"
+    "structures": "artifacts/structures/122c7d310005d68f",
+    "pool": "artifacts/pool/5af2c82e445b5e69",
+    "library": "artifacts/library/b9625c65ef8c5c80",
+    "cv": "artifacts/cv/ae10ec8b3e29071c",
+    "view": "artifacts/library/b9625c65ef8c5c80/search/96dc83a2f1175c19"
   },
   "folds": [
     0,

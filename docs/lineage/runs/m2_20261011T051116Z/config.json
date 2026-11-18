@@ -26,7 +26,7 @@
     "peak_classes": 0,
     "peak_targets": ""
   },
-  "binned_dir": "/root/Enveda-CASMI-2026/artifacts/binned/394d5b4a3af8a385",
+  "binned_dir": "artifacts/binned/394d5b4a3af8a385",
   "feature_spec": {
     "kind": "binned",
     "version": 1,
@@ -42,11 +42,11 @@
     "code": "68a47b884b526457fb1247066c7f13a5a4b574b3d05fb9364c537d575b2453d1"
   },
   "dirs": {
-    "structures": "/root/Enveda-CASMI-2026/artifacts/structures/122c7d310005d68f",
-    "pool": "/root/Enveda-CASMI-2026/artifacts/pool/5af2c82e445b5e69",
-    "library": "/root/Enveda-CASMI-2026/artifacts/library/b9625c65ef8c5c80",
-    "cv": "/root/Enveda-CASMI-2026/artifacts/cv/b61da58a34ee356e",
-    "view": "/root/Enveda-CASMI-2026/artifacts/library/b9625c65ef8c5c80/search/96dc83a2f1175c19"
+    "structures": "artifacts/structures/122c7d310005d68f",
+    "pool": "artifacts/pool/5af2c82e445b5e69",
+    "library": "artifacts/library/b9625c65ef8c5c80",
+    "cv": "artifacts/cv/b61da58a34ee356e",
+    "view": "artifacts/library/b9625c65ef8c5c80/search/96dc83a2f1175c19"
   },
   "git_commit": "7c4df60d4b018b7f92c7f85be8e9233b538f16fd",
   "git_dirty": true,

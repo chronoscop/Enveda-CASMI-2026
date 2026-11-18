@@ -10,7 +10,7 @@
   "max_queries": 0,
   "b_share": 1.0,
   "chunk_size": 50,
-  "parents": "/root/Enveda-CASMI-2026/runs/prank_20261015T042015Z",
+  "parents": "runs/prank_20261015T042015Z",
   "count_known": true,
   "git_commit": "f281480d646636168d17b1fab7c4a7211be934f4",
   "git_dirty": false,

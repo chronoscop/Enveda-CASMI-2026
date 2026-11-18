@@ -18,7 +18,7 @@
   "parents": "runs/prank_20261015T042015Z",
   "count_known": true,
   "queries_file": null,
-  "pruned_from": "/root/Enveda-CASMI-2026/runs/gen_20261019T130950Z",
+  "pruned_from": "runs/gen_20261019T130950Z",
   "top": 350,
   "features": [
     "m2",
