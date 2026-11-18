@@ -210,7 +210,8 @@ features, and three tuned cold rankers trained on the M2-family features (`m2`, 
 a wide fingerprint target). Candidates, every other feature, the training weights and the LightGBM parameters are those of section 8.
 
 Wide fingerprints (`src/casmi/chem/wide_fp.py`: seven RDKit families, 16,551 bits of each structure's official canonical tautomer)
-of the pool and of every PubChem and generated candidate of the CV queries (CPU, about 80 core-hours and 45 GB):
+of the pool and of every PubChem and generated candidate of the CV queries (CPU, about 85 core-hours; 29 GB of arrays plus 21 GB of
+chunk files that only a restart needs):
 
 ```bash
 python scripts/wide_fingerprints.py --m1-run $M1 --pubchem-run $PCK --generated-run $GEN3          # -> $WIDE
@@ -343,9 +344,12 @@ Model C regenerated from this code on another machine (RTX 4090, 2026-11-18), ag
 |---|---|
 | final model's selected bits (`c_selected.npy`), its `selection.json`, the pool's selected bits | byte-identical (SHA256 `829226aa…`, as in the bundle) |
 | the five fold selections | the fold models' recorded widths (10,113 / 10,105 / 10,113 / 10,108 / 10,104) and overlaps with the final selection |
-| pool wide fingerprints | 709,867 structures, no ECFP4 mismatch; 12 of 12 sampled rows equal the CV's stored digests |
+| wide fingerprints (about 85 core-hours) | pool 709,867, PubChem 4,294,023 and generated 6,405,685 structures, every one computed, no ECFP4 or InChIKey mismatch; 12 of 12 sampled pool rows and 6 of 6 PubChem rows equal the CV's stored digests |
 | `c_pool_taut.parquet`, the cold weights of `train_c_rankers.py` | byte-identical |
-| C scores of the M1 candidates, folds 0–4, from the stored logits (`c_features.py --logits`) | byte-identical `m2_scores.parquet` |
+| C scores of the M1 candidates, folds 0–4, from the stored logits (`c_features.py --logits`) | byte-identical `m2_scores.parquet`; the PubChem and generated tables have the original runs' row counts and correlations with M2 |
+| the regenerated C ranker inputs (folds 0–4) | the stored C rankers score them within 4.7e-7 of their stored out-of-fold scores (1,600 sampled view instances) |
+| seed 0's final C ranker (`train_c_rankers.py`, 27 threads) from the regenerated inputs | `final.txt` byte-identical (SHA256 `ade9c75d…`, the bundle's `m3_blend_0.txt`) |
 | fold 0's C logits recomputed on the RTX 4090 | max difference 0.047, mean 0.0011 against the RTX 3090's (bfloat16 rounding) |
 | `train_c.py` smoke runs (final, fold 1) | the recorded setup (parameters, bits, rows, groups, dev set, eligible negatives); loss at step 200 equal to the earlier code's on the same GPU; `--resume` continues from the checkpoint |
 | final model retrained (25,000 steps, 50 min) | nested dev MRR@25 0.7010 against the shipped model's 0.7048 (difference −0.0038, 95% interval −0.0101 to +0.0021 over 3,800 spectra); per-spectrum logit correlation 0.925; same top candidate in 79% of the spectra |
+| the submission's C path against the CV (`check_c_equivalence.py`, 1,600 view instances, 1,365 answers) | MRR@25 of the C ranker group 0.81573 with bfloat16 in test-like batches against its stored out-of-fold 0.81617: 19 answers change rank, 7 instances their top candidate (float32: 0.81693); on the RTX 3090 that computed the CV, 0.81618 with 5 changes. The candidates' wide bits equal the CV's for every sampled structure |
