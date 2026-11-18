@@ -1,30 +1,42 @@
 #!/usr/bin/env python
-"""Rankers on model C's features: the tuned cold LightGBM ranker refitted with C's M2-family columns in place of production M2's.
+"""Rankers on model C's features: a tuned LightGBM ranker configuration of scripts/train_m3.py refitted with C's M2-family columns in
+place of production M2's.
+
+Two configurations, each that of three tuned train_m3.py runs (one per LightGBM seed: parameters, feature list, query table):
+  cold (default)       the r17 cold runs (--cold-runs): LambdaRank and popularity-matched class-2/3 weights (final B's x17c blend group)
+  hot (--config hot)   the r17 hot runs (--hot-runs): rank_xendcg and the same weights without the popularity factor
+Everything else (the r17 parameters, X3, the features, the rows) is common; the runs' config.json must say so.
 
     python scripts/train_c_rankers.py --arm C --seed 0 --final --folds "" --threads 27 \
         --cold-runs runs/m3_<cold s0>,runs/m3_<cold s1>,runs/m3_<cold s2> --m1-run runs/m1_<UTC> \
         --base-dumps <fold 0 dump>,...,<fold 4 dump> --c-dumps <fold 0 dump>,...,<fold 4 dump>
     python scripts/train_c_rankers.py --arm C --seed 0 --folds 0,1,2,3,4 ...      # the fold models and their out-of-fold scores
     python scripts/train_c_rankers.py --arm base --seed 0 --folds 0,1,2,3,4 ...   # control: reproduces the stored cold runs
+    python scripts/train_c_rankers.py --config hot --hot-runs runs/m3_<hot s0>,runs/m3_<hot s1>,runs/m3_<hot s2> --arm C ...   # hot
 
-scripts/train_m3.py's own fold loop and final fit (train_m3.fit: LambdaRank with the cold runs' parameters and the given LightGBM
-seed, early stopping after 100 rounds on the nested dev split, at most 3,000 rounds), re-run on its dumped ranker inputs:
+scripts/train_m3.py's own fold loop and final fit (train_m3.fit: the configuration's parameters with the given LightGBM seed, early
+stopping after 100 rounds on the nested dev split, at most 3,000 rounds), re-run on its dumped ranker inputs:
   rows / features  the five per-fold dumps of scripts/train_m3.py --dump-ranker-inputs (one per CV fold; production M2's features, the
-                   cold runs' feature list), concatenated in fold order; within a fold the rows are in train_m3's order and fit sorts
+                   runs' feature list), concatenated in fold order; within a fold the rows are in train_m3's order and fit sorts
                    the training rows by query (stable), so the training data is train_m3's. Arm C replaces the six M2-family columns
                    (m2, m2_gap, m2_rank, m2_z, m2_gap_src, m2_rank_src) by those of the per-fold C dumps (the same rows, made with
                    fold k's C scores: scripts/c_features.py), checked row by row
-  weights          per view instance, as train_m3 computes them over all five folds for the cold configuration (query_weights with
-                   the cold run's class shares, then the popularity-matched class-2/3 weights, then X3); written to weights.parquet
+  weights          per view instance, as train_m3 computes them over all five folds (query_weights with the runs' class shares, then,
+                   for cold only, the popularity-matched class-2/3 weights, then X3); weights.parquet holds both (w_cold, w_hot) and
+                   the fit uses its configuration's. Hot also checks the function against train_m3 itself: each dump's weight column
+                   (train_m3's weights over that fold's view instances; dumps made without --popularity-weights) must be w_hot's
+                   function on the same view instances
   folds            fold k's model fits on the rows of the other folds with an answer and a positive weight (non-dev rows; early
                    stopping on their dev rows) and scores fold k's rows (oof_f<k>.npy, aligned with fold k's dump); --final fits
                    one model on every such row (final.txt, the bundle's blend ranker)
-LightGBM's sums depend on the thread count: --threads (default 27, the cold runs' count) is set for this process and checked.
+LightGBM's sums depend on the thread count: --threads (default 27, the r17 runs' count) is set for this process and checked.
 
-Writes <out-root>/<arm>_s<seed>/: config.json ("arm" C marks a ranker on C's features for scripts/export_bundle.py --c-groups),
-weights.parquet, fold_<k>.txt, oof_f<k>.npy, final.txt, fits.json.
+Writes <out-root>/<arm>_s<seed>/ (cold) or <out-root>/hot_<arm>_s<seed>/ (hot): config.json ("arm" C marks a ranker on C's features
+for scripts/export_bundle.py --c-groups; "config" hot marks the hot configuration, cold has no such key), weights.parquet,
+fold_<k>.txt, oof_f<k>.npy, final.txt, fits.json. A hot run directory resumes only under the settings it was started with.
 """
 import argparse
+import json
 import os
 from pathlib import Path
 import time
@@ -32,15 +44,18 @@ import time
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--arm", choices=["base", "C"], required=True, help="base: the dumps as they are; C: C's M2-family columns")
+    parser.add_argument("--config", choices=["cold", "hot"], default="cold", help="cold: the tuned cold runs' configuration (--cold-runs); "
+                        "hot: the tuned hot runs' (--hot-runs)")
     parser.add_argument("--seed", type=int, required=True, help="LightGBM seed")
     parser.add_argument("--folds", default="0,1,2,3,4", help="fold models to fit (empty: none)")
     parser.add_argument("--final", action="store_true", help="also fit the final model on every fold")
     parser.add_argument("--threads", type=int, default=27)
-    parser.add_argument("--cold-runs", required=True, help="the tuned cold train_m3.py runs (comma separated): parameters, features, query table")
+    parser.add_argument("--cold-runs", help="--config cold: the tuned cold train_m3.py runs (comma separated): parameters, features, query table")
+    parser.add_argument("--hot-runs", help="--config hot: the tuned hot train_m3.py runs (comma separated): parameters, features, query table")
     parser.add_argument("--m1-run", required=True, help="the M1 run (answer_popularity.parquet: popularity-matched weights)")
     parser.add_argument("--base-dumps", required=True, help="five train_m3.py --dump-ranker-inputs files, folds 0-4, production M2")
     parser.add_argument("--c-dumps", help="arm C: five dumps, folds 0-4, made with each fold's C scores")
-    parser.add_argument("--out-root", default="runs/c_rankers", help="the run directory is <out-root>/<arm>_s<seed>")
+    parser.add_argument("--out-root", default="runs/c_rankers", help="the run directory is <out-root>/<arm>_s<seed> (hot: hot_<arm>_s<seed>)")
     parser.add_argument("--rounds", type=int, default=3000)
     return parser
 
@@ -65,15 +80,26 @@ from casmi.retrieval.rank import UNKNOWN_FAMILIES  # noqa: E402
 from train_m3 import fit, query_weights  # noqa: E402
 
 QUERY_COLUMNS = ["qidx", "qidx_base", "view", "pc_only", "is_np", "query_instrument", "fold"]
+# configuration: the runs' LightGBM objective, whether they weight classes 2 and 3 by popularity, the weights.parquet column the fit uses
+CONFIGS = {"cold": ("lambdarank", True, "w_cold"), "hot": ("rank_xendcg", False, "w_hot")}
 
 
-def cold_params(runs):
-    """The LightGBM parameters the cold runs share (without their seed)."""
+def shared_params(runs, objective):
+    """The LightGBM parameters the runs share (without their seed); their objective must be the configuration's."""
     params = [read_json(Path(r) / "config.json")["params"] for r in runs]
     strip = [{k: v for k, v in p.items() if k != "seed"} for p in params]
-    if any(s != strip[0] for s in strip) or strip[0]["objective"] != "lambdarank":
-        raise SystemExit("the cold runs do not share LambdaRank parameters")
+    if any(s != strip[0] for s in strip) or strip[0]["objective"] != objective:
+        raise SystemExit(f"the runs do not share {objective} parameters")
     return strip[0]
+
+
+def check_hot_runs(runs):
+    """The hot runs: one feature list and one weight setting (the first run's are used), X3, no popularity weights."""
+    configs = [read_json(Path(r) / "config.json") for r in runs]
+    setting = lambda c: (c["features"], c["weights"], c.get("x3"), c.get("ax_share"), (c.get("generated") or {}).get("f3"))  # noqa: E731
+    for run, config in zip(runs, configs):
+        if setting(config) != setting(configs[0]) or not config.get("x3") or config["weights"].get("popularity_weights"):
+            raise SystemExit(f"{run}: not a hot run with the first run's features and weights, X3 and no popularity weights")
 
 
 def run_weights(queries, config, m1_run, popularity):
@@ -102,16 +128,36 @@ def run_weights(queries, config, m1_run, popularity):
     return pd.Series(w, index=queries.qidx.to_numpy())
 
 
-def weights_table(cold_run, m1_run):
-    """Per view instance of the cold run (its results.parquet): fold, the cold weight (popularity-matched, as the run) and the same
-    without the popularity factor."""
-    config = read_json(Path(cold_run) / "config.json")
-    if not config["weights"].get("popularity_weights"):
-        raise SystemExit(f"{cold_run} is not a popularity-weighted (cold) run")
-    q = pd.read_parquet(Path(cold_run) / "results.parquet", columns=QUERY_COLUMNS)
-    cold, hot = run_weights(q, config, m1_run, True), run_weights(q, config, m1_run, False)
+def weights_table(run, m1_run, config="cold"):
+    """Per view instance of the run (its results.parquet): fold, the cold weight (popularity-matched) and the hot weight (the same
+    without the popularity factor), under the run's class shares and X3. The run must be of the configuration: popularity-weighted
+    for cold (the weight it trained with is w_cold), not for hot (w_hot)."""
+    run_config = read_json(Path(run) / "config.json")
+    if bool(run_config["weights"].get("popularity_weights")) != CONFIGS[config][1]:
+        raise SystemExit(f"{run} is not a popularity-weighted (cold) run" if config == "cold" else f"{run} is popularity-weighted (not a hot run)")
+    q = pd.read_parquet(Path(run) / "results.parquet", columns=QUERY_COLUMNS)
+    cold, hot = run_weights(q, run_config, m1_run, True), run_weights(q, run_config, m1_run, False)
     return pd.DataFrame({"qidx": cold.index.to_numpy(), "fold": q.set_index("qidx").fold.reindex(cold.index).to_numpy(), "w_cold": cold.to_numpy(),
                          "w_hot": hot.reindex(cold.index).to_numpy()})
+
+
+def check_dump_weights(run, m1_run, base_dumps, log):
+    """train_m3 wrote its own weights into each fold's dump (the weight column, one value per view instance: over that fold's view
+    instances, the only ones the dump command saw, and without the popularity factor unless the dump was made with
+    --popularity-weights). run_weights without the popularity factor on the same view instances of the run must give them."""
+    run_config = read_json(Path(run) / "config.json")
+    q = pd.read_parquet(Path(run) / "results.parquet", columns=QUERY_COLUMNS)
+    for k, dump in enumerate(base_dumps):
+        g = pq.read_table(dump, columns=["qidx", "weight"]).to_pandas().groupby("qidx", sort=True).weight
+        low, high = g.min(), g.max()
+        if not np.array_equal(low.to_numpy(), high.to_numpy()):
+            raise SystemExit(f"fold {k}: view instances with several weights in {dump}")
+        dumped = low.to_numpy()
+        mine = run_weights(q[q.fold == k], run_config, m1_run, False).reindex(low.index).to_numpy()
+        diff = np.abs(mine - dumped)
+        log(f"fold {k}: weights of {len(dumped):,} view instances against train_m3's in the dump: max |difference| {np.nanmax(diff, initial=0.0):.3g}")
+        if not np.isfinite(mine).all() or (diff > 1e-9 * max(1.0, float(np.abs(dumped).max(initial=0.0)))).any():
+            raise SystemExit(f"fold {k}: the weights differ from train_m3's in {dump} (made with --popularity-weights? other view instances?)")
 
 
 def load(arm, used, base_dumps, c_dumps, log):
@@ -142,21 +188,37 @@ def load(arm, used, base_dumps, c_dumps, log):
 def main():
     started = time.monotonic()
     log = lambda *a: print(*a, flush=True)  # noqa: E731
-    cold_runs = [r for r in ARGS.cold_runs.split(",") if r]
+    hot = ARGS.config == "hot"
+    objective, _, column = CONFIGS[ARGS.config]
+    runs = [r for r in ((ARGS.hot_runs if hot else ARGS.cold_runs) or "").split(",") if r]
+    if not runs:
+        raise SystemExit(f"--config {ARGS.config} needs --{ARGS.config}-runs")
     base_dumps = [d for d in ARGS.base_dumps.split(",") if d]
     c_dumps = [d for d in (ARGS.c_dumps or "").split(",") if d]
     if len(base_dumps) != 5 or (ARGS.arm == "C" and len(c_dumps) != 5):
         raise SystemExit("five base dumps (folds 0-4) and, for arm C, five C dumps")
-    out = Path(ARGS.out_root) / f"{ARGS.arm}_s{ARGS.seed}"
+    out = Path(ARGS.out_root) / (f"hot_{ARGS.arm}_s{ARGS.seed}" if hot else f"{ARGS.arm}_s{ARGS.seed}")
+    used = read_json(Path(runs[0]) / "config.json")["features"]
+    overrides = dict(shared_params(runs, objective), seed=ARGS.seed)
+    if hot:
+        check_hot_runs(runs)
+    record = {"arm": ARGS.arm, **({"config": "hot"} if hot else {}), "seed": ARGS.seed, "threads": ARGS.threads, "params": overrides,
+              "features": used, "rounds": ARGS.rounds, "weights": f"weights.parquet ({column})", f"{ARGS.config}_runs": runs,
+              "m1_run": ARGS.m1_run, "dumps": {k: [base_dumps[k]] + ([c_dumps[k]] if ARGS.arm == "C" else []) for k in range(5)}}
+    if hot and (out / "config.json").is_file():   # a resumed hot run: the settings it was started with (never mix runs)
+        before = {k: v for k, v in read_json(out / "config.json").items() if not k.startswith("git_")}
+        now = json.loads(json.dumps(record))
+        if before != now:
+            raise SystemExit(f"{out} holds a run with other settings ({sorted(k for k in set(before) | set(now) if before.get(k) != now.get(k))})")
     out.mkdir(parents=True, exist_ok=True)
-    used = read_json(Path(cold_runs[0]) / "config.json")["features"]
-    overrides = dict(cold_params(cold_runs), seed=ARGS.seed)
     if available_cpus() != ARGS.threads:
         raise SystemExit(f"available_cpus() {available_cpus()} != --threads {ARGS.threads} (the container has fewer CPUs?)")
-    weights = weights_table(cold_runs[0], ARGS.m1_run)
+    weights = weights_table(runs[0], ARGS.m1_run, ARGS.config)
+    if hot:
+        check_dump_weights(runs[0], ARGS.m1_run, base_dumps, log)
     weights.to_parquet(out / "weights.parquet", index=False)
     frame = load(ARGS.arm, used, base_dumps, c_dumps, log)
-    weights_by_q = weights.set_index("qidx").w_cold
+    weights_by_q = weights.set_index("qidx")[column]
     if set(weights_by_q.index) != set(np.unique(frame.qidx.to_numpy())):
         raise SystemExit("the weights do not cover the dumps' queries")
     has_answer = frame.has_answer.to_numpy(bool)
@@ -166,12 +228,9 @@ def main():
         raise SystemExit(f"has_answer differs from 'answer among candidates and weight > 0' on {int((has_answer != expected).sum()):,} rows")
     dev = frame.dev.to_numpy(bool)
     fold = frame.fold.to_numpy()
-    log(f"{len(frame):,} rows, {frame.qidx.nunique():,} queries, {len(used)} features; arm {ARGS.arm}, seed {ARGS.seed}, {available_cpus()} threads; "
-        f"loaded in {(time.monotonic() - started) / 60:.1f} min")
-    write_json_atomic(out / "config.json", {"arm": ARGS.arm, "seed": ARGS.seed, "threads": ARGS.threads, "params": overrides, "features": used,
-                                            "rounds": ARGS.rounds, "weights": "weights.parquet (w_cold)", "cold_runs": cold_runs, "m1_run": ARGS.m1_run,
-                                            "dumps": {k: [base_dumps[k]] + ([c_dumps[k]] if ARGS.arm == "C" else []) for k in range(5)},
-                                            **run_cv.git_state()})
+    log(f"{len(frame):,} rows, {frame.qidx.nunique():,} queries, {len(used)} features; arm {ARGS.arm}{', hot configuration' if hot else ''}, "
+        f"seed {ARGS.seed}, {available_cpus()} threads; loaded in {(time.monotonic() - started) / 60:.1f} min")
+    write_json_atomic(out / "config.json", {**record, **run_cv.git_state()})
     fits_path = out / "fits.json"
     fits = read_json(fits_path) if fits_path.is_file() else {}
     for k in [int(x) for x in ARGS.folds.split(",") if x != ""]:
