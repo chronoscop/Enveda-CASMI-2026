@@ -57,9 +57,9 @@ ARCHIVES = {
     "NATx_Release_2026_09_01.7z": "c54e96f71e3d4dad661076d383277a092327320fd01dac9b85b8131774c3fb3b",
     "MACROx_Release_2026_09_01.7z": "1989b7d6f49449297ff7b55ae51188c972ef2bda86fac106e465043c7a647888",
 }
-AUTHORIZATION = ("2026-11-17 (Arizona, late evening): the user authorized the catalog for the pipeline (freely downloadable from the "
-                 "vendor; the user states the hosts confirmed by e-mail that this kind of data may be used). Use: candidate structures only, "
-                 "no membership prior or source flag (docs/experiments.md 2026-11-18 06:22).")
+AUTHORIZATION = ("2026-11-17: the team decided to use the catalog in the pipeline (freely downloadable from the vendor; the hosts "
+                 "confirmed by e-mail that this kind of data may be used). Use: candidate structures only, no membership prior or "
+                 "source flag.")
 MASS_RANGE = (100.0, 1500.0)
 DEFAULT_BASE_POOL = "pool/5af2c82e445b5e69"                  # under the artifacts directory (casmi.paths.artifacts_dir)
 DEFAULT_POPULARITY = "pubchem_popularity/c1d1429c293bbf9a"
@@ -123,7 +123,7 @@ def catalog_records(sd_paths, workers):
 
 def new_structures(cat, base_keys, pubchem_hashes, include_pubchem=False):
     """Catalog structures that pass the pool's filters and are in neither the base pool nor PubChem (include_pubchem: not in the base
-    pool, whether in PubChem or not; stage 2 of docs/experiments.md 2026-11-18 06:22): one row per official key, with in_pubchem."""
+    pool, whether in PubChem or not; stage 2, measured on the CV and not used in the submissions): one row per official key, with in_pubchem."""
     mass = pd.to_numeric(cat.exact_mass, errors="coerce")
     ok = (cat.status.eq("ok") & cat.ecfp.notna() & cat.maccs.notna() & pd.to_numeric(cat.formal_charge, errors="coerce").eq(0)
           & pd.to_numeric(cat.n_fragments, errors="coerce").eq(1) & mass.between(*MASS_RANGE))

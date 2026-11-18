@@ -124,7 +124,7 @@ def main():
                         "pool.parquet, ecfp4_2048.npy, maccs167.npy and c_pool_taut.parquet come from it")
     parser.add_argument("--catalog-rule", choices=["1a", "1b"], help="with a --pool-dir that adds catalog structures (its catalog.parquet): "
                         "1a = they are pool structures for every channel (the generator drops them as known); 1b = a catalog structure the "
-                        "generator yields stays a generated row (docs/experiments.md 2026-11-18 07:58). Either way they are never parents.")
+                        "generator yields stays a generated row. Either way they are never parents.")
     parser.add_argument("--c-model", help="model C's final run (scripts/train_c.py --final: final.pt, selected.npy, config.json): "
                         "the rankers of --c-groups read C's M2-family features instead of M2's (bundle block m2c; needs --m3-run)")
     parser.add_argument("--c-groups", default="blend", help="ranker groups that read C's M2 family: blend (the --m3-blend rankers), main "

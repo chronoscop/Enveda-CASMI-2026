@@ -79,7 +79,7 @@ python scripts/build_catalog_pool.py --catalog-dir <folder with the extracted SD
 #   -> artifacts/pool/<key>/ (pool.parquet, ecfp4_2048.npy, maccs167.npy, catalog.parquet, manifest.json)
 python scripts/export_bundle.py outputs/bundles/<name> --pool-dir artifacts/pool/<key> --catalog-rule 1b ...the bundle's usual arguments...
 python scripts/check_catalog_pool.py artifacts/pool/<key> --c-model <model C's final run>   # every inference-time lookup covers them
-# stage 2 (docs/experiments.md 2026-11-18 06:22): also the catalog structures that are in PubChem but not in the pool
+# stage 2 (measured on the CV, not used in the submissions): also the catalog structures that are in PubChem but not in the pool
 python scripts/build_catalog_pool.py --catalog-dir <...> --archives <...> --include-pubchem   # -> another pool key
 ```
 
