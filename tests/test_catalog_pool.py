@@ -72,3 +72,11 @@ def test_rule_1b_keeps_a_generated_catalog_structure_as_its_generated_row():
     assert q.n_candidates.tolist() == [2, 2]                 # the window count keeps the catalog structure
     same = drop_generated_catalog((queries, candidates, None, m2), [[], []], keys, [7, 9])
     assert same[1].pool_id.tolist() == [5, 7, 5, 9]          # nothing generated: every catalog row stays
+
+
+def test_stage_two_also_takes_the_catalog_structures_in_pubchem():
+    base, ecfp, maccs = _base()
+    pubchem = np.sort(hash_keys(np.array(["EEEEEEEEEEEEEE"], dtype=object)))
+    added, _ = new_structures(_records(), set(base.official_key), pubchem, include_pubchem=True)
+    assert added.official_key.tolist() == ["DDDDDDDDDDDDDD", "EEEEEEEEEEEEEE"]
+    assert added.in_pubchem.tolist() == [False, True]

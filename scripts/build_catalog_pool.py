@@ -61,8 +61,16 @@ AUTHORIZATION = ("2026-11-17 (Arizona, late evening): the user authorized the ca
                  "vendor; the user states the hosts confirmed by e-mail that this kind of data may be used). Use: candidate structures only, "
                  "no membership prior or source flag (docs/experiments.md 2026-11-18 06:22).")
 MASS_RANGE = (100.0, 1500.0)
-DEFAULT_BASE_POOL = "artifacts/pool/5af2c82e445b5e69"
-DEFAULT_POPULARITY = "artifacts/pubchem_popularity/c1d1429c293bbf9a"
+DEFAULT_BASE_POOL = "pool/5af2c82e445b5e69"                  # under the artifacts directory (casmi.paths.artifacts_dir)
+DEFAULT_POPULARITY = "pubchem_popularity/c1d1429c293bbf9a"
+
+
+def resolve(path):
+    """An asset path: absolute, or relative to the working directory, else to the artifacts directory."""
+    path = Path(path)
+    if path.is_absolute() or path.exists():
+        return path.resolve()
+    return paths.artifacts_dir() / path
 
 
 def file_sha256(path):
@@ -113,8 +121,9 @@ def catalog_records(sd_paths, workers):
     return cat
 
 
-def new_structures(cat, base_keys, pubchem_hashes):
-    """Catalog structures that pass the pool's filters and are in neither the base pool nor PubChem: one row per official key."""
+def new_structures(cat, base_keys, pubchem_hashes, include_pubchem=False):
+    """Catalog structures that pass the pool's filters and are in neither the base pool nor PubChem (include_pubchem: not in the base
+    pool, whether in PubChem or not; stage 2 of docs/experiments.md 2026-11-18 06:22): one row per official key, with in_pubchem."""
     mass = pd.to_numeric(cat.exact_mass, errors="coerce")
     ok = (cat.status.eq("ok") & cat.ecfp.notna() & cat.maccs.notna() & pd.to_numeric(cat.formal_charge, errors="coerce").eq(0)
           & pd.to_numeric(cat.n_fragments, errors="coerce").eq(1) & mass.between(*MASS_RANGE))
@@ -127,12 +136,13 @@ def new_structures(cat, base_keys, pubchem_hashes):
         in_pubchem = np.zeros(len(cat), bool)
     in_pool = cat.official_key.isin(base_keys).to_numpy()
     cat = cat.assign(pool_ok=ok.to_numpy(), in_pubchem=in_pubchem, in_pool=in_pool)
-    rows = cat[cat.pool_ok & ~cat.in_pool & ~cat.in_pubchem].copy()
+    rows = cat[cat.pool_ok & ~cat.in_pool & (include_pubchem | ~cat.in_pubchem)].copy()
     rows["exact_mass"] = pd.to_numeric(rows.exact_mass)
     rows["_length"] = rows.output_smiles.str.len()
     rows = rows.sort_values(["official_key", "_length", "output_smiles"], kind="stable")
     grouped = rows.groupby("official_key", sort=False)
     extra = pd.DataFrame({"n_strings": grouped.output_smiles.nunique(), "mass_spread": grouped.exact_mass.max() - grouped.exact_mass.min(),
+                          "in_pubchem": grouped.in_pubchem.any(),
                           "libs": grouped.lib.agg(lambda s: "|".join(sorted(set(s)))),
                           "compound_ids": grouped.compound_id.agg(lambda s: "|".join(sorted({x for x in s if isinstance(x, str)})))})
     first = rows.drop_duplicates("official_key").set_index("official_key")
@@ -183,13 +193,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--catalog-dir", required=True, help="folder with the four extracted SD files (searched recursively)")
     parser.add_argument("--archives", help="folder with the downloaded .7z archives: their SHA256 are checked and recorded")
-    parser.add_argument("--base-pool", default=DEFAULT_BASE_POOL)
+    parser.add_argument("--base-pool", default=DEFAULT_BASE_POOL, help="the pool asset to extend (artifacts-relative or a path)")
     parser.add_argument("--popularity", default=DEFAULT_POPULARITY, help="PubChem popularity asset whose keys define 'in PubChem'")
     parser.add_argument("--workers", type=int, default=0)
+    parser.add_argument("--include-pubchem", action="store_true", help="also the catalog structures in PubChem (but not in the pool): stage 2")
     args = parser.parse_args()
     started = time.monotonic()
-    root = paths.repo_root()
-    base_dir, pop_dir = root / args.base_pool, root / args.popularity
+    base_dir, pop_dir = resolve(args.base_pool), resolve(args.popularity)
     sd_paths, digests = {}, {}
     for lib, (name, expected) in SD_FILES.items():
         path = find(args.catalog_dir, name)
@@ -209,7 +219,8 @@ def main():
     spec = {"kind": "pool", "version": 1, "base_pool": base_manifest["key"], "catalog": {"url": URL, "release": RELEASE, "sd_sha256": digests},
             "pubchem_keys": pop_manifest.get("key", pop_dir.name), "mass_range": list(MASS_RANGE), "rdkit": rdkit.__version__,
             "code": code_sha256(["chem/structures.py", "chem/pool.py", "chem/popularity.py", "metric/official.py"]),
-            "rule": "catalog structures (pool filters) whose official key is neither in the base pool nor among PubChem's InChIKey14"}
+            "rule": ("catalog structures (pool filters) whose official key is not in the base pool" if args.include_pubchem else
+                     "catalog structures (pool filters) whose official key is neither in the base pool nor among PubChem's InChIKey14")}
     out = asset_dir("pool", spec)
     if is_complete(out):
         print("Reusing", out, flush=True)
@@ -219,7 +230,7 @@ def main():
     print(f"{len(cat):,} SD records ({cat.lib.value_counts().to_dict()}): {cat.status.value_counts().to_dict()}; "
           f"{(time.monotonic() - started) / 60:.1f} min", flush=True)
     base, base_ecfp, base_maccs = load_pool(base_dir)
-    added, cat = new_structures(cat, set(base.official_key), np.load(pop_dir / "keys.npy", mmap_mode="r"))
+    added, cat = new_structures(cat, set(base.official_key), np.load(pop_dir / "keys.npy", mmap_mode="r"), args.include_pubchem)
     rechecked = official_keys(added.output_smiles.tolist(), workers=min(workers, 8))
     if list(rechecked) != added.official_key.tolist():
         raise SystemExit("catalog keys disagree with the official scorer")

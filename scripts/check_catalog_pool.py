@@ -26,8 +26,8 @@ from casmi.chem.pool import load_pool
 from casmi.chem.popularity import Popularity
 from casmi.chem.structures import init_worker, official_keys, structure_record
 
-POPULARITY = "artifacts/pubchem_popularity/c1d1429c293bbf9a"
-POPULARITY_SPLIT = "artifacts/pubchem_popularity_split/9e71507dfb34b1e4"
+POPULARITY = "pubchem_popularity/c1d1429c293bbf9a"           # under the artifacts directory (casmi.paths.artifacts_dir)
+POPULARITY_SPLIT = "pubchem_popularity_split/9e71507dfb34b1e4"
 
 
 def main():
@@ -35,8 +35,9 @@ def main():
     parser.add_argument("pool_dir")
     parser.add_argument("--c-model", help="model C's final run (selected.npy): its wide fingerprints of the added structures")
     args = parser.parse_args()
-    root = paths.repo_root()
-    pool_dir = Path(args.pool_dir) if Path(args.pool_dir).is_absolute() else root / args.pool_dir
+    pool_dir = Path(args.pool_dir)
+    if not (pool_dir.is_absolute() or pool_dir.exists()):
+        pool_dir = paths.artifacts_dir() / pool_dir
     pool, ecfp, maccs = load_pool(pool_dir)
     added = pd.read_parquet(pool_dir / "catalog.parquet")
     at = pd.Series(np.arange(len(pool)), index=pool.official_key.to_numpy()).reindex(added.official_key.to_numpy())
@@ -62,8 +63,11 @@ def main():
     failures["not_in_own_window"] = int((~((lo <= at) & (at < hi))).sum())
     np_score = np_scores(rows.output_smiles.tolist(), load_model())
     failures["np_likeness_not_finite"] = int((~np.isfinite(np_score)).sum())
-    counts = Popularity(root / POPULARITY, root / POPULARITY_SPLIT).lookup(rows.official_key.to_numpy(dtype=object))
-    failures["pubchem_counts_nonzero"] = int((counts.sum(axis=1) > 0).sum())
+    counts = Popularity(paths.artifacts_dir() / POPULARITY, paths.artifacts_dir() / POPULARITY_SPLIT).lookup(rows.official_key.to_numpy(dtype=object))
+    in_pubchem = added.set_index("official_key").in_pubchem.reindex(rows.official_key).fillna(False).to_numpy(bool) \
+        if "in_pubchem" in added else np.zeros(len(rows), bool)
+    failures["pubchem_counts_nonzero"] = int(((counts.sum(axis=1) > 0) & ~in_pubchem).sum())   # those not in PubChem must look up as 0
+    failures["pubchem_counts_missing"] = int(((counts.sum(axis=1) == 0) & in_pubchem).sum())  # those in PubChem must find their counts
     if args.c_model:
         from casmi.chem.wide_fp import wide_rows
         selected = np.load(Path(args.c_model) / "selected.npy")
