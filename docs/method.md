@@ -45,7 +45,12 @@ All candidates lie within ±10 ppm of the query's neutral mass, for each adduct 
 - **Model C** (one ranker group of submission B only): a second spectrum-to-fingerprint transformer (8 layers, width 512;
   the spectra of a query merged per polarity) predicting a wide fingerprint (about 10,100 of 16,551 bits of seven RDKit
   families, chosen by their frequency in training), trained with a ranking loss against same-mass pool structures. Its
-  scores replace M2's six features in that group's rankers.
+  scores replace M2's six features in that group's rankers. The design follows FPNet, a model of public Kaggle notebooks for
+  this competition; its training settings (AdamW, learning rate 3e-4, weight decay 0.01, betas 0.9 / 0.98, 2,000 warm-up steps,
+  cosine decay to 2%, batch 256, 63 same-mass negatives, merge probability 0.3) and the bit-selection rule (frequency in
+  [0.005, 0.995]) come from that lineage's published training scripts (Apache 2.0). The code here is our own rewrite, trained
+  only on train.parquet with our folds; no public weights are used. C was judged as a whole on our CV (fold 0, five folds,
+  production scale) before it entered submission B.
 - **Forward models, structure to spectrum**. Three models score how well each candidate explains the query peaks:
   - an MLP on ECFP4;
   - a message-passing GNN (8 layers, width 512);
