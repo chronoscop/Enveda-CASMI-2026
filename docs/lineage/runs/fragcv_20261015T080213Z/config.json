@@ -1,6 +1,6 @@
 {
-  "pubchem_run": "/root/Enveda-CASMI-2026/runs/pcx_20261014T172314Z",
-  "generated_run": "/root/Enveda-CASMI-2026/runs/gen_20261015T043315Z",
+  "pubchem_run": "runs/pcx_20261014T172314Z",
+  "generated_run": "runs/gen_20261015T043315Z",
   "m1_run": "runs/m1_20261011T042236Z",
   "max_queries": 0,
   "base": "runs/fragcv_20261014T184827Z",

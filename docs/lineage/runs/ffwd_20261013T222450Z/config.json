@@ -21,7 +21,7 @@
   "workers": 8,
   "resume": null,
   "encoder": "fragfwd",
-  "binned_dir": "/root/Enveda-CASMI-2026/artifacts/binned/394d5b4a3af8a385",
+  "binned_dir": "artifacts/binned/394d5b4a3af8a385",
   "git_commit": "7cc36bb3d9aceaedf5f4f2a3c5616aa0d09bdc7e",
   "git_dirty": true,
   "git_diff_sha256": "05b20bfcd54b59d4"

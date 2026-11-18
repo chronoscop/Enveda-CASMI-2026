@@ -1,5 +1,5 @@
 {
-  "pubchem_run": "/root/Enveda-CASMI-2026/runs/pcx_20261014T172314Z",
+  "pubchem_run": "runs/pcx_20261014T172314Z",
   "generated_run": "runs/gen_20261012T182146Z",
   "m1_run": "runs/m1_20261011T042236Z",
   "max_queries": 0,

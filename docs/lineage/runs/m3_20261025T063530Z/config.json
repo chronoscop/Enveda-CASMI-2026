@@ -110,7 +110,7 @@
     "popularity_weights": false
   },
   "generated": {
-    "run": "/root/Enveda-CASMI-2026/runs/gen_20261020T084817Z",
+    "run": "runs/gen_20261020T084817Z",
     "f3": 0.25,
     "n_pc": 4294023
   },
@@ -123,15 +123,15 @@
     "n_pool": 709867
   },
   "forward": {
-    "run": "/root/Enveda-CASMI-2026/runs/fwdcv_20261020T132042Z",
-    "run2": "/root/Enveda-CASMI-2026/runs/fwdcv_20261020T132042Z_2",
-    "run3": "/root/Enveda-CASMI-2026/runs/fwdcv_20261020T132042Z_3"
+    "run": "runs/fwdcv_20261020T132042Z",
+    "run2": "runs/fwdcv_20261020T132042Z_2",
+    "run3": "runs/fwdcv_20261020T132042Z_3"
   },
   "popularity": "artifacts/pubchem_popularity/c1d1429c293bbf9a",
   "popularity_split": "artifacts/pubchem_popularity_split/9e71507dfb34b1e4",
   "ion_prior": null,
   "ion_adducts": false,
-  "fragments": "/root/Enveda-CASMI-2026/runs/fragcv_20261020T132041Z",
+  "fragments": "runs/fragcv_20261020T132041Z",
   "reference": "runs/refcv_20261012T064806Z",
   "reference_predict": null,
   "match_features": false,

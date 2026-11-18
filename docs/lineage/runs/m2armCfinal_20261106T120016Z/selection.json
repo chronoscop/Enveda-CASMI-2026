@@ -1,0 +1,73 @@
+{
+ "rule": "frequency in [0.005, 0.995] over the 256,527 unique structures of the final model's training rows (all usable rows outside the dev components; no CV mask)",
+ "n_bits": 10146,
+ "per_family": {
+  "ecfp4": 1449,
+  "ecfp6": 3254,
+  "fcfp4": 794,
+  "rdk6": 2048,
+  "ap": 1645,
+  "tt": 818,
+  "maccs": 138
+ },
+ "fold": -1,
+ "n_train_rows": 2065792,
+ "n_usable_rows": 2174898,
+ "n_dev_component_rows": 109106,
+ "n_train_structures": 256527,
+ "n_all_library_structures": 273241,
+ "fold_models": {
+  "0": {
+   "n_bits": 10113,
+   "shared_with_final": 10095
+  },
+  "1": {
+   "n_bits": 10105,
+   "shared_with_final": 10092
+  },
+  "2": {
+   "n_bits": 10113,
+   "shared_with_final": 10096
+  },
+  "3": {
+   "n_bits": 10108,
+   "shared_with_final": 10096
+  },
+  "4": {
+   "n_bits": 10104,
+   "shared_with_final": 10087
+  }
+ },
+ "constant_in_training": 284,
+ "mean_bits_on_per_structure_selected": 949.6840761401335,
+ "blocks": [
+  [
+   "ecfp4",
+   4096
+  ],
+  [
+   "ecfp6",
+   4096
+  ],
+  [
+   "fcfp4",
+   2048
+  ],
+  [
+   "rdk6",
+   2048
+  ],
+  [
+   "ap",
+   2048
+  ],
+  [
+   "tt",
+   2048
+  ],
+  [
+   "maccs",
+   167
+  ]
+ ]
+}

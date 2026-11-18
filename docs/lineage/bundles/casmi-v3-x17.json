@@ -136,9 +136,9 @@
       "m3_model_2.txt"
     ],
     "runs": [
-      "/root/Enveda-CASMI-2026/runs/m3_20261025T063530Z",
-      "/root/Enveda-CASMI-2026/runs/m3_20261025T092355Z",
-      "/root/Enveda-CASMI-2026/runs/m3_20261025T130019Z"
+      "runs/m3_20261025T063530Z",
+      "runs/m3_20261025T092355Z",
+      "runs/m3_20261025T130019Z"
     ],
     "blend": {
       "models": [
@@ -147,9 +147,9 @@
         "m3_blend_2.txt"
       ],
       "runs": [
-        "/root/Enveda-CASMI-2026/runs/m3_20261025T083525Z",
-        "/root/Enveda-CASMI-2026/runs/m3_20261025T113450Z",
-        "/root/Enveda-CASMI-2026/runs/m3_20261025T135415Z"
+        "runs/m3_20261025T083525Z",
+        "runs/m3_20261025T113450Z",
+        "runs/m3_20261025T135415Z"
       ],
       "weight": 0.5
     },
@@ -231,7 +231,7 @@
     "x3": true,
     "ref_mismatch": 0.0,
     "posthoc_veto": 0.6,
-    "run": "/root/Enveda-CASMI-2026/runs/m3_20261025T063530Z",
+    "run": "runs/m3_20261025T063530Z",
     "best_iterations": {
       "0": 872,
       "1": 748,
@@ -285,7 +285,7 @@
     }
   },
   "generated": {
-    "cv_run": "/root/Enveda-CASMI-2026/runs/gen_20261020T084817Z",
+    "cv_run": "runs/gen_20261020T084817Z",
     "channel": {
       "top_analogs": 20,
       "ppm": 10.0,
@@ -316,7 +316,7 @@
     "vocab": "forward_vocab.npz",
     "config": "forward_config.json",
     "run": "runs/fwd_20261010T040025Z",
-    "cv_run": "/root/Enveda-CASMI-2026/runs/fwdcv_20261020T132042Z",
+    "cv_run": "runs/fwdcv_20261020T132042Z",
     "scorer": {}
   },
   "forward2": {
@@ -324,7 +324,7 @@
     "vocab": "forward2_vocab.npz",
     "config": "forward2_config.json",
     "run": "runs/fwd_20261011T034525Z",
-    "cv_run": "/root/Enveda-CASMI-2026/runs/fwdcv_20261020T132042Z_2",
+    "cv_run": "runs/fwdcv_20261020T132042Z_2",
     "scorer": {}
   },
   "forward3": {
@@ -332,7 +332,7 @@
     "config": "forward3_config.json",
     "kind": "fragfwd",
     "run": "runs/ffwd_20261014T060138Z",
-    "cv_run": "/root/Enveda-CASMI-2026/runs/fwdcv_20261020T132042Z_3",
+    "cv_run": "runs/fwdcv_20261020T132042Z_3",
     "scorer": {}
   }
 }

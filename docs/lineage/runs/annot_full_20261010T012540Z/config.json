@@ -5,8 +5,8 @@
   "chunk": 2000,
   "workers": 0,
   "limit": 0,
-  "library": "/root/Enveda-CASMI-2026/artifacts/library/b9625c65ef8c5c80",
-  "pool": "/root/Enveda-CASMI-2026/artifacts/pool/5af2c82e445b5e69",
+  "library": "artifacts/library/b9625c65ef8c5c80",
+  "pool": "artifacts/pool/5af2c82e445b5e69",
   "families": [
     "timstof",
     "orbitrap_ft",

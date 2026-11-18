@@ -13,7 +13,7 @@
   "dev_max": 5000,
   "max_steps": 0,
   "m1_run": "runs/m1_20261008T190411Z",
-  "binned_dir": "/root/Enveda-CASMI-2026/artifacts/binned/394d5b4a3af8a385",
+  "binned_dir": "artifacts/binned/394d5b4a3af8a385",
   "git_commit": "2d0435910626439eb1bf333ec8189176bb40ca6c",
   "git_dirty": false,
   "git_diff_sha256": null

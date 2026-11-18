@@ -1,10 +1,10 @@
 {
   "models": {
     "0": "runs/ffwd_20261013T194211Z",
-    "1": "/root/Enveda-CASMI-2026/runs/ffwd_20261013T222450Z",
-    "2": "/root/Enveda-CASMI-2026/runs/ffwd_20261013T231528Z",
-    "3": "/root/Enveda-CASMI-2026/runs/ffwd_20261014T000244Z",
-    "4": "/root/Enveda-CASMI-2026/runs/ffwd_20261014T004957Z"
+    "1": "runs/ffwd_20261013T222450Z",
+    "2": "runs/ffwd_20261013T231528Z",
+    "3": "runs/ffwd_20261014T000244Z",
+    "4": "runs/ffwd_20261014T004957Z"
   },
   "pubchem_run": "runs/pcx_20261011T154602Z",
   "generated_run": "runs/gen_20261012T182146Z",

@@ -253,7 +253,7 @@ def c_candidate_bits(candidates, pool_taut, extra, selected, workers=1):
 
 
 def c_scores_from_bits(logits, owner, packed, inverse, device=None, chunk=5_000):
-    """Score of row r = logits[owner[r]] . bits of structure inverse[r] (the CV's scripts/probes/m2_arms/common.score_rows: unpacked bits
+    """Score of row r = logits[owner[r]] . bits of structure inverse[r] (the CV's scripts/train_c.score_rows: unpacked bits
     times the query's logits, summed over the bits), by torch on `device` in chunks of `chunk` rows, accumulated in float64 and returned
     as float32: the sum does not depend on the chunking or the device (float32 accumulation, the CV's, moves it by up to ~2e-5)."""
     import torch

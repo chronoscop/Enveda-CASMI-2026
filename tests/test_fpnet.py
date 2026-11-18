@@ -1,6 +1,6 @@
-"""models/fpnet.py (model C at inference) against the CV's own reading of arm C (scripts/probes/m2_arms/arms.ArmC.merged_logits,
-common.polarity_groups, arms.majority_adduct_row, common.score_rows), restated here line by line as the reference: same merged inputs,
-same batches, same logits, same scores. scripts/check_c_equivalence.py does the same against the CV's stored logits and features."""
+"""models/fpnet.py (model C at inference) against the reading the CV's C features were first computed with (its merged logits,
+polarity groups, majority adduct row and float32 scores), restated here line by line as the reference: same merged inputs, same
+batches, same logits, same scores. scripts/check_c_equivalence.py does the same against the CV's stored logits and features."""
 import numpy as np
 import pandas as pd
 import torch

@@ -7,12 +7,12 @@ dependency graph). Run directories are created as `runs/<stage>_<UTC start time>
 stand for them (`$M1`, `$M2`, ...), and the run we used is given in brackets.
 
 A full rebuild is a multi-day job on a single-GPU workstation (CUDA GPU, multi-core CPU, about 128 GB of RAM, about
-200 GB of disk); worker counts follow the available cores. Inference from finished bundles (section 9) is the quick part.
+250 GB of disk); worker counts follow the available cores. Inference from finished bundles (section 10) is the quick part.
 
 Contents: [0 Environment](#0-environment) · [1 Data](#1-data) · [2 Assets](#2-assets) · [3 Library search (M1)](#3-library-search-m1)
 · [4 Spectrum-to-fingerprint model (M2)](#4-spectrum-to-fingerprint-model-m2) · [5 Forward models](#5-forward-models)
 · [6 Candidates](#6-candidates) · [7 Candidate evidence](#7-candidate-evidence) · [8 Rankers (M3)](#8-rankers-m3)
-· [9 Bundles and submission](#9-bundles-and-submission) · [10 Checks](#10-checks)
+· [9 Model C](#9-model-c-final-bs-cold-rankers) · [10 Bundles and submission](#10-bundles-and-submission) · [11 Checks](#11-checks)
 
 ## 0. Environment
 
@@ -202,7 +202,78 @@ same options as `$LOW` minus `--popularity-split` and the tuned parameters. The 
 over 24 LightGBM settings on fold 0 with selection on a nested dev split (`scripts/probes/ranker_params.py`,
 `scripts/probes/tune_select.py`; the search space is `configs/ranker_search_space.txt`).
 
-## 9. Bundles and submission
+## 9. Model C (final B's cold rankers)
+
+Final B's low bundle `casmi-v3-x17c` blends two ranker groups 0.5 / 0.5: the tuned hot rankers of section 8 on production M2's
+features, and three tuned cold rankers trained on the M2-family features (`m2`, `m2_gap`, `m2_rank`, `m2_z`, `m2_gap_src`,
+`m2_rank_src`) of model C, a second spectrum-to-fingerprint transformer (`src/casmi/models/fpnet.py`: peak tokens, merged spectra,
+a wide fingerprint target). Candidates, every other feature, the training weights and the LightGBM parameters are those of section 8.
+
+Wide fingerprints (`src/casmi/chem/wide_fp.py`: seven RDKit families, 16,551 bits of each structure's official canonical tautomer)
+of the pool and of every PubChem and generated candidate of the CV queries (CPU, about 80 core-hours and 45 GB):
+
+```bash
+python scripts/wide_fingerprints.py --m1-run $M1 --pubchem-run $PCK --generated-run $GEN3          # -> $WIDE
+```
+
+Each C model predicts the bits chosen on its own training structures (`scripts/select_wide_bits.py`): the raw positions whose
+frequency over the unique structures of the model's training rows lies in [0.005, 0.995]. Bits that are almost always off or on
+in training cannot tell candidates apart; the thresholds are fixed, and the rule sees training structures only (a fold model never
+sees its held-out fold, no model sees the test). The final model keeps 10,146 of the 16,551 bits (its `selection.json`), the fold
+models 10,104 to 10,113. Then the five fold models (for the CV features) and the final model (GPU; 25,000 steps, 83 minutes on an
+RTX 3090, 50 on an RTX 4090; `--resume <run>` continues from the checkpoint written every 2,500 steps):
+
+```bash
+for f in 0 1 2 3 4; do python scripts/select_wide_bits.py --wide $WIDE --m1-run $M1 --base-run $M2 --fold $f; done
+python scripts/select_wide_bits.py --wide $WIDE --m1-run $M1 --base-run $M2 --final       # after the folds (it compares with them)
+for f in 0 1 2 3 4; do python scripts/train_c.py --m1-run $M1 --base-run $M2 --wide $WIDE --fold $f; done   # -> $C0 ... $C4
+python scripts/train_c.py --m1-run $M1 --base-run $M2 --wide $WIDE --final                                     # -> $CF
+```
+
+The rankers train on out-of-fold C features: fold k's model scores the candidates of fold k's queries (`scripts/c_features.py`:
+the M1 candidates and the PubChem and generated tables, whose candidate sets stay as section 6 chose them). `train_m3.py` turns
+them into ranker inputs per fold (in a working directory `$CFEAT`), next to the production inputs of the same rows (the tables
+restricted to the fold, M2 kept). `--logits <fold run>/logits_fold<k>.npy` reuses the query logits stored with a fold model:
+bfloat16 matrix products differ in the last bits between GPU models, everything after them is exact.
+
+```bash
+DUMP="--m1-run $M1 --a-np-share 0.5 --popularity artifacts/pubchem_popularity/<key> --e-share 0.3 --reference $REFCV \
+--drop-features q_tims --class1-twins $C1TWIN --ax-share 0.5 --x3 --structure-prior smiles \
+--popularity-split artifacts/pubchem_popularity_split/<key> --pc-k-p 50 --fragments $FR --f3 0.25 --seed 0 --forward $F1,$F2,$F3 \
+--objective rank_xendcg"
+C_RUNS=($C0 $C1 $C2 $C3 $C4)
+for f in 0 1 2 3 4; do
+  python scripts/c_features.py --run ${C_RUNS[$f]} --fold $f --m1-run $M1 --wide $WIDE --pubchem-run $PCK --generated-run $GEN3 \
+    --out $CFEAT/C_f$f
+  python scripts/c_features.py --keep-stored --m2-run $M2 --fold $f --m1-run $M1 --pubchem-run $PCK --generated-run $GEN3 \
+    --out $CFEAT/base_f$f
+  for arm in C base; do
+    M2RUN=$M2; [ $arm = C ] && M2RUN=$CFEAT/C_f$f
+    python scripts/train_m3.py $DUMP --m2-run $M2RUN --pubchem $CFEAT/${arm}_f$f/pcx --generated $CFEAT/${arm}_f$f/gen \
+      --family $CFEAT/${arm}_f$f/gen --dump-ranker-inputs $CFEAT/${arm}_f$f/inputs.parquet
+  done
+done
+```
+
+The cold rankers on C's features (`scripts/train_c_rankers.py`): `train_m3.py`'s fit with the r17 cold runs' parameters, weights
+(every view instance, all folds) and rows, the six M2-family columns taken from the C inputs. LightGBM's sums depend on the thread
+count; ours used 27. Without `--folds ""` it also fits the five fold models and their out-of-fold scores (the CV readings):
+
+```bash
+BASE=$(ls $CFEAT/base_f{0,1,2,3,4}/inputs.parquet | paste -sd,); CDUMPS=$(ls $CFEAT/C_f{0,1,2,3,4}/inputs.parquet | paste -sd,)
+for s in 0 1 2; do
+  python scripts/train_c_rankers.py --arm C --seed $s --final --folds "" --threads 27 --cold-runs $COLD_0,$COLD_1,$COLD_2 \
+    --m1-run $M1 --base-dumps $BASE --c-dumps $CDUMPS --out-root runs/c_rankers           # -> $CRANK_s = runs/c_rankers/C_s$s
+done
+```
+
+Ours: wide fingerprints computed 2026-11-05 (not kept; regenerated, section 11); fold models `m2armC_20261105T185431Z`,
+`m2armCf1_20261105T230815Z`, `m2armCf2_20261106T012329Z`, `m2armCf3_20261106T024755Z`, `m2armCf4_20261106T041253Z`; final model
+`m2armCfinal_20261106T120016Z`; ranker inputs not kept; C rankers `runs/probes/c_cold_prod/C_s0`, `C_s1`, `C_s2` (`$COLD_*` =
+`m3_20261025T083525Z`, `T113450Z`, `T135415Z`). Per-file SHA256 and inputs: [`lineage/bundles/casmi-v3-x17c.json`](lineage/bundles/casmi-v3-x17c.json)
+(`lineage`).
+
+## 10. Bundles and submission
 
 A bundle is a Kaggle dataset with everything the offline notebook needs for one branch.
 
@@ -214,7 +285,13 @@ python scripts/export_bundle.py outputs/bundles/casmi-v3-v16sv --m3-run $V16S_0 
 python scripts/export_bundle.py outputs/bundles/casmi-v3-s3t17 --m3-run $HOT_0 --m3-extra $HOT_1,$HOT_2 $FINALS
 python scripts/export_bundle.py outputs/bundles/casmi-v3-x17   --m3-run $HOT_0 --m3-extra $HOT_1,$HOT_2 \
   --m3-blend $COLD_0,$COLD_1,$COLD_2 --m3-blend-weight 0.5 $FINALS
+python scripts/export_bundle.py outputs/bundles/casmi-v3-x17c  --m3-run $HOT_0 --m3-extra $HOT_1,$HOT_2 \
+  --m3-blend $CRANK_0,$CRANK_1,$CRANK_2 --m3-blend-weight 0.5 --c-model $CF --c-groups blend $FINALS
 ```
+
+`casmi-v3-x17c` is `casmi-v3-x17` with the cold group replaced by the C rankers of section 9 and model C added (`c_final.pt`, its
+`c_selected.npy`, and the pool's canonical tautomers `c_pool_taut.parquet`, from which the notebook computes the candidates' wide
+fingerprints).
 
 The PubChem index and popularity tables go to Kaggle once (`scripts/export_pubchem_dataset.py`,
 `scripts/export_popularity_dataset.py`, then `kaggle datasets create -p <folder>`); each bundle is uploaded the same way.
@@ -224,9 +301,12 @@ The notebooks route every test molecule by its library similarity s* (s* ≥ 0.8
 COMMON="--gate 0.8 --pubchem-dataset <you>/casmi-pubchem-index --popularity-dataset <you>/casmi-pubchem-popularity \
 --popularity-split-dataset <you>/casmi-pubchem-popularity-split --accelerator NvidiaTeslaT4"
 python scripts/build_submission.py --bundle outputs/bundles/casmi-v3-v17v  --gated-low outputs/bundles/casmi-v3-s3t17 $COMMON --out build_final_hot/kaggle_submission.ipynb
-python scripts/build_submission.py --bundle outputs/bundles/casmi-v3-v16sv --gated-low outputs/bundles/casmi-v3-x17   $COMMON --out build_final_x1/kaggle_submission.ipynb
+python scripts/build_submission.py --bundle outputs/bundles/casmi-v3-v16sv --gated-low outputs/bundles/casmi-v3-x17c  $COMMON --out build_final_x1c/kaggle_submission.ipynb
 kaggle kernels push -p build_final_hot      # then: kaggle competitions submit <competition> -f submission.csv -k <kernel> -v <version> -m ...
 ```
+
+`--docker-image <image>` pins a new kernel version to the image of the earlier ones (`docker_image` in kernel-metadata.json); the
+x17c version used it to stay on the Python 3.13 image.
 
 On Kaggle the notebook recognises the placeholder test by its checksum and ranks only 20 molecules (a smoke run); the
 scoring rerun on the hidden test ranks every molecule. Locally, the same code runs as
@@ -235,7 +315,9 @@ scoring rerun on the hidden test ranks every molecule. Locally, the same code ru
 python scripts/predict_gated.py --high outputs/bundles/casmi-v3-v17v --low outputs/bundles/casmi-v3-s3t17 --gate 0.8 --threads 4 --out outputs/dryrun_hot
 ```
 
-## 10. Checks
+Final A is `casmi-v3-v17v` / `casmi-v3-s3t17`; final B is `casmi-v3-v16sv` / `casmi-v3-x17c` (before 2026-11-07, `casmi-v3-x17`).
+
+## 11. Checks
 
 ```bash
 # the submission's live ranking path against the CV ranks (stratified sample of 450 queries; run shards side by side)
@@ -246,7 +328,24 @@ python scripts/check_m3_equivalence.py $HOT_0 --blend-run $COLD_0 --blend-weight
 python scripts/stress_test_set.py && python scripts/predict.py --bundle outputs/bundles/casmi-v3-s3t17 --data-dir runs/stress/data --out outputs/stress
 # CV tables: twelve class-share scenarios x four weightings, A_np, seed noise
 python scripts/scenario_table.py <new runs> <base runs>
+# model C: the submission's C path (test-format rows, the fold models, bfloat16 on the GPU) against the CV's C inputs, and the C
+# ranker group scored with it against the group's stored out-of-fold scores
+python scripts/check_c_equivalence.py --folds 0,1,2,3,4 --per-stratum 40 --workers 16 --wide $WIDE --dumps "$CFEAT/C_f{fold}/inputs.parquet" \
+  --rankers $CRANK_0,$CRANK_1,$CRANK_2 --out <dir>
 ```
 
 Our final bundles agreed on 444 of 450 checked queries each; the six differences are adjacent-rank swaps from
 floating-point ties (two-stage pruning boundary, PubChem duplicates of one structure).
+
+Model C regenerated from this code on another machine (RTX 4090, 2026-11-18), against what we stored or shipped:
+
+| item | result |
+|---|---|
+| final model's selected bits (`c_selected.npy`), its `selection.json`, the pool's selected bits | byte-identical (SHA256 `829226aa…`, as in the bundle) |
+| the five fold selections | the fold models' recorded widths (10,113 / 10,105 / 10,113 / 10,108 / 10,104) and overlaps with the final selection |
+| pool wide fingerprints | 709,867 structures, no ECFP4 mismatch; 12 of 12 sampled rows equal the CV's stored digests |
+| `c_pool_taut.parquet`, the cold weights of `train_c_rankers.py` | byte-identical |
+| C scores of the M1 candidates, folds 0–4, from the stored logits (`c_features.py --logits`) | byte-identical `m2_scores.parquet` |
+| fold 0's C logits recomputed on the RTX 4090 | max difference 0.047, mean 0.0011 against the RTX 3090's (bfloat16 rounding) |
+| `train_c.py` smoke runs (final, fold 1) | the recorded setup (parameters, bits, rows, groups, dev set, eligible negatives); loss at step 200 equal to the earlier code's on the same GPU; `--resume` continues from the checkpoint |
+| final model retrained (25,000 steps, 50 min) | nested dev MRR@25 0.7010 against the shipped model's 0.7048 (difference −0.0038, 95% interval −0.0101 to +0.0021 over 3,800 spectra); per-spectrum logit correlation 0.925; same top candidate in 79% of the spectra |

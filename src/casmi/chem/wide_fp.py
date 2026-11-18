@@ -1,4 +1,4 @@
-"""Wide fingerprints: model C's target (scripts/probes/m2_arms/wide_fp.py's layout and code, used by the CV for every candidate).
+"""Wide fingerprints: model C's target and candidate bits (scripts/wide_fingerprints.py computes them for every structure of the CV).
 
 Seven RDKit families in a fixed order, raw length 16,551: ECFP4 4096, ECFP6 4096, FCFP4 2048, RDKit paths (maxPath 6) 2048, atom
 pairs 2048, topological torsions 2048, MACCS 167 -- bit vectors, the families' own hashing. They are computed from the official
