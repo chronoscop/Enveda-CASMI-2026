@@ -513,6 +513,15 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
             pc_diagnostics = [d for _, d in lists]
             timings["pubchem_seconds"] = round(time.monotonic() - t_pc, 1)
             gen_lists, generated_runs = None, None
+            catalog, catalog_keys, catalog_ids = config.get("catalog"), frozenset(), np.empty(0, np.int64)
+            if catalog is not None:   # catalog structures in the pool (scripts/build_catalog_pool.py): candidates only, never parents
+                from ..chem.pubchem_blocks import file_sha256 as _sha
+                if _sha(bundle / catalog["keys"]) != catalog["sha256"]:
+                    raise AssertionError(f"{catalog['keys']} differs from the bundle's record")
+                catalog_keys = frozenset(pd.read_parquet(bundle / catalog["keys"]).official_key)
+                catalog_ids = np.flatnonzero(pool.official_key.isin(catalog_keys).to_numpy())
+                if len(catalog_ids) != int(catalog["structures"]):
+                    raise AssertionError(f"the pool holds {len(catalog_ids)} of the bundle's {catalog['structures']} catalog structures")
             if "generated" in config:   # class-3 candidates: edits of each molecule's analog structures
                 from ..retrieval.generation import run_bundles as run_generation
                 gen_config = config["generated"]
@@ -527,7 +536,8 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                     ranked, _ = learned_parents([(*item[:4], s) for item, s in zip(gen_inputs, spectra_p)], pool, fingerprints["ecfp"],
                                                 fingerprints["maccs"], _forward_scorer(bundle, config["forward3"]), ranker, int(record["top"]),
                                                 workers=threads or available_cpus(), digits=record.get("round"),
-                                                edit_set=int(record.get("edit_set", 1)))   # the window's edit set (scripts/parent_cv.py --edit-set)
+                                                edit_set=int(record.get("edit_set", 1)),   # the window's edit set (scripts/parent_cv.py --edit-set)
+                                                hidden=[catalog_ids] * len(gen_inputs) if len(catalog_ids) else None)
                     by_q = {q: (g.pool_id.to_numpy(np.int64), g.g.to_numpy(np.float64)) for q, g in ranked.groupby("qidx", sort=False)}
                     learned = [by_q.get(i, (np.empty(0, np.int64), np.empty(0))) for i in range(len(gen_inputs))]
                     timings["parents_seconds"] = round(time.monotonic() - t_par, 1)
@@ -537,16 +547,24 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                     raise AssertionError(f"{gen_config['prerank']['model']} differs from the bundle's record")
                 if two_stage and "prerank" not in gen_config:
                     raise AssertionError("a two-stage generation channel needs the bundle's pre-ranker")
+                # rule 1b: catalog structures are not excluded from the products (a generated catalog structure keeps its generated row)
+                allowed_gen = set(hidden if mask_test_pool else ()) | (set(catalog_keys) if catalog and catalog.get("generated_wins") else set())
                 generated_runs = run_generation(bundle / "pool.parquet", gen_config["channel"], gen_inputs, threads or available_cpus(),
-                                                allowed=hidden if mask_test_pool else (), parents=learned,
+                                                allowed=tuple(sorted(allowed_gen)), parents=learned,
                                                 count_known=bool(gen_config.get("count_known", False)),
-                                                prerank_models=(bundle / gen_config["prerank"]["model"],) if two_stage else ())
+                                                prerank_models=(bundle / gen_config["prerank"]["model"],) if two_stage else (),
+                                                hidden_parents=tuple(sorted(catalog_keys)))
                 gen_lists = [r for r, _ in generated_runs]
                 if "prerank" in gen_config and not two_stage:   # A1: learned pre-ranking (retrieval/prerank.py); family counts keep the full lists
                     from ..retrieval.prerank import prune_lists
                     gen_lists = prune_lists(gen_lists, lgb.Booster(model_file=str(bundle / gen_config["prerank"]["model"])),
                                             int(gen_config["prerank"]["top"]))
                 timings["generation_seconds"] = round(time.monotonic() - t_gen, 1)
+            if catalog is not None and catalog.get("generated_wins") and gen_lists is not None:
+                from ..ranker.inference import drop_generated_catalog
+                n_before = len(tables[1])
+                tables = drop_generated_catalog(tables, gen_lists, keys, catalog_ids)
+                timings["catalog_rows_kept_generated"] = int(n_before - len(tables[1]))
             queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, structures, generated = add_pubchem(
                 tables, [r for r, _ in lists], pool, fingerprints["ecfp"], gen_lists)
             extra = [structures] + ([generated] if generated is not None else [])

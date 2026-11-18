@@ -77,8 +77,14 @@ counts = 0) is computed from the bundle's pool at inference time.
 ```bash
 python scripts/build_catalog_pool.py --catalog-dir <folder with the extracted SD files> --archives <folder with the .7z files>
 #   -> artifacts/pool/<key>/ (pool.parquet, ecfp4_2048.npy, maccs167.npy, catalog.parquet, manifest.json)
-python scripts/export_bundle.py outputs/bundles/<name> --pool-dir artifacts/pool/<key> ...the bundle's usual arguments...
+python scripts/export_bundle.py outputs/bundles/<name> --pool-dir artifacts/pool/<key> --catalog-rule 1b ...the bundle's usual arguments...
+python scripts/check_catalog_pool.py artifacts/pool/<key> --c-model <model C's final run>   # every inference-time lookup covers them
 ```
+
+The bundle records the added keys (`catalog_keys.parquet`) and the rule. Catalog structures are never generation parents (the
+generator's inputs stay those of the CV). Rule 1a: they are pool structures for every channel, so the generator drops them as
+known; rule 1b: one that the generator yields for a molecule stays that molecule's generated row (with its edit evidence) and
+leaves its window candidates, the others are window candidates like any pool structure. The PubChem channel excludes them either way.
 
 ## 3. Library search (M1)
 

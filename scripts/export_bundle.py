@@ -122,6 +122,9 @@ def main():
                         "when the M3 run used a third forward family (ffwd_*)")
     parser.add_argument("--pool-dir", help="a pool asset that extends the config's pool (scripts/build_catalog_pool.py): the bundle's "
                         "pool.parquet, ecfp4_2048.npy, maccs167.npy and c_pool_taut.parquet come from it")
+    parser.add_argument("--catalog-rule", choices=["1a", "1b"], help="with a --pool-dir that adds catalog structures (its catalog.parquet): "
+                        "1a = they are pool structures for every channel (the generator drops them as known); 1b = a catalog structure the "
+                        "generator yields stays a generated row (docs/experiments.md 2026-11-18 07:58). Either way they are never parents.")
     parser.add_argument("--c-model", help="model C's final run (scripts/train_c.py --final: final.pt, selected.npy, config.json): "
                         "the rankers of --c-groups read C's M2-family features instead of M2's (bundle block m2c; needs --m3-run)")
     parser.add_argument("--c-groups", default="blend", help="ranker groups that read C's M2 family: blend (the --m3-blend rankers), main "
@@ -156,6 +159,21 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     pool = pd.read_parquet(p_dir / "pool.parquet", columns=["official_key", "output_smiles", "exact_mass", "formula", "heavy_atoms"])
     pool.to_parquet(out / "pool.parquet", index=False)
+    catalog_block = {}
+    if args.pool_dir and (p_dir / "catalog.parquet").is_file():   # the structures the extended pool added: the submission's catalog rule
+        if args.catalog_rule is None:
+            raise SystemExit("--pool-dir adds catalog structures: choose --catalog-rule 1a or 1b")
+        from casmi.chem.pubchem_blocks import file_sha256
+        added = pd.read_parquet(p_dir / "catalog.parquet", columns=["official_key"])
+        if not added.official_key.isin(set(pool.official_key)).all():
+            raise SystemExit(f"{p_dir}: catalog structures missing from its pool")
+        added.to_parquet(out / "catalog_keys.parquet", index=False)
+        sources = json.loads((p_dir / "manifest.json").read_text(encoding="utf-8")).get("sources", {})
+        catalog_block = {"catalog": {"keys": "catalog_keys.parquet", "sha256": file_sha256(out / "catalog_keys.parquet"),
+                                     "structures": int(len(added)), "rule": args.catalog_rule, "generated_wins": args.catalog_rule == "1b",
+                                     "source": {k: sources.get(k) for k in ("url", "release")}}}
+    elif args.catalog_rule:
+        raise SystemExit("--catalog-rule needs a --pool-dir with catalog structures")
     labels = pd.read_parquet(s_dir / "structures.parquet", columns=["source", "input_smiles", "official_key"])
     labels = labels[labels.source.eq("train")].dropna(subset=["official_key"])
     labels.rename(columns={"input_smiles": "normalized_smiles"})[["normalized_smiles", "official_key"]].to_parquet(
@@ -368,6 +386,7 @@ def main():
               "pool_size": int(len(pool)), "label_strings": int(len(labels)),
               "git_commit": commit, "git_dirty": dirty, "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     config.update(m1)
+    config.update(catalog_block)
     (out / BUNDLE_MARKER).write_text(json.dumps(config, indent=2), encoding="utf-8")
     slug = args.slug or out.name.replace("_", "-").lower()
     (out / "dataset-metadata.json").write_text(json.dumps(

@@ -58,3 +58,17 @@ def test_superset_check_catches_a_changed_base_row():
         check_superset(base, ecfp, maccs, pool, broken, maccs2)
     with pytest.raises(ValueError):
         merged_pool(base, ecfp, maccs, added.assign(official_key="AAAAAAAAAAAAAA"))
+
+
+def test_rule_1b_keeps_a_generated_catalog_structure_as_its_generated_row():
+    from casmi.ranker.inference import drop_generated_catalog
+    queries = pd.DataFrame({"qidx": [0, 1], "n_candidates": [2, 2]})
+    candidates = pd.DataFrame({"qidx": [0, 0, 1, 1], "pool_id": [5, 7, 5, 9]})
+    m2 = np.array([0.1, 0.2, 0.3, 0.4], np.float32)
+    keys = np.array([f"K{i:013d}" for i in range(10)], dtype=object)
+    gen_lists = [[{"official_key": keys[7]}], [{"official_key": keys[3]}]]
+    q, c, _, m = drop_generated_catalog((queries, candidates, None, m2), gen_lists, keys, [7, 9])
+    assert c.pool_id.tolist() == [5, 5, 9] and m.tolist() == pytest.approx([0.1, 0.3, 0.4])
+    assert q.n_candidates.tolist() == [2, 2]                 # the window count keeps the catalog structure
+    same = drop_generated_catalog((queries, candidates, None, m2), [[], []], keys, [7, 9])
+    assert same[1].pool_id.tolist() == [5, 7, 5, 9]          # nothing generated: every catalog row stays
