@@ -315,7 +315,7 @@ class GenerationChannel:
 _RUN = {}
 
 
-def _run_init(pool_path, channel_config, allowed, prerank_models=()):
+def _run_init(pool_path, channel_config, allowed, prerank_models=(), hidden_parents=()):
     import pandas as pd
     from .pubchem_channel import init_worker
     init_worker()
@@ -326,6 +326,8 @@ def _run_init(pool_path, channel_config, allowed, prerank_models=()):
         import lightgbm as lgb
         _RUN["prerank"] = [lgb.Booster(model_file=str(m)) for m in prerank_models]
     _RUN["exclude"] = frozenset(pool.official_key) - frozenset(allowed)
+    # pool structures that may not be parents of the mass-parent route (catalog structures: candidates only, 2026-11-18)
+    _RUN["hidden_parents"] = np.flatnonzero(pool.official_key.isin(frozenset(hidden_parents)).to_numpy()) if len(hidden_parents) else None
     _RUN["smiles"], _RUN["mass"] = pool.output_smiles.to_numpy(), pool.exact_mass.to_numpy()
     if _RUN["channel"].top_parents > 0:   # parents by mass: the pool's packed fingerprints next to pool.parquet
         _RUN["ecfp"] = np.load(Path(pool_path).parent / "ecfp4_2048.npy", mmap_mode="r")
@@ -343,18 +345,21 @@ def _run_chunk(task):
             p_ids = np.asarray(p_ids, np.int64)
             extra = (_RUN["smiles"][p_ids], _RUN["mass"][p_ids], np.asarray(p_g, np.float64))
         else:
-            extra = channel.parents_by_mass(masses, logits, ids, analog_sims, _RUN["smiles"], _RUN["mass"], _RUN.get("ecfp"), _RUN.get("maccs"))
+            extra = channel.parents_by_mass(masses, logits, ids, analog_sims, _RUN["smiles"], _RUN["mass"], _RUN.get("ecfp"), _RUN.get("maccs"),
+                                            _RUN.get("hidden_parents"))
         out.append((position, *channel.query(masses, logits, analog_sims, _RUN["smiles"][ids], _RUN["mass"][ids], _RUN["exclude"], extra,
                                              count_known=count_known, prerank=_RUN.get("prerank"))))
     return out
 
 
-def run_bundles(pool_path, channel_config, bundles, workers, chunk=8, allowed=(), parents=None, count_known=False, prerank_models=()):
+def run_bundles(pool_path, channel_config, bundles, workers, chunk=8, allowed=(), parents=None, count_known=False, prerank_models=(),
+                hidden_parents=()):
     """Generated lists of many bundles in worker processes (the submission path); bundles as for
     pubchem_channel.run_bundles: (masses, mean M2 logits, analog pool ids, analog similarities). parents: per bundle the
     learned parent ranker's (pool ids, G) (retrieval/parents.learned_parents) edited instead of the M2 + G mass parents;
     count_known: the diagnostics also count the known (pool) structures the parents yield (GenerationChannel.query);
-    prerank_models: model files of the learned pre-ranker, for a two-stage channel (canon_top).
+    prerank_models: model files of the learned pre-ranker, for a two-stage channel (canon_top); allowed: pool keys that are not
+    excluded from the products; hidden_parents: pool keys that are never mass parents (with learned parents, the caller hides them).
     Returns [(records, diagnostics)] in the input order."""
     import concurrent.futures
     import multiprocessing
@@ -369,7 +374,8 @@ def run_bundles(pool_path, channel_config, bundles, workers, chunk=8, allowed=()
     results = [None] * len(bundles)
     with concurrent.futures.ProcessPoolExecutor(max_workers=max(1, int(workers)), mp_context=multiprocessing.get_context("spawn"),
                                                 initializer=_run_init, initargs=(str(pool_path), dict(channel_config), tuple(allowed),
-                                                                                    tuple(str(m) for m in prerank_models))) as ex:
+                                                                                    tuple(str(m) for m in prerank_models),
+                                                                                    tuple(hidden_parents))) as ex:
         for done in ex.map(_run_chunk, tasks):
             for position, records, diagnostics in done:
                 results[position] = (records, diagnostics)

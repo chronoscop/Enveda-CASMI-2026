@@ -67,6 +67,27 @@ Our assets: `structures/122c7d310005d68f`, `pool/5af2c82e445b5e69`, `library/b96
 `pubchem_popularity_split/9e71507dfb34b1e4`, `pubchem_index_popularity/8b181373709bfcbe` (full list in
 [`lineage/README.md`](lineage/README.md)).
 
+### Catalog pool (candidate structures from the AnalytiCon screening libraries)
+
+The pool extended by the catalog structures that are in neither PubChem nor the pool (the vendor's SD files, see
+[`data_sources.md`](data_sources.md); the script checks their SHA256). Nothing is retrained: the structures are candidates like any
+pool structure without reference spectra, and every live feature (M2 / C scores, forward models, fragments, NP-likeness, PubChem
+counts = 0) is computed from the bundle's pool at inference time.
+
+```bash
+python scripts/build_catalog_pool.py --catalog-dir <folder with the extracted SD files> --archives <folder with the .7z files>
+#   -> artifacts/pool/<key>/ (pool.parquet, ecfp4_2048.npy, maccs167.npy, catalog.parquet, manifest.json)
+python scripts/export_bundle.py outputs/bundles/<name> --pool-dir artifacts/pool/<key> --catalog-rule 1b ...the bundle's usual arguments...
+python scripts/check_catalog_pool.py artifacts/pool/<key> --c-model <model C's final run>   # every inference-time lookup covers them
+# stage 2 (measured on the CV, not used in the submissions): also the catalog structures that are in PubChem but not in the pool
+python scripts/build_catalog_pool.py --catalog-dir <...> --archives <...> --include-pubchem   # -> another pool key
+```
+
+The bundle records the added keys (`catalog_keys.parquet`) and the rule. Catalog structures are never generation parents (the
+generator's inputs stay those of the CV). Rule 1a: they are pool structures for every channel, so the generator drops them as
+known; rule 1b: one that the generator yields for a molecule stays that molecule's generated row (with its edit evidence) and
+leaves its window candidates, the others are window candidates like any pool structure. The PubChem channel excludes them either way.
+
 ## 3. Library search (M1)
 
 Entropy-similarity library search, mass windows and analog propagation for every CV query (CPU).

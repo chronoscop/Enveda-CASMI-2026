@@ -325,6 +325,30 @@ def pubchem_inputs(tables, bundles, bundle_logits):
             for i, bundle in enumerate(bundles)]
 
 
+def drop_generated_catalog(tables, gen_lists, pool_keys, catalog_ids):
+    """Catalog rule 1b (2026-11-18): a catalog structure (pool ids catalog_ids) that a query's generator also yields stays that query's
+    generated row, with its edit evidence; its pool row leaves the query's window candidates (the window count n_candidates keeps it,
+    as the CV does). tables: m3_tables' (queries, candidates, analogs, m2 aligned with candidates); gen_lists: per query position the
+    generated records; pool_keys: official key per pool id. Returns the tables with those rows (and their m2 entries) removed."""
+    queries, candidates, analogs, m2 = tables
+    catalog_ids = np.asarray(catalog_ids, np.int64)
+    if not len(candidates) or not len(catalog_ids) or gen_lists is None:
+        return tables
+    ids = candidates.pool_id.to_numpy(np.int64)
+    is_cat = np.isin(ids, catalog_ids)
+    if not is_cat.any():
+        return tables
+    generated = [{rec["official_key"] for rec in records} for records in gen_lists]
+    q = candidates.qidx.to_numpy(np.int64)
+    keys = np.asarray(pool_keys, dtype=object)
+    drop = np.zeros(len(candidates), bool)
+    for j in np.flatnonzero(is_cat).tolist():
+        drop[j] = keys[ids[j]] in generated[q[j]]
+    if not drop.any():
+        return tables
+    return queries, candidates[~drop].reset_index(drop=True), analogs, np.asarray(m2)[~drop]
+
+
 def add_pubchem(tables, lists, pool, ecfp, gen_lists=None):
     """M3 tables with each query's PubChem candidates (lists: per query records of the channel) appended as
     pool ids n_pool + pc_id and, with gen_lists, its generated candidates (those not on its PubChem list) as

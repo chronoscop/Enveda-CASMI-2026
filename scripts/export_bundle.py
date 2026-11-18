@@ -22,6 +22,9 @@ settings and the block index's key and SHA256; the index itself is its own datas
 (submission.v3 "m2c" block): the bundle adds C's final weights (c_final.pt), its selected wide-fingerprint bits (c_selected.npy)
 and the pool's canonical-tautomer SMILES (c_pool_taut.parquet, ~17 MB) from which the pool candidates' wide fingerprints are
 computed at run time.
+With --pool-dir (scripts/build_catalog_pool.py), the bundle's pool.parquet, fingerprint arrays and c_pool_taut.parquet come from a
+pool asset that extends the config's pool (every structure of it unchanged, more structures added); the M1 / M2 / M3 / C runs were
+made on the config's pool, and the checks that tie them to it compare with that pool.
 """
 import argparse
 from datetime import datetime, timezone
@@ -48,7 +51,7 @@ def kaggle_username():
     return user or "<kaggle-username>"
 
 
-def export_c_model(out, run, groups, pool_dir, rankers, features, unmarked=False, precision="bf16"):
+def export_c_model(out, run, groups, pool_dir, rankers, features, unmarked=False, precision="bf16", base_pool_dir=None):
     """Copy model C's final weights and selected bits into the bundle, write the pool's canonical-tautomer SMILES, return the m2c block.
     rankers: {"main": [run dirs], "blend": [run dirs]}; the named groups' rankers must say arm C in their config.json (unless unmarked)."""
     import numpy as np
@@ -70,7 +73,7 @@ def export_c_model(out, run, groups, pool_dir, rankers, features, unmarked=False
     selected = np.load(run / "selected.npy")
     if c_config.get("arm") != "C" or int(c_config["n_bits"]) != len(selected) or not (run / "final.pt").is_file():
         raise SystemExit(f"{run}: not a finished C run with its selected bits")
-    if Path(c_config["dirs"]["pool"]).resolve() != Path(pool_dir).resolve():
+    if Path(c_config["dirs"]["pool"]).resolve() != Path(base_pool_dir or pool_dir).resolve():
         raise SystemExit(f"{run} was trained on another pool asset than this bundle's")
     shutil.copyfile(run / "final.pt", out / "c_final.pt")
     shutil.copyfile(run / "selected.npy", out / "c_selected.npy")
@@ -117,6 +120,11 @@ def main():
                         "candidate 'FragForward two-seed average', 2026-10-22)")
     parser.add_argument("--forward3-final", help="the fragment-level forward model's all-data run (train_fragforward.py --fold -1) "
                         "when the M3 run used a third forward family (ffwd_*)")
+    parser.add_argument("--pool-dir", help="a pool asset that extends the config's pool (scripts/build_catalog_pool.py): the bundle's "
+                        "pool.parquet, ecfp4_2048.npy, maccs167.npy and c_pool_taut.parquet come from it")
+    parser.add_argument("--catalog-rule", choices=["1a", "1b"], help="with a --pool-dir that adds catalog structures (its catalog.parquet): "
+                        "1a = they are pool structures for every channel (the generator drops them as known); 1b = a catalog structure the "
+                        "generator yields stays a generated row. Either way they are never parents.")
     parser.add_argument("--c-model", help="model C's final run (scripts/train_c.py --final: final.pt, selected.npy, config.json): "
                         "the rankers of --c-groups read C's M2-family features instead of M2's (bundle block m2c; needs --m3-run)")
     parser.add_argument("--c-groups", default="blend", help="ranker groups that read C's M2 family: blend (the --m3-blend rankers), main "
@@ -135,10 +143,37 @@ def main():
     s_dir, p_dir = asset_dir("structures", s_spec), asset_dir("pool", p_spec)
     if not (is_complete(s_dir) and is_complete(p_dir)):
         raise SystemExit("Build the structures and pool first: python scripts/build_assets.py pool")
+    base_p_dir, pool_key = p_dir, spec_key(p_spec)
+    if args.pool_dir:   # an extended pool: every structure of the config's pool unchanged (identity and fingerprints), more added
+        p_dir = Path(args.pool_dir)
+        manifest = json.loads((p_dir / "manifest.json").read_text(encoding="utf-8"))
+        if manifest.get("status") != "complete" or manifest["spec"].get("base_pool") != spec_key(p_spec):
+            raise SystemExit(f"{p_dir} is not a finished extension of the config's pool {spec_key(p_spec)}")
+        from build_catalog_pool import check_superset
+        from casmi.chem.pool import load_pool
+        base_pool, base_ecfp, base_maccs = load_pool(base_p_dir)
+        check_superset(base_pool, base_ecfp, base_maccs, *load_pool(p_dir))
+        pool_key = manifest["key"]
+        base_pool = base_ecfp = base_maccs = None
     out = Path(args.bundle_dir)
     out.mkdir(parents=True, exist_ok=True)
     pool = pd.read_parquet(p_dir / "pool.parquet", columns=["official_key", "output_smiles", "exact_mass", "formula", "heavy_atoms"])
     pool.to_parquet(out / "pool.parquet", index=False)
+    catalog_block = {}
+    if args.pool_dir and (p_dir / "catalog.parquet").is_file():   # the structures the extended pool added: the submission's catalog rule
+        if args.catalog_rule is None:
+            raise SystemExit("--pool-dir adds catalog structures: choose --catalog-rule 1a or 1b")
+        from casmi.chem.pubchem_blocks import file_sha256
+        added = pd.read_parquet(p_dir / "catalog.parquet", columns=["official_key"])
+        if not added.official_key.isin(set(pool.official_key)).all():
+            raise SystemExit(f"{p_dir}: catalog structures missing from its pool")
+        added.to_parquet(out / "catalog_keys.parquet", index=False)
+        sources = json.loads((p_dir / "manifest.json").read_text(encoding="utf-8")).get("sources", {})
+        catalog_block = {"catalog": {"keys": "catalog_keys.parquet", "sha256": file_sha256(out / "catalog_keys.parquet"),
+                                     "structures": int(len(added)), "rule": args.catalog_rule, "generated_wins": args.catalog_rule == "1b",
+                                     "source": {k: sources.get(k) for k in ("url", "release")}}}
+    elif args.catalog_rule:
+        raise SystemExit("--catalog-rule needs a --pool-dir with catalog structures")
     labels = pd.read_parquet(s_dir / "structures.parquet", columns=["source", "input_smiles", "official_key"])
     labels = labels[labels.source.eq("train")].dropna(subset=["official_key"])
     labels.rename(columns={"input_smiles": "normalized_smiles"})[["normalized_smiles", "official_key"]].to_parquet(
@@ -148,7 +183,7 @@ def main():
         run_dir = Path(args.m1_run)
         stage1 = json.loads((run_dir / "stage1.json").read_text(encoding="utf-8"))
         rep = json.loads((run_dir / f"score_{args.m1_tag}" / "report.json").read_text(encoding="utf-8"))
-        if Path(stage1["dirs"]["pool"]).resolve() != p_dir.resolve():
+        if Path(stage1["dirs"]["pool"]).resolve() != base_p_dir.resolve():
             raise SystemExit("The M1 run used a different pool asset than this config")
         shutil.copyfile(p_dir / "ecfp4_2048.npy", out / "ecfp4_2048.npy")
         m1 = {"method": "m1", "analog_params": stage1["analog_params"], "score_params": rep["score_params"],
@@ -204,7 +239,7 @@ def main():
             if args.c_model:   # model C's M2 family for the rankers of --c-groups
                 m1["m2c"] = export_c_model(out, Path(args.c_model), args.c_groups, p_dir,
                                            {"main": [m3_run] + extra_runs, "blend": [Path(r) for r in blend["runs"]] if blend else []},
-                                           m3_config["features"], args.c_unmarked, args.c_precision)
+                                           m3_config["features"], args.c_unmarked, args.c_precision, base_pool_dir=base_p_dir)
             m1.update({"method": "m3", "m3": {"model": "m3_model.txt", **({"models": models, "runs": [str(m3_run)] + [str(r) for r in extra_runs]} if extra_runs else {}),
                                              **({"blend": blend} if blend else {}),
                                              "features": m3_config["features"], "x3": bool(m3_config.get("x3", False)),
@@ -239,7 +274,7 @@ def main():
                 pc_config = json.loads((Path(pc["run"]) / "config.json").read_text(encoding="utf-8"))
                 index_dir = Path(pc_config["index_dir"])
                 manifest = json.loads((index_dir / "manifest.json").read_text(encoding="utf-8"))
-                if pc["n_pool"] != len(pool):
+                if pc["n_pool"] != (len(pool) if not args.pool_dir else int(json.loads((base_p_dir / "manifest.json").read_text(encoding="utf-8"))["stats"]["pool_size"])):
                     raise SystemExit("The M3 run's PubChem ids assume a different pool size")
                 m1["pubchem"] = {"index_key": manifest["key"], "sha256": manifest["stats"]["sha256"],
                                  "compounds": manifest["stats"]["compounds"], "cv_run": pc["run"],
@@ -346,11 +381,12 @@ def main():
     config = {"format": "casmi-v3", "method": args.method, "search_params": v_spec["params"],
               "window_ppm": float(cfg.get("library_window_ppm", 10.0)),
               "library_above_precursor_da": float(cfg.get("library_above_precursor_da", 2.0)),
-              "assets": {"structures": spec_key(s_spec), "pool": spec_key(p_spec), "library": spec_key(l_spec),
+              "assets": {"structures": spec_key(s_spec), "pool": pool_key, **({"pool_extends": spec_key(p_spec)} if args.pool_dir else {}), "library": spec_key(l_spec),
                          "search_view": spec_key(v_spec)},
               "pool_size": int(len(pool)), "label_strings": int(len(labels)),
               "git_commit": commit, "git_dirty": dirty, "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     config.update(m1)
+    config.update(catalog_block)
     (out / BUNDLE_MARKER).write_text(json.dumps(config, indent=2), encoding="utf-8")
     slug = args.slug or out.name.replace("_", "-").lower()
     (out / "dataset-metadata.json").write_text(json.dumps(
