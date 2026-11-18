@@ -1,0 +1,491 @@
+{
+  "format": "casmi-v3",
+  "method": "m3",
+  "search_params": {
+    "tolerance_da": 0.02,
+    "precursor_removal_da": 1.6,
+    "centroid_da": 0.05,
+    "noise_threshold": 0.01,
+    "max_peaks": 0,
+    "entropy_weighting": true
+  },
+  "window_ppm": 10.0,
+  "library_above_precursor_da": 2.0,
+  "assets": {
+    "structures": "122c7d310005d68f",
+    "pool": "5af2c82e445b5e69",
+    "library": "b9625c65ef8c5c80",
+    "search_view": "24760d3f86468714"
+  },
+  "pool_size": 709867,
+  "label_strings": 277566,
+  "git_commit": "10283ca411579763e05727ccc34414ae1132a109",
+  "git_dirty": false,
+  "created_utc": "2026-11-18T16:20:10+00:00",
+  "analog_params": {
+    "tolerance_da": 0.02,
+    "window_da": 200.0,
+    "min_similarity": 0.05,
+    "spectra_per_query": 2000,
+    "structures_per_bundle": 300,
+    "neutral_loss": true
+  },
+  "score_params": {
+    "p": 1.0,
+    "aggregate": "max",
+    "top_analogs": 300,
+    "fingerprint": "ecfp",
+    "tims_weight": 1.0
+  },
+  "dispatch_rule": {
+    "lo": 0.7,
+    "hi": Infinity,
+    "first": 1
+  },
+  "cv_reference": {
+    "run": "runs/m1_20261011T042236Z",
+    "tag": "top300",
+    "lb_hat": null,
+    "lb_hat_range": null,
+    "rules_per_fold": {
+      "0": {
+        "lo": 0.7,
+        "hi": Infinity,
+        "first": 1
+      },
+      "1": {
+        "lo": 0.7,
+        "hi": Infinity,
+        "first": 1
+      },
+      "2": {
+        "lo": 0.7,
+        "hi": Infinity,
+        "first": 1
+      },
+      "3": {
+        "lo": 0.7,
+        "hi": Infinity,
+        "first": 1
+      },
+      "4": {
+        "lo": 0.7,
+        "hi": Infinity,
+        "first": 1
+      }
+    },
+    "stage1_git_commit": "7c4df60d4b018b7f92c7f85be8e9233b538f16fd",
+    "stage1_git_dirty": false,
+    "m3_lb_hat": 0.2869,
+    "m3_lb_hat_range": [
+      0.2124,
+      0.3612
+    ],
+    "m3_lb_hat_pc": {
+      "0.064": 0.3341,
+      "0.191": 0.4277,
+      "0.382": 0.5686
+    }
+  },
+  "list2_mode": "mix",
+  "m2": {
+    "weights": "m2_final.pt",
+    "train_params": {
+      "hidden": 1024,
+      "layers": 4,
+      "dropout": 0.1,
+      "lr": 0.0003,
+      "weight_decay": 0.0001,
+      "batch_size": 512,
+      "max_epochs": 20,
+      "patience": 100,
+      "warmup_steps": 2000,
+      "seed": 0,
+      "arch": "transformer",
+      "d_model": 256,
+      "heads": 8,
+      "n_freq": 32,
+      "max_peaks": 64
+    },
+    "feature_params": {
+      "floor": 0.01,
+      "offset": 0.2,
+      "n_fragment_bins": 1500,
+      "n_loss_bins": 1000,
+      "min_loss": 1.0,
+      "transform": "sqrt"
+    },
+    "run": "runs/m2_20261009T031250Z",
+    "final_best": {
+      "epoch": 17,
+      "train_loss": 0.05339973581841739,
+      "lr": 7.34152255572697e-06,
+      "seconds": 222.1,
+      "mrr": 0.500718651704087,
+      "n": 3800,
+      "mrr_coconut": 0.3792031813884079,
+      "mrr_other": 0.5639066962682402,
+      "selection": 0.47155493882832406
+    }
+  },
+  "m2c": {
+    "weights": "c_final.pt",
+    "selected": "c_selected.npy",
+    "pool_taut": "c_pool_taut.parquet",
+    "n_bits": 10146,
+    "groups": [
+      "blend"
+    ],
+    "precision": "bf16",
+    "run": "runs/m2armCfinal_20261106T120016Z",
+    "selection": "frequency in [0.005, 0.995] over the 256,527 unique structures of the final model's training rows (all usable rows outside the dev components; no CV mask)",
+    "steps": 25000,
+    "rankers": {
+      "blend": [
+        "runs/probes/hot_c/hot_C_s0",
+        "runs/probes/hot_c/hot_C_s1",
+        "runs/probes/hot_c/hot_C_s2"
+      ]
+    },
+    "sha256": {
+      "c_final.pt": "66c23a149ba92eb31f9c6fc78c77a4f7fcc6afbfe3a180f1a8f9bf3bcba8bf4b",
+      "c_selected.npy": "829226aa86d1db0c9ca9140f21142c9105997ecc6c86727ead2ea1c74b77bacf",
+      "c_pool_taut.parquet": "e6115ebc188b2e7f497ff7017a6e8c3085defd629ba016873f6294c03160e2c8"
+    }
+  },
+  "m3": {
+    "model": "m3_model.txt",
+    "models": [
+      "m3_model.txt",
+      "m3_model_1.txt",
+      "m3_model_2.txt"
+    ],
+    "runs": [
+      "runs/m3_20261025T063530Z",
+      "runs/m3_20261025T092355Z",
+      "runs/m3_20261025T130019Z"
+    ],
+    "blend": {
+      "models": [
+        "m3_blend_0.txt",
+        "m3_blend_1.txt",
+        "m3_blend_2.txt"
+      ],
+      "runs": [
+        "runs/probes/hot_c/hot_C_s0",
+        "runs/probes/hot_c/hot_C_s1",
+        "runs/probes/hot_c/hot_C_s2"
+      ],
+      "weight": 0.5
+    },
+    "features": [
+      "s_lib",
+      "in_lib",
+      "lib_gap",
+      "lib_rank",
+      "g",
+      "g_gap",
+      "g_rank",
+      "m2",
+      "m2_gap",
+      "m2_rank",
+      "m2_z",
+      "mass_ppm",
+      "mass_rank",
+      "formula_rank",
+      "formula_size",
+      "heavy_atoms",
+      "q_s_star",
+      "q_top_analog",
+      "q_n_candidates",
+      "q_n_spectra",
+      "q_mass",
+      "pubchem",
+      "g_gap_src",
+      "g_rank_src",
+      "m2_gap_src",
+      "m2_rank_src",
+      "generated",
+      "gen_sim",
+      "gen_rank",
+      "gen_edit",
+      "fwd_ll",
+      "fwd_cos",
+      "fwd_gap",
+      "fwd_rank",
+      "fwd_gap_src",
+      "fwd_rank_src",
+      "gfwd_ll",
+      "gfwd_cos",
+      "gfwd_gap",
+      "gfwd_rank",
+      "gfwd_gap_src",
+      "gfwd_rank_src",
+      "ffwd_ll",
+      "ffwd_cos",
+      "ffwd_gap",
+      "ffwd_rank",
+      "ffwd_gap_src",
+      "ffwd_rank_src",
+      "pop_syn",
+      "pop_pmid",
+      "pop_gap",
+      "pop_rank",
+      "pop_rank_src",
+      "pop_src",
+      "pop_vbio",
+      "pop_vend",
+      "pop_lit",
+      "pop_db",
+      "pop_scr",
+      "sp_np",
+      "sp_np_rank",
+      "sp_np_gap",
+      "msf_expl",
+      "msf_npk",
+      "msf_gap",
+      "msf_rank",
+      "msf_rank_src",
+      "ref_cross",
+      "ref_n_cross",
+      "ref_cross_gap",
+      "fam_parents",
+      "fam_rank",
+      "fam_gap"
+    ],
+    "x3": true,
+    "ref_mismatch": 0.0,
+    "posthoc_veto": 0.6,
+    "run": "runs/m3_20261025T063530Z",
+    "best_iterations": {
+      "0": 872,
+      "1": 748,
+      "2": 1057,
+      "3": 1104,
+      "4": 1371,
+      "final": 1074
+    }
+  },
+  "structure_prior": {
+    "model": "np_model.pkl",
+    "sha256": "e0fac0ff02fccf8969a664bce7ee0188d69c7233bcd0dff21e6a8e04fddc3aba"
+  },
+  "pubchem": {
+    "index_key": "8b181373709bfcbe",
+    "sha256": {
+      "mass.npy": "cadf23acc58ca0733181e8c33367c3200bf4a76aeebea8cdb6c9bd6c1803e641",
+      "cid.npy": "2e7103a37ae410a060f8a80e07b3a82e4fe8f6048d95034f45042d58f70ffe80",
+      "blocks.bin": "cb909e64df5e65ee936cd9449d0883fc887c73aa5a2f58d1a8688e5f7c683b08",
+      "block_offsets.npy": "47c5448f7280a0505107f879261ddc7e8942644cec1cbf9d0b67c207074296e4"
+    },
+    "compounds": 107070105,
+    "cv_run": "runs/pcx_20261014T172314Z",
+    "channel": {
+      "k_m2": 100,
+      "k_g": 100,
+      "ppm": 10.0,
+      "max_window": 50000,
+      "k_f": 50,
+      "forward_max": 5000,
+      "k_p": 50
+    },
+    "index_popularity": {
+      "file": "index_counts.npy",
+      "sha256": "b4f0c46ba111d32fc66b5cd2e9399859c353813c03c2cf1d858f364240a85a63"
+    }
+  },
+  "popularity": {
+    "key": "c1d1429c293bbf9a",
+    "structures": 105880815,
+    "sha256": {
+      "keys.npy": "bceed8ac8a8e6f1f51bfaa96084dcc0c1076f6303c9df4ebb232bd7eb982099f",
+      "counts.npy": "ff7f2cff738f3f1147c6919b0a1ff14ae1f73e2d0d5e0443582c28095bd712fe"
+    }
+  },
+  "popularity_split": {
+    "key": "9e71507dfb34b1e4",
+    "sha256": {
+      "counts.npy": "b61049acead96e59c31a5e71d444e8a21ad2a1a849106e087d8bc5fad3e15296",
+      "manifest.json": "3adee61567d0b7f7614a89e4b16132ebd4c5d545a46dd2ad13794b65e7bb75a7"
+    }
+  },
+  "generated": {
+    "cv_run": "runs/gen_20261020T084817Z",
+    "channel": {
+      "top_analogs": 20,
+      "ppm": 10.0,
+      "top_parents": 300,
+      "edit_set": 3,
+      "stereo_free": true,
+      "product_budget": 20000,
+      "canon_top": 500,
+      "prune_top": 350
+    },
+    "parents": {
+      "model": "parent_ranker.txt",
+      "top": 300,
+      "run": "runs/prank_20261015T042015Z",
+      "sha256": "96b7dd1237683d160a49adf3e48dbb482d73e51cfb4e12f6fbd41c7fb740604a",
+      "round": null
+    },
+    "count_known": true,
+    "prerank": {
+      "model": "prerank.txt",
+      "top": 350,
+      "run": "runs/gen_20261020T034716Z",
+      "sha256": "73022d786a3f37af5f0f794283c52dfcd4bca4fa7b1153f39460cb8b80202e56"
+    }
+  },
+  "forward": {
+    "weights": "forward_best.pt",
+    "vocab": "forward_vocab.npz",
+    "config": "forward_config.json",
+    "run": "runs/fwd_20261010T040025Z",
+    "cv_run": "runs/fwdcv_20261020T132042Z",
+    "scorer": {}
+  },
+  "forward2": {
+    "weights": "forward2_best.pt",
+    "vocab": "forward2_vocab.npz",
+    "config": "forward2_config.json",
+    "run": "runs/fwd_20261011T034525Z",
+    "cv_run": "runs/fwdcv_20261020T132042Z_2",
+    "scorer": {}
+  },
+  "forward3": {
+    "weights": "forward3_best.pt",
+    "config": "forward3_config.json",
+    "kind": "fragfwd",
+    "run": "runs/ffwd_20261014T060138Z",
+    "cv_run": "runs/fwdcv_20261020T132042Z_3",
+    "scorer": {}
+  },
+  "lineage": {
+    "summary": "casmi-v3-s3t17 (the three tuned hot rankers on production M2's features, post-hoc veto 0.6) with a second ranker group, blended 0.5 / 0.5 by within-query z-scores (m3.blend): three rankers of the same hot configuration trained on model C's M2-family features (the hot-C rankers), plus model C itself to compute those features at test time (block m2c, the files of casmi-v3-x17c). The candidate pool is casmi-v3-s3t17's (artifacts/pool/5af2c82e445b5e69, no catalog structures). Every other file and setting is casmi-v3-s3t17's (casmi-v3-s3t17.json). It is final A's low branch (library similarity s* < 0.8) next to the unchanged casmi-v3-v17v, and casmi-v3-s3t17c-ac without the catalog pool. The construction is the hot-C reading (iii) (readings runs/probes/hot_c/hot_read.md): gated main cell +0.0048 (+0.0029..+0.0068) against the earlier final A (casmi-v3-v17v / casmi-v3-s3t17).",
+    "export": "python scripts/export_bundle.py outputs/bundles/casmi-v3-s3t17c --m3-run runs/m3_20261025T063530Z --m3-extra runs/m3_20261025T092355Z,runs/m3_20261025T130019Z --m3-blend runs/probes/hot_c/hot_C_s0,runs/probes/hot_c/hot_C_s1,runs/probes/hot_c/hot_C_s2 --m3-blend-weight 0.5 --c-model runs/m2armCfinal_20261106T120016Z --c-groups blend --m1-run runs/m1_20261011T042236Z --m1-tag top300 --m2-run runs/m2_20261009T031250Z --forward-final runs/fwd_20261010T040025Z --forward2-final runs/fwd_20261011T034525Z --forward3-final runs/ffwd_20261014T060138Z --posthoc-veto 0.6",
+    "compared": "against casmi-v3-s3t17c-ac (the same low branch with the catalog pool), file by file: 21 files byte-identical (c_final.pt, c_selected.npy, forward2_best.pt, forward2_config.json, forward2_vocab.npz, forward3_best.pt, forward3_config.json, forward_best.pt, forward_config.json, forward_vocab.npz, label_keys.parquet, m2_final.pt, m3_blend_0.txt, m3_blend_1.txt, m3_blend_2.txt, m3_model.txt, m3_model_1.txt, m3_model_2.txt, np_model.pkl, parent_ranker.txt, prerank.txt); pool.parquet, ecfp4_2048.npy, maccs167.npy and c_pool_taut.parquet equal casmi-v3-s3t17c-ac's with its 272 catalog rows removed (the 709,867 other rows in the same order); catalog_keys.parquet is absent; casmi_bundle.json differs in the pool key (5af2c82e445b5e69 for 6dd6aa17000da74f), pool_extends and the catalog block (absent), pool_size (709,867 for 710,139), the SHA256 of c_pool_taut.parquet, the git commit and the creation time. Against the uploaded casmi-v3-s3t17 (the version final A's earlier submissions used): its other 19 files byte-identical, the pool files included (ecfp4_2048.npy, forward2_best.pt, forward2_config.json, forward2_vocab.npz, forward3_best.pt, forward3_config.json, forward_best.pt, forward_config.json, forward_vocab.npz, label_keys.parquet, m2_final.pt, m3_model.txt, m3_model_1.txt, m3_model_2.txt, maccs167.npy, np_model.pkl, parent_ranker.txt, pool.parquet, prerank.txt); new files: model C's c_final.pt, c_selected.npy and c_pool_taut.parquet (byte-identical to casmi-v3-x17c's) and the hot-C rankers m3_blend_0..2.txt (byte-identical to runs/probes/hot_c/hot_C_s0..2/final.txt and to casmi-v3-s3t17c-ac's); casmi_bundle.json differs in the blend block m3.blend (the three hot-C rankers, weight 0.5 for the tuned hot group), the m2c block (equal to casmi-v3-x17c's except its rankers, the hot-C runs), the git commit, its dirty flag (true before) and the creation time",
+    "files": {
+      "c_final.pt": {
+        "sha256": "66c23a149ba92eb31f9c6fc78c77a4f7fcc6afbfe3a180f1a8f9bf3bcba8bf4b",
+        "copied_from": "runs/m2armCfinal_20261106T120016Z/final.pt",
+        "made_by": "scripts/train_c.py --m1-run runs/m1_20261011T042236Z --base-run runs/m2_20261011T051116Z --wide <scripts/wide_fingerprints.py output> --final",
+        "parameters": "runs/m2armCfinal_20261106T120016Z/config.json: 25,000 steps, seed 0, batch 256, 63 negatives, AdamW lr 3e-4, weight decay 0.01, warmup 2,000, cosine to 2%, bfloat16 autocast; 2,065,792 training rows of 256,527 structures (every usable library row outside the nested dev components); weights after the last step (no selection)",
+        "inputs": [
+          "runs/m1_20261011T042236Z",
+          "runs/m2_20261011T051116Z (binned features: usable rows; dev set size)",
+          "artifacts/structures/122c7d310005d68f",
+          "artifacts/pool/5af2c82e445b5e69",
+          "artifacts/library/b9625c65ef8c5c80",
+          "artifacts/cv/b61da58a34ee356e",
+          "artifacts/binned/394d5b4a3af8a385",
+          "c_selected.npy and the pool's selected wide bits"
+        ],
+        "data": "train.parquet (spectra and their structures); the COCONUT structures of the pool (negatives)"
+      },
+      "c_selected.npy": {
+        "sha256": "829226aa86d1db0c9ca9140f21142c9105997ecc6c86727ead2ea1c74b77bacf",
+        "copied_from": "runs/m2armCfinal_20261106T120016Z/selected.npy",
+        "made_by": "scripts/wide_fingerprints.py --m1-run runs/m1_20261011T042236Z --sources pool; scripts/select_wide_bits.py --wide <that directory> --m1-run runs/m1_20261011T042236Z --base-run runs/m2_20261011T051116Z --final",
+        "rule": "the raw wide-fingerprint positions (casmi.chem.wide_fp: ECFP4 4096, ECFP6 4096, FCFP4 2048, RDKit paths 2048, atom pairs 2048, torsions 2048, MACCS 167; 16,551 bits of each structure's official canonical tautomer) whose frequency over the 256,527 unique structures of the final model's training rows is in [0.005, 0.995]: 10,146 positions, int64, ascending. Computed on training structures only; record: selection.json of the run",
+        "inputs": [
+          "runs/m1_20261011T042236Z",
+          "runs/m2_20261011T051116Z",
+          "artifacts/structures/122c7d310005d68f",
+          "artifacts/pool/5af2c82e445b5e69",
+          "artifacts/library/b9625c65ef8c5c80",
+          "artifacts/cv/b61da58a34ee356e",
+          "artifacts/binned/394d5b4a3af8a385"
+        ]
+      },
+      "c_pool_taut.parquet": {
+        "sha256": "e6115ebc188b2e7f497ff7017a6e8c3085defd629ba016873f6294c03160e2c8",
+        "made_by": "scripts/export_bundle.py --c-model (official_key and taut_smiles of the pool, zstd parquet)",
+        "inputs": [
+          "artifacts/pool/5af2c82e445b5e69/pool.parquet"
+        ]
+      },
+      "m3_blend_0.txt": {
+        "sha256": "eae70548143fa779053332e61e9bb223882735f8ba295057ff508ae73326f164",
+        "copied_from": "runs/probes/hot_c/hot_C_s0/final.txt",
+        "made_by": "scripts/train_c_rankers.py --config hot --arm C --seed 0 --final --folds \"\" --threads 27 --hot-runs runs/m3_20261025T063530Z,runs/m3_20261025T092355Z,runs/m3_20261025T130019Z --m1-run runs/m1_20261011T042236Z --base-dumps runs/repro_x17c/base_f0/inputs.parquet,runs/repro_x17c/base_f1/inputs.parquet,runs/repro_x17c/base_f2/inputs.parquet,runs/repro_x17c/base_f3/inputs.parquet,runs/repro_x17c/base_f4/inputs.parquet --c-dumps runs/repro_x17c/C_f0/inputs.parquet,runs/repro_x17c/C_f1/inputs.parquet,runs/repro_x17c/C_f2/inputs.parquet,runs/repro_x17c/C_f3/inputs.parquet,runs/repro_x17c/C_f4/inputs.parquet (run directory runs/probes/hot_c/hot_C_s0; git commit 596f4d1, branch hot-c, merged into main as 725411a)",
+        "parameters": "runs/probes/hot_c/hot_C_s0/config.json: the tuned hot runs' rank_xendcg parameters (127 leaves, learning rate 0.03, min_data_in_leaf 200, feature and bagging fraction 0.8, lambda_l2 20), LightGBM seed 0, 27 threads, 73 features (the six M2-family columns from model C's fold dumps), hot weights (no popularity factor, X3), early stopping on the nested dev split (best iteration 1185)",
+        "inputs": [
+          "per CV fold k: the production ranker inputs runs/repro_x17c/base_f<k>/inputs.parquet (scripts/c_features.py --keep-stored, then scripts/train_m3.py --dump-ranker-inputs with runs/m2_20261011T051116Z) and the same rows with fold k's C scores runs/repro_x17c/C_f<k>/inputs.parquet (scripts/c_features.py with fold k's C model and the wide fingerprints runs/widefp_20261118T025503Z, then the same dump); made by the commands of docs/reproduce.md section 9 (the reproduction of 2026-11-18, whose cold C ranker seed 0 final.txt is byte-identical to the stored one)",
+          "the hot weights of every view instance (train_m3.py's weighting of the hot runs; weights.parquet of the run)",
+          "runs/m3_20261025T063530Z",
+          "runs/m3_20261025T092355Z",
+          "runs/m3_20261025T130019Z",
+          "runs/m1_20261011T042236Z"
+        ]
+      },
+      "m3_blend_1.txt": {
+        "sha256": "0f11a802bdd4afe68c790132c186688a3119c68f4f2a88a79f45c77b355883b1",
+        "copied_from": "runs/probes/hot_c/hot_C_s1/final.txt",
+        "made_by": "scripts/train_c_rankers.py --config hot --arm C --seed 1 --final --folds \"\" --threads 27 --hot-runs runs/m3_20261025T063530Z,runs/m3_20261025T092355Z,runs/m3_20261025T130019Z --m1-run runs/m1_20261011T042236Z --base-dumps runs/repro_x17c/base_f0/inputs.parquet,runs/repro_x17c/base_f1/inputs.parquet,runs/repro_x17c/base_f2/inputs.parquet,runs/repro_x17c/base_f3/inputs.parquet,runs/repro_x17c/base_f4/inputs.parquet --c-dumps runs/repro_x17c/C_f0/inputs.parquet,runs/repro_x17c/C_f1/inputs.parquet,runs/repro_x17c/C_f2/inputs.parquet,runs/repro_x17c/C_f3/inputs.parquet,runs/repro_x17c/C_f4/inputs.parquet (run directory runs/probes/hot_c/hot_C_s1; git commit 596f4d1, branch hot-c, merged into main as 725411a)",
+        "parameters": "runs/probes/hot_c/hot_C_s1/config.json: the tuned hot runs' rank_xendcg parameters (127 leaves, learning rate 0.03, min_data_in_leaf 200, feature and bagging fraction 0.8, lambda_l2 20), LightGBM seed 1, 27 threads, 73 features (the six M2-family columns from model C's fold dumps), hot weights (no popularity factor, X3), early stopping on the nested dev split (best iteration 678)",
+        "inputs": [
+          "per CV fold k: the production ranker inputs runs/repro_x17c/base_f<k>/inputs.parquet (scripts/c_features.py --keep-stored, then scripts/train_m3.py --dump-ranker-inputs with runs/m2_20261011T051116Z) and the same rows with fold k's C scores runs/repro_x17c/C_f<k>/inputs.parquet (scripts/c_features.py with fold k's C model and the wide fingerprints runs/widefp_20261118T025503Z, then the same dump); made by the commands of docs/reproduce.md section 9 (the reproduction of 2026-11-18, whose cold C ranker seed 0 final.txt is byte-identical to the stored one)",
+          "the hot weights of every view instance (train_m3.py's weighting of the hot runs; weights.parquet of the run)",
+          "runs/m3_20261025T063530Z",
+          "runs/m3_20261025T092355Z",
+          "runs/m3_20261025T130019Z",
+          "runs/m1_20261011T042236Z"
+        ]
+      },
+      "m3_blend_2.txt": {
+        "sha256": "2290fe69213df2a69b1e8b8ed7598120820f9a703d2e024e3d86753816086f72",
+        "copied_from": "runs/probes/hot_c/hot_C_s2/final.txt",
+        "made_by": "scripts/train_c_rankers.py --config hot --arm C --seed 2 --final --folds \"\" --threads 27 --hot-runs runs/m3_20261025T063530Z,runs/m3_20261025T092355Z,runs/m3_20261025T130019Z --m1-run runs/m1_20261011T042236Z --base-dumps runs/repro_x17c/base_f0/inputs.parquet,runs/repro_x17c/base_f1/inputs.parquet,runs/repro_x17c/base_f2/inputs.parquet,runs/repro_x17c/base_f3/inputs.parquet,runs/repro_x17c/base_f4/inputs.parquet --c-dumps runs/repro_x17c/C_f0/inputs.parquet,runs/repro_x17c/C_f1/inputs.parquet,runs/repro_x17c/C_f2/inputs.parquet,runs/repro_x17c/C_f3/inputs.parquet,runs/repro_x17c/C_f4/inputs.parquet (run directory runs/probes/hot_c/hot_C_s2; git commit 596f4d1, branch hot-c, merged into main as 725411a)",
+        "parameters": "runs/probes/hot_c/hot_C_s2/config.json: the tuned hot runs' rank_xendcg parameters (127 leaves, learning rate 0.03, min_data_in_leaf 200, feature and bagging fraction 0.8, lambda_l2 20), LightGBM seed 2, 27 threads, 73 features (the six M2-family columns from model C's fold dumps), hot weights (no popularity factor, X3), early stopping on the nested dev split (best iteration 1163)",
+        "inputs": [
+          "per CV fold k: the production ranker inputs runs/repro_x17c/base_f<k>/inputs.parquet (scripts/c_features.py --keep-stored, then scripts/train_m3.py --dump-ranker-inputs with runs/m2_20261011T051116Z) and the same rows with fold k's C scores runs/repro_x17c/C_f<k>/inputs.parquet (scripts/c_features.py with fold k's C model and the wide fingerprints runs/widefp_20261118T025503Z, then the same dump); made by the commands of docs/reproduce.md section 9 (the reproduction of 2026-11-18, whose cold C ranker seed 0 final.txt is byte-identical to the stored one)",
+          "the hot weights of every view instance (train_m3.py's weighting of the hot runs; weights.parquet of the run)",
+          "runs/m3_20261025T063530Z",
+          "runs/m3_20261025T092355Z",
+          "runs/m3_20261025T130019Z",
+          "runs/m1_20261011T042236Z"
+        ]
+      }
+    },
+    "c_fold_models": {
+      "0": {
+        "run": "runs/m2armC_20261105T185431Z",
+        "final.pt sha256": "f185f88da813234bbeecb21c810c3380fd03c6591ae28faad3748eee08d2c9e2",
+        "bits": 10113,
+        "made_by": "scripts/train_c.py --m1-run runs/m1_20261011T042236Z --base-run runs/m2_20261011T051116Z --wide <wide fingerprints> --fold 0",
+        "role": "scores fold k's CV candidates (scripts/c_features.py) for the C rankers' training rows"
+      },
+      "1": {
+        "run": "runs/m2armCf1_20261105T230815Z",
+        "final.pt sha256": "bb9a606b10fc41cb178ee0fe5d0ff50c8c5be8a6ee8220982dc6d09860dd1d5b",
+        "bits": 10105,
+        "made_by": "scripts/train_c.py --m1-run runs/m1_20261011T042236Z --base-run runs/m2_20261011T051116Z --wide <wide fingerprints> --fold 1",
+        "role": "scores fold k's CV candidates (scripts/c_features.py) for the C rankers' training rows"
+      },
+      "2": {
+        "run": "runs/m2armCf2_20261106T012329Z",
+        "final.pt sha256": "0bd0eb9ede90872848d037f6bec62598f4519ec634bd5d89daa2a3006f144957",
+        "bits": 10113,
+        "made_by": "scripts/train_c.py --m1-run runs/m1_20261011T042236Z --base-run runs/m2_20261011T051116Z --wide <wide fingerprints> --fold 2",
+        "role": "scores fold k's CV candidates (scripts/c_features.py) for the C rankers' training rows"
+      },
+      "3": {
+        "run": "runs/m2armCf3_20261106T024755Z",
+        "final.pt sha256": "86d4be258aa75570970f9227d9efbabbd8a033598abfc1239448102b192cbbd2",
+        "bits": 10108,
+        "made_by": "scripts/train_c.py --m1-run runs/m1_20261011T042236Z --base-run runs/m2_20261011T051116Z --wide <wide fingerprints> --fold 3",
+        "role": "scores fold k's CV candidates (scripts/c_features.py) for the C rankers' training rows"
+      },
+      "4": {
+        "run": "runs/m2armCf4_20261106T041253Z",
+        "final.pt sha256": "f1319dc311af683f8e62e4d6e779ae9619819877c4d8683178d7eb8fd777f855",
+        "bits": 10104,
+        "made_by": "scripts/train_c.py --m1-run runs/m1_20261011T042236Z --base-run runs/m2_20261011T051116Z --wide <wide fingerprints> --fold 4",
+        "role": "scores fold k's CV candidates (scripts/c_features.py) for the C rankers' training rows"
+      }
+    },
+    "made_with": "the C models (2026-11-05/06, git commit a3c94a6) were made with working copies of these scripts outside the repository; the scripts named here are that code. docs/reproduce.md section 11 lists what was regenerated from it and how it compared. The hot-C rankers were made with the repository's scripts/train_c_rankers.py (git commit 596f4d1).",
+    "selection": "acceptance criteria fixed before any hot-C number: gated construction against the earlier final A, main cell >= +0.003 with lower bound > 0, S1 x dm >= 0, A_np >= -0.005, B timsTOF NP >= -0.005; passed (runs/probes/hot_c/hot_read.md). The hot base seed 0 refitted on the same inputs reproduced the stored tuned hot seed 0 bit for bit (five fold models and OOF), and its final.txt the stored final.txt (the --final convention: runs/probes/hot_c/repro_base_s0_final.json). The final submissions leave the catalog pool out (with it, casmi-v3-s3t17c-ac: CV main cell +0.0000).",
+    "checked": "the submission's ranking path of the gated construction against the CV's construction (iii) on 1,600 stratified view instances (40 per stratum and fold, the sample of scripts/check_c_equivalence.py; the CV's own candidate rows, which were made with this bundle's pool 5af2c82e445b5e69, so the check reads no bundle file): casmi.ranker.inference.ranker_scores blending the tuned hot fold models and the hot-C fold models 0.5 / 0.5 with the C features as the CV stored them, the CV's veto set, s* >= 0.8 taking the high branch's CV rank (410 instances high, 1,190 low): MRR@25 0.70005 against the CV construction's 0.70005, no answer changes rank, the CV construction rebuilt from the stored scores equal to the stored pseudo run on every sampled instance; the tuned hot group and the hot-C group alone reproduce their stored out-of-fold scores within 3.6e-7 (1,365 answers, hot-C group MRR@25 0.83056). With model C's features computed live (bfloat16 on the RTX 4090 in test-like batches; the same code, rankers and sampled rows, run for casmi-v3-s3t17c-ac on 2026-11-18): the gated construction 0.70036 against 0.70005 (6 answers change rank), the hot-C group alone 0.83058 against its stored out-of-fold 0.83056 (10 answers change rank), every sampled structure's wide bits equal to the CV's. Kaggle (kernel version 30, Tesla T4, the 20-molecule smoke run on the placeholder test, 2026-11-18): both branches ran, this bundle and the uploaded casmi-v3-v17v (pool 5af2c82e445b5e69, no catalog block, the hot-C group and model C loaded); its submission equals version 29's (casmi-v3-v17v-ac / casmi-v3-s3t17c-ac) in all 400 rows, and against the RTX 4090 smoke run of those bundles the top candidate agrees for 20 of 20 molecules (16 of 20 lists identical, the same 25 candidates in all 20), as for version 29. Not run for this bundle: its own local smoke run and the live-C readings on the GPU (the GPU was busy); neither the code nor the checked rows differ from those runs."
+  }
+}

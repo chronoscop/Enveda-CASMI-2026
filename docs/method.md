@@ -42,7 +42,7 @@ All candidates lie within ±10 ppm of the query's neutral mass, for each adduct 
 - **Analog propagation**: similarity-weighted votes of library neighbours for the candidate and for its structural relatives.
 - **M2, spectrum to fingerprint**: a peak-sequence transformer (4 layers, width 256) predicting a 2,215-bit fingerprint
   (ECFP4 2,048 + MACCS 167); the candidate's predicted-fingerprint likelihood and its rank in the list.
-- **Model C** (one ranker group of submission B only): a second spectrum-to-fingerprint transformer (8 layers, width 512;
+- **Model C** (one ranker group in each submission's low branch): a second spectrum-to-fingerprint transformer (8 layers, width 512;
   the spectra of a query merged per polarity) predicting a wide fingerprint (about 10,100 of 16,551 bits of seven RDKit
   families, chosen by their frequency in training), trained with a ranking loss against same-mass pool structures. Its
   scores replace M2's six features in that group's rankers. The design follows FPNet, a model of public Kaggle notebooks for
@@ -50,7 +50,7 @@ All candidates lie within ±10 ppm of the query's neutral mass, for each adduct 
   cosine decay to 2%, batch 256, 63 same-mass negatives, merge probability 0.3) and the bit-selection rule (frequency in
   [0.005, 0.995]) come from that lineage's published training scripts (Apache 2.0). The code here is our own rewrite, trained
   only on train.parquet with our folds; no public weights are used. C was judged as a whole on our CV (fold 0, five folds,
-  production scale) before it entered submission B.
+  production scale) before it entered submission B, and again with A's configuration before it entered submission A.
 - **Forward models, structure to spectrum**. Three models score how well each candidate explains the query peaks:
   - an MLP on ECFP4;
   - a message-passing GNN (8 layers, width 512);
@@ -93,13 +93,16 @@ lean to opposite sides:
 
 | submission | high branch (s* ≥ 0.8) | low branch |
 |---|---|---|
-| A, hot | v17: the v16 configuration without popularity weights, + veto | tuned ranker, rank_xendcg objective, + veto |
+| A, hot | v17: the v16 configuration without popularity weights, + veto | query-z blend 0.5 / 0.5 of the tuned ranker (rank_xendcg objective) and rankers of the same configuration on model C's features, + veto |
 | B, cold-leaning | v16 + popularity split, + veto | query-z blend 0.5 / 0.5 of the tuned hot ranker and the tuned popularity-weighted LambdaRank ranker on model C's features, + veto |
 
 In B the cold group uses model C's features (since 2026-11-07). On its own, C did not make the cold ranker better (paired CV
 difference about +0.001), but the blend of a hot group on M2's features with a cold group on C's improved B's CV main cell by
-+0.0050 (95% interval +0.0030 to +0.0071) with LightGBM seeds 0–2 and +0.0042 (+0.0026 to +0.0059) with fresh seeds 3–5. The
-CV table below is the construction before that change.
++0.0050 (95% interval +0.0030 to +0.0071) with LightGBM seeds 0–2 and +0.0042 (+0.0026 to +0.0059) with fresh seeds 3–5.
+A's low branch got the same kind of second group on 2026-11-18: three rankers of its own tuned hot configuration on C's
+features, blended 0.5 / 0.5 with the tuned hot rankers. Gated, this improved A's CV main cell by +0.0048 (+0.0029 to +0.0068);
+the C group alone was +0.0020 (−0.0017 to +0.0056), so here too the gain comes from the blend. The CV table below is the
+construction before these changes.
 
 ## Cross-validation
 
@@ -149,9 +152,10 @@ class 3 is harder on the test.
 | v16 | NP-likeness prior | 0.425 |
 | v24 | gated, cold-leaning low branch | 0.423 |
 | v25 | gated, rank_xendcg low branch | 0.416 |
-| final A | v25 with the tuned ranker (127 leaves, learning rate 0.03) | 0.415 |
+| final A (until 2026-11-18) | v25 with the tuned ranker (127 leaves, learning rate 0.03) | 0.415 |
 | final B (until 2026-11-07) | 'v16 + split' high branch, blend of the tuned hot and cold rankers | 0.415 |
 | final B | the cold rankers on model C's features | 0.436 |
+| final A | a second low-branch group: rankers of the tuned hot configuration on model C's features | pending |
 
 Differences below about 0.02 are within the noise of the public leaderboard (about 124 molecules).
 
@@ -166,4 +170,6 @@ None of these entered the submissions:
 - seed averaging of forward models (helps classes 2–3, costs the natural-product class-1 examples);
 - extra training queries;
 - a catalogue prior for a suspected vendor library;
+- that vendor's catalogue structures (AnalytiCon screening libraries) as extra candidates: no change in the CV main cell or in
+  submission B's public score;
 - reciprocal-rank fusion and pointwise boosters.
