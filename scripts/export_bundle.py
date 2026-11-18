@@ -117,12 +117,12 @@ def main():
                         "candidate 'FragForward two-seed average', 2026-10-22)")
     parser.add_argument("--forward3-final", help="the fragment-level forward model's all-data run (train_fragforward.py --fold -1) "
                         "when the M3 run used a third forward family (ffwd_*)")
-    parser.add_argument("--c-model", help="model C's final run (scripts/probes/c_cold/train_c_final.py: final.pt, selected.npy, config.json): "
+    parser.add_argument("--c-model", help="model C's final run (scripts/train_c.py --final: final.pt, selected.npy, config.json): "
                         "the rankers of --c-groups read C's M2-family features instead of M2's (bundle block m2c; needs --m3-run)")
     parser.add_argument("--c-groups", default="blend", help="ranker groups that read C's M2 family: blend (the --m3-blend rankers), main "
                         "(--m3-run and --m3-extra) or main,blend")
     parser.add_argument("--c-precision", default="bf16", choices=["bf16", "fp32"], help="C's inference precision, the one its rankers' "
-                        "C features were computed with (G2-C's dumps: bf16 autocast)")
+                        "C features were computed with (the CV's C dumps: bf16 autocast)")
     parser.add_argument("--c-unmarked", action="store_true", help="accept rankers whose config.json does not say arm C (rankers trained "
                         "on M2's features: only to smoke-test the code path, never for a submission)")
     args = parser.parse_args()

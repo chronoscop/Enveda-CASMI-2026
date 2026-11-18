@@ -1,7 +1,7 @@
-"""chem/wide_fp.py against the CV's wide fingerprints (scripts/probes/m2_arms/wide_fp.py, 2026-11-05).
+"""chem/wide_fp.py against the CV's wide fingerprints (computed 2026-11-05; scripts/wide_fingerprints.py is that code).
 
-The expected digests are the SHA256 of the packed 16,551 raw bits that the probe's raw_bits computed and that the CV stored
-(runs/probes/m2_arms/wide/{pool,pc,gen}_raw.npy) for a random sample: pool structures from their stored canonical tautomer,
+The expected digests are the SHA256 of the packed 16,551 raw bits that the CV stored ({pool,pc,gen}_raw.npy of its wide-fingerprint
+directory) for a random sample: pool structures from their stored canonical tautomer,
 PubChem and generated structures from their output SMILES through the official canonical tautomer (all three agreed on 2026-11-06).
 """
 import hashlib

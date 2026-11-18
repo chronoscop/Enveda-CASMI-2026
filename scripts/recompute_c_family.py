@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Recompute model C's M2-family columns of G2-C's per-fold ranker dumps with the submission's code, for every row of a fold.
+"""Recompute model C's M2-family columns of the CV's per-fold C ranker dumps with the submission's code, for every row of a fold.
 
     python scripts/recompute_c_family.py --folds 0,1,2,3,4 --precision bf16 --out <dir>   # check: must reproduce the dumps
     python scripts/recompute_c_family.py --folds 0,1,2,3,4 --precision fp32 --out <dir>   # the float32 C features
@@ -11,7 +11,7 @@ test molecule's C features differ from the CV's in the last bf16 digit and rank 
 bundle with m2c precision fp32 (scripts/export_bundle.py --c-precision fp32) make test-time features equal the CV's.
 
 Per fold k: logits of every fold-k base query in qidx order (models.fpnet.query_logits, fold k's C model, train.parquet rows as
-test rows), the CV's stored selected wide bits of every candidate structure (runs/probes/m2_arms/wide; scripts/check_c_equivalence.py
+test rows), the CV's stored selected wide bits of every candidate structure (--wide; scripts/check_c_equivalence.py
 checks that the submission computes the same bits), scores ranker.inference.c_scores_from_bits, columns
 ranker.features.replace_m2_family over each view instance's rows (row identity: runs/m3_20261025T083525Z/oof.parquet, row-aligned with
 the dumps). Writes <out>/c_family_f<k>.parquet (qidx, is_answer, M2_FAMILY; the dump's row order) and report.json; with
@@ -29,7 +29,8 @@ import pyarrow.parquet as pq
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_c_equivalence import C_RUNS, ROW_SOURCE, TRAIN_COLUMNS, WIDE, dump_path, read_train_rows  # noqa: E402
+import check_c_equivalence as CE  # noqa: E402
+from check_c_equivalence import C_RUNS, ROW_SOURCE, TRAIN_COLUMNS, dump_path, read_train_rows  # noqa: E402
 from casmi.assets import read_json  # noqa: E402
 from casmi.chem.wide_fp import N_RAW  # noqa: E402
 from casmi.data.library import curate_lists  # noqa: E402
@@ -41,7 +42,7 @@ from casmi.ranker.inference import c_scores_from_bits  # noqa: E402
 def stored_selected_bits(name, ids, selected, fold, device, chunk=50_000):
     """Packed selected wide bits of structures `ids` (sorted, unique) of one source from the CV's stored arrays."""
     if name == "pool":
-        pool = np.load(WIDE / ("pool_sel.npy" if fold == 0 else f"pool_sel_f{fold}.npy"), mmap_mode="r")
+        pool = np.load(CE.WIDE / ("pool_sel.npy" if fold == 0 else f"pool_sel_f{fold}.npy"), mmap_mode="r")
         return np.asarray(pool[ids])
     out = np.zeros((len(ids), (len(selected) + 7) // 8), np.uint8)
     found = np.zeros(len(ids), bool)
@@ -49,10 +50,10 @@ def stored_selected_bits(name, ids, selected, fold, device, chunk=50_000):
     sel_t = torch.as_tensor(selected, device=device)
     weights = torch.as_tensor([1 << b for b in range(8)], device=device, dtype=torch.uint8)
     for suffix in ("", "_rest"):
-        if not (WIDE / f"{name}{suffix}_ids.npy").is_file():
+        if not (CE.WIDE / f"{name}{suffix}_ids.npy").is_file():
             continue
-        known = np.load(WIDE / f"{name}{suffix}_ids.npy")
-        raw = np.load(WIDE / f"{name}{suffix}_raw.npy", mmap_mode="r")
+        known = np.load(CE.WIDE / f"{name}{suffix}_ids.npy")
+        raw = np.load(CE.WIDE / f"{name}{suffix}_raw.npy", mmap_mode="r")
         at = np.minimum(np.searchsorted(known, ids), len(known) - 1)
         hit = np.flatnonzero((known[at] == ids) & ~found)
         for a in range(0, len(hit), chunk):
@@ -73,7 +74,7 @@ def recompute_fold(fold, precision, args, log):
     m1 = Path(args.m1_run)
     dirs = {k: Path(v) for k, v in read_json(m1 / "stage1.json")["dirs"].items()}
     run = Path(C_RUNS[fold])
-    selected = np.load(WIDE / ("selected.npy" if fold == 0 else f"selected_f{fold}.npy"))
+    selected = np.load(CE.WIDE / ("selected.npy" if fold == 0 else f"selected_f{fold}.npy"))
     q = pd.read_parquet(m1 / "queries.parquet").sort_values("qidx")
     q0 = q[q.fold.eq(fold)].reset_index(drop=True)
     cv_rows = pd.read_parquet(dirs["cv"] / "queries.parquet", columns=["query_id", "row_ids"]).set_index("query_id").row_ids
@@ -142,8 +143,12 @@ def main():
     parser.add_argument("--precision", choices=["bf16", "fp32"], required=True)
     parser.add_argument("--m1-run", default="runs/m1_20261011T042236Z")
     parser.add_argument("--train", default="data/raw/train.parquet")
+    parser.add_argument("--wide", help="wide-fingerprint directory with the folds' selections (default runs/probes/m2_arms/wide)")
+    parser.add_argument("--dumps", help="the C dumps, a path with {fold} (default: the stored CV layout)")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
+    CE.WIDE = Path(args.wide) if args.wide else CE.WIDE
+    CE.DUMPS = args.dumps or CE.DUMPS
     Path(args.out).mkdir(parents=True, exist_ok=True)
     log = lambda *a: print(*a, flush=True)  # noqa: E731
     reports = {}

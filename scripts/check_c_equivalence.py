@@ -1,8 +1,10 @@
 #!/usr/bin/env python
-"""Check that the submission's model-C feature path reproduces the CV's C features (G2-C dumps, runs/probes/m2_arms/{C,C_f<k>}).
+"""Check that the submission's model-C feature path reproduces the CV's C features (the per-fold ranker dumps made with each fold's C
+scores: scripts/c_features.py, then scripts/train_m3.py --dump-ranker-inputs).
 
     python scripts/check_c_equivalence.py --folds 0,1,2,3,4 --per-stratum 50,15,15,15,15 --out <dir> [--workers 2]
-    (cwd: the main repository, whose runs/ and artifacts/ hold the CV inputs; read only)
+    python scripts/check_c_equivalence.py ... --wide runs/widefp_<UTC> --dumps '<dir>/C_f{fold}/inputs.parquet'   # regenerated inputs
+    (cwd: the repository whose runs/ and artifacts/ hold the CV inputs; read only)
 
 For a stratified sample of fold k's view instances (view x E twin: A, A_x, B, B_pc, C_gen, E), the base queries' spectra are read
 from train.parquet as test rows and go through the submission's own code: data.library.curate_lists, models.fpnet.Spectra.from_table,
@@ -14,18 +16,18 @@ and ranker.features.replace_m2_family over every row of each instance. Compared 
 m2_z (max |difference|) and m2_rank, m2_rank_src (rows that differ; each one is explained by the CV's own score gap to the
 nearest other candidate of its group).
 
-Readings of the logits: "fold" = every base query of fold k in qidx order, the CV's own batch composition (scripts/probes/m2_arms/
-score.py), which must reproduce the stored logits (runs/m2armC*/logits_fold<k>.npy) bit for bit; "sample" = only the sampled base
+Readings of the logits: "fold" = every base query of fold k in qidx order, the CV's own batch composition (scripts/c_features.py),
+which must reproduce the stored logits (runs/m2armC*/logits_fold<k>.npy) bit for bit on the GPU model that computed them; "sample" = only the sampled base
 queries form the batches, as a test set does. Each in bfloat16 autocast (the CV's precision) and in float32. Comparisons:
 bf16 fold vs the dump (code equivalence), bf16 sample vs the dump (what a test molecule's features look like against the CV's),
 fp32 sample vs fp32 fold (whether float32 removes the dependence on the batch), fp32 fold vs the dump (float32 against the CV's bf16).
 Checks on the way: the curated peaks of the test rows equal the library's arrays; the wide bits of every sampled structure equal the
-CV's stored arrays (runs/probes/m2_arms/wide).
+CV's arrays (--wide: scripts/wide_fingerprints.py and scripts/select_wide_bits.py output; default runs/probes/m2_arms/wide).
 
---rankers DIR[,DIR...] (a ranker group trained on C features, its seeds: e.g. scripts/probes/c_cold/prod_rank.py's
-runs/probes/c_cold_prod/C_s0,C_s1,C_s2 with fold_<k>.txt, oof_f<k>.npy and config.json): the group's score as the submission computes
-it (mean of the seeds) on the sampled rows, with the dump's features (must reproduce the stored OOF) and with each reading's M2 family,
-against the stored OOF: score differences, changed answer ranks and top candidates, MRR@25.
+--rankers DIR[,DIR...] (a ranker group trained on C features, its seeds: scripts/train_c_rankers.py's C_s0, C_s1, C_s2 with fold_<k>.txt,
+oof_f<k>.npy and config.json): the group's score as the submission computes it (mean of the seeds) on the sampled rows, with the dump's
+features (must reproduce the stored OOF) and with each reading's M2 family, against the stored OOF: score differences, changed answer
+ranks and top candidates, MRR@25.
 """
 import argparse
 import concurrent.futures
@@ -50,12 +52,15 @@ from casmi.ranker.inference import c_candidate_bits, c_scores_from_bits
 
 C_RUNS = {0: "runs/m2armC_20261105T185431Z", 1: "runs/m2armCf1_20261105T230815Z", 2: "runs/m2armCf2_20261106T012329Z",
           3: "runs/m2armCf3_20261106T024755Z", 4: "runs/m2armCf4_20261106T041253Z"}
-WIDE = Path("runs/probes/m2_arms/wide")
-ROW_SOURCE = "runs/m3_20261025T083525Z"   # its oof.parquet is row-aligned with G2-C's dumps (checked); source 0 pool, 1 PubChem, 2 generated
+WIDE = Path("runs/probes/m2_arms/wide")   # --wide
+DUMPS = None                               # --dumps: a path with {fold}; None: the layout of the stored CV dumps
+ROW_SOURCE = "runs/m3_20261025T083525Z"   # its oof.parquet is row-aligned with the per-fold C dumps (checked); source 0 pool, 1 PubChem, 2 generated
 TRAIN_COLUMNS = ["adduct", "precursor_mz", "collision_energy_ev", "instrument_type", "ms2_mzs", "ms2_normalized_intensities"]
 
 
 def dump_path(fold):
+    if DUMPS:
+        return Path(DUMPS.format(fold=fold))
     return Path("runs/probes/m2_arms/C/inputs.parquet" if fold == 0 else f"runs/probes/m2_arms/C_f{fold}/inputs.parquet")
 
 
@@ -331,9 +336,14 @@ def main():
     parser.add_argument("--train", default="data/raw/train.parquet")
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--rankers", help="one ranker group trained on C features, its seeds' directories comma separated (fold_<k>.txt, "
-                        "oof_f<k>.npy, config.json; e.g. scripts/probes/c_cold/prod_rank.py's runs): the readings against the group's stored OOF")
+                        "oof_f<k>.npy, config.json; scripts/train_c_rankers.py's runs): the readings against the group's stored OOF")
+    parser.add_argument("--wide", help="wide-fingerprint directory with the folds' selections (default runs/probes/m2_arms/wide)")
+    parser.add_argument("--dumps", help="the C dumps, a path with {fold} (default: the stored CV layout)")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
+    global WIDE, DUMPS
+    WIDE = Path(args.wide) if args.wide else WIDE
+    DUMPS = args.dumps or DUMPS
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     folds = [int(x) for x in args.folds.split(",")]

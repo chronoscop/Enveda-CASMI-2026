@@ -1,16 +1,16 @@
 """Model C: our rewrite of FPNet, a peak-token transformer from a query's spectra to wide fingerprint logits (inference side).
 
-Trained by scripts/probes/m2_arms/train_c.py (CV fold models) and scripts/probes/c_cold/train_c_final.py (final model); this module
-holds what the submission needs: the network, the loader, the input builder and the query-bundle merge. The definitions are
-those of scripts/probes/m2_arms/fpnet_rewrite.py, train_c.py (to_model_args) and arms.py (ArmC.merged_logits), unchanged, so the
-CV's logits and the submission's come from the same code; tests/test_fpnet.py and scripts/check_c_equivalence.py check that.
+Trained by scripts/train_c.py (CV fold models and the final model), which builds its network and inputs from this module; this module
+holds what the submission needs: the network, the loader, the input builder and the query-bundle merge. scripts/c_features.py computes
+the CV's C logits with query_logits, so the CV's logits and the submission's come from the same code; tests/test_fpnet.py (against the
+reading the CV first used, restated line by line) and scripts/check_c_equivalence.py (against the stored CV logits) check that.
 
 Tokens: one global token (precursor and collision-energy sinusoids, known-energy flag, merged share, polarity, log precursor,
 adduct embedding) and one per peak (m/z and neutral-loss sinusoids, intensity and its square). Pre-norm blocks, 4x feed-forward;
 read-out = global token + masked mean of the peak tokens. Peaks: <= 160, relative intensity >= 1e-3, sqrt intensity, m/z
 ascending, <= precursor + 2 Da.
 
-Query reading (arm C's registered one, runs/probes/m2_arms.md): a query bundle's spectra are merged per polarity (positive
+Query reading (fixed before C's first CV reading): a query bundle's spectra are merged per polarity (positive
 first; a spectrum without a charge sign joins only when no spectrum has one). A merged input: every member's peaks relative to its
 own base peak, sorted by m/z, peaks closer than 0.005 Da to the last kept one collapse to the more intense; precursor = the
 members' median, adduct = the most frequent (alphabetical tie-break), energy = mean of the members' (min + max) / 2 where known,

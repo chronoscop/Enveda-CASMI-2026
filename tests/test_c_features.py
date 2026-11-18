@@ -1,6 +1,6 @@
 """Model C's ranker features: the shared M2-family definition (ranker.features.m2_family_columns, also inside build_features), the
 per-group feature tables of ranker.inference.m3_orders(m2_alt=...), c_candidate_scores against the CV's scoring rule
-(scripts/probes/m2_arms/common.score_rows: bits . logits summed by torch), and the taut_smiles plumbing of the channel records."""
+(scripts/train_c.score_rows: bits . logits summed by torch), and the taut_smiles plumbing of the channel records."""
 import numpy as np
 import pandas as pd
 import torch
