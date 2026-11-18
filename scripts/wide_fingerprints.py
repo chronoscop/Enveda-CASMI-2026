@@ -17,17 +17,21 @@ stored ECFP4 of that structure (the pool array, the runs' `ecfp` column); on eve
 InChIKey14 equals its official key. Failures are counted; such a row stays all zero with ok = False.
 
 Writes <out>/<source>_raw.npy ([n, 2069] uint8, little-endian packed raw bits), <source>_ids.npy (source ids in row order: pool ids,
-pc_id, gen_id) and <source>_ok.npy; wide_fp.json (counts per source); config.json. Chunks live in <out>/chunks/ so a restart skips
-what is done. Values do not depend on --workers. Next: scripts/select_wide_bits.py.
+pc_id, gen_id) and <source>_ok.npy; wide_fp.json (counts per source); config.json. Chunks of 20,000 structures (every source's in
+one queue) live in <out>/chunks/ with their counts, so a restart skips what is done; once the arrays are written only a restart
+needs them. Values do not depend on --workers. The tautomer step makes chunk costs uneven: the heaviest PubChem chunks (large
+structures) take 80-110 CPU-minutes each, so the last minutes of a run are a few single workers. Next: scripts/select_wide_bits.py.
 """
 import argparse
+import json
 import multiprocessing
 import os
 from pathlib import Path
 import time
 
-for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMBA_NUM_THREADS"):
-    os.environ.setdefault(name, "1")
+if __name__ == "__main__":   # thread defaults of a run (the workers inherit them); an import leaves the environment alone
+    for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMBA_NUM_THREADS"):
+        os.environ.setdefault(name, "1")
 
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
@@ -52,10 +56,10 @@ def _init():
 
 
 def _chunk(task):
-    """One chunk: (index, smiles, need tautomer, stored packed ECFP4-2048 rows, official keys or None, path) -> writes the chunk's
-    packed bits and ok flags to path; returns (index, counts)."""
+    """One chunk: (source, index, smiles, need tautomer, stored packed ECFP4-2048 rows, official keys or None, path) -> writes the
+    chunk's counts (<path>.json) and its packed bits and ok flags (path); returns (source, index, counts)."""
     from rdkit import Chem
-    index, smiles, need_tautomer, stored, keys, path = task
+    name, index, smiles, need_tautomer, stored, keys, path = task
     out = np.zeros((len(smiles), N_RAW_BYTES), np.uint8)
     ok = np.zeros(len(smiles), bool)
     counts = {"parse_fail": 0, "ecfp_mismatch": 0, "key_checked": 0, "key_mismatch": 0, "error": 0}
@@ -85,11 +89,12 @@ def _chunk(task):
             ok[i] = True
         except (ValueError, RuntimeError, TypeError):
             counts["error"] += 1
+    counts["seconds"] = time.monotonic() - started
+    Path(str(path) + ".json").write_text(json.dumps(counts))          # before the bits: a finished chunk has its counts
     temporary = Path(str(path) + ".tmp.npz")
     np.savez(temporary, bits=out, ok=ok)
     os.replace(temporary, path)
-    counts["seconds"] = time.monotonic() - started
-    return index, counts
+    return name, index, counts
 
 
 def listed_ids(run, column, query_ids):
@@ -148,51 +153,66 @@ def main():
             config["sources"][name] = {**inputs[name], "chunk": CHUNK, **run_cv.git_state()}
         write_json_atomic(out / "config.json", config)
     report_path = out / "wide_fp.json"
-    report = read_json(report_path) if report_path.is_file() else {}
+    plan, tasks = [], []
+    for name in sources:   # every source's chunks go into one queue, so no worker waits for a source's slowest chunk
+        ids, smiles, need_tautomer, stored, keys = source_table(name, args)
+        if args.limit:
+            rng = np.random.default_rng(0)
+            pick = np.sort(rng.choice(len(ids), min(args.limit, len(ids)), replace=False))
+            ids, smiles, stored, keys = ids[pick], smiles[pick], np.asarray(stored)[pick], keys[pick] if keys is not None else None
+        chunk = CHUNK if not args.limit else max(1, args.limit // args.workers)
+        todo = 0
+        for k, a in enumerate(range(0, len(ids), chunk)):
+            path = out / "chunks" / (f"{name}_{k:05d}.npz" if not args.limit else f"smoke_{name}_{k:05d}.npz")
+            if path.is_file() and not args.limit:
+                continue
+            tasks.append((name, k, smiles[a:a + chunk].tolist(), need_tautomer, np.asarray(stored[a:a + chunk]),
+                          keys[a:a + chunk].tolist() if keys is not None else None, path))
+            todo += 1
+        plan.append((name, ids, -(-len(ids) // chunk)))
+        print(f"{name}: {len(ids):,} structures, {todo} chunks to do; {(time.monotonic() - started) / 60:.1f} min", flush=True)
+    totals = {name: {} for name in sources}
+    done = {name: 0 for name in sources}
+    t = time.monotonic()
     ctx = multiprocessing.get_context("spawn")
     with ctx.Pool(args.workers, initializer=_init, maxtasksperchild=50) as pool:
-        for name in sources:
-            t = time.monotonic()
-            ids, smiles, need_tautomer, stored, keys = source_table(name, args)
-            if args.limit:
-                rng = np.random.default_rng(0)
-                pick = np.sort(rng.choice(len(ids), min(args.limit, len(ids)), replace=False))
-                ids, smiles, stored, keys = ids[pick], smiles[pick], np.asarray(stored)[pick], keys[pick] if keys is not None else None
-            chunk = CHUNK if not args.limit else max(1, args.limit // args.workers)
-            tasks = []
-            for k, a in enumerate(range(0, len(ids), chunk)):
-                path = out / "chunks" / (f"{name}_{k:05d}.npz" if not args.limit else f"smoke_{name}_{k:05d}.npz")
-                if path.is_file() and not args.limit:
-                    continue
-                tasks.append((k, smiles[a:a + chunk].tolist(), need_tautomer, np.asarray(stored[a:a + chunk]),
-                              keys[a:a + chunk].tolist() if keys is not None else None, path))
-            total = {}
-            print(f"{name}: {len(ids):,} structures, {len(tasks)} chunks to do; {(time.monotonic() - started) / 60:.1f} min", flush=True)
-            for n, (k, counts) in enumerate(pool.imap_unordered(_chunk, tasks)):
-                for key, value in counts.items():
-                    total[key] = total.get(key, 0) + value
-                if (n + 1) % 10 == 0:
-                    print(f"  {name}: {n + 1}/{len(tasks)} chunks; {(time.monotonic() - t) / 60:.1f} min; {total}", flush=True)
-            print(f"{name}: chunks done in {(time.monotonic() - t) / 60:.1f} min; {total}", flush=True)
-            if args.limit:
-                print(f"{name}: smoke {total.get('seconds', 0) / max(len(ids), 1) * 1000:.2f} core-ms per structure", flush=True)
-                for path in (out / "chunks").glob(f"smoke_{name}_*"):
-                    path.unlink()
-                continue
-            raw = np.lib.format.open_memmap(out / f"{name}_raw.npy.tmp.npy", mode="w+", dtype=np.uint8, shape=(len(ids), N_RAW_BYTES))
-            ok = np.zeros(len(ids), bool)
-            for k, a in enumerate(range(0, len(ids), CHUNK)):
-                with np.load(out / "chunks" / f"{name}_{k:05d}.npz") as z:
-                    raw[a:a + len(z["bits"])] = z["bits"]
-                    ok[a:a + len(z["ok"])] = z["ok"]
-            raw.flush()
-            del raw
-            os.replace(out / f"{name}_raw.npy.tmp.npy", out / f"{name}_raw.npy")
-            np.save(out / f"{name}_ids.npy", ids)
-            np.save(out / f"{name}_ok.npy", ok)
-            report[name] = {"structures": int(len(ids)), "ok": int(ok.sum()), **total, "minutes": round((time.monotonic() - t) / 60, 1)}
-            write_json_atomic(report_path, report)
-            print(f"{name}: written; {report[name]}", flush=True)
+        for n, (name, k, counts) in enumerate(pool.imap_unordered(_chunk, tasks)):
+            done[name] += 1
+            for key, value in counts.items():
+                totals[name][key] = totals[name].get(key, 0) + value
+            if (n + 1) % 10 == 0:
+                print(f"  {n + 1}/{len(tasks)} chunks ({', '.join(f'{x} {done[x]}' for x in sources)}); {(time.monotonic() - t) / 60:.1f} min; "
+                      + "; ".join(f"{x} {totals[x]}" for x in sources if totals[x]), flush=True)
+    print(f"chunks done in {(time.monotonic() - t) / 60:.1f} min", flush=True)
+    for name, ids, n_chunks in plan:
+        if args.limit:
+            print(f"{name}: smoke {totals[name].get('seconds', 0) / max(len(ids), 1) * 1000:.2f} core-ms per structure", flush=True)
+            for path in (out / "chunks").glob(f"smoke_{name}_*"):
+                path.unlink()
+            continue
+        raw = np.lib.format.open_memmap(out / f"{name}_raw.npy.tmp.npy", mode="w+", dtype=np.uint8, shape=(len(ids), N_RAW_BYTES))
+        ok = np.zeros(len(ids), bool)
+        counts, uncounted = {}, 0
+        for k, a in enumerate(range(0, len(ids), CHUNK)):
+            path = out / "chunks" / f"{name}_{k:05d}.npz"
+            with np.load(path) as z:
+                raw[a:a + len(z["bits"])] = z["bits"]
+                ok[a:a + len(z["ok"])] = z["ok"]
+            sidecar = Path(str(path) + ".json")
+            if sidecar.is_file():
+                for key, value in json.loads(sidecar.read_text()).items():
+                    counts[key] = counts.get(key, 0) + value
+            else:
+                uncounted += 1   # a chunk written before the counts were kept with it
+        raw.flush()
+        del raw
+        os.replace(out / f"{name}_raw.npy.tmp.npy", out / f"{name}_raw.npy")
+        np.save(out / f"{name}_ids.npy", ids)
+        np.save(out / f"{name}_ok.npy", ok)
+        report = read_json(report_path) if report_path.is_file() else {}   # read now: another call may have added a source
+        report[name] = {"structures": int(len(ids)), "ok": int(ok.sum()), "chunks": int(n_chunks), "chunks_without_counts": int(uncounted), **counts}
+        write_json_atomic(report_path, report)
+        print(f"{name}: written; {report[name]}", flush=True)
     print(f"done in {(time.monotonic() - started) / 60:.1f} min", flush=True)
 
 
