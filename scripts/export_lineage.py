@@ -32,7 +32,11 @@ SCRIPT = {"m1": "run_cv.py m1", "m2": "train_m2.py", "m3": "train_m3.py", "fwd":
           "m2armCf4": "train_c.py --fold 4", "m2armCfinal": "train_c.py --final", "probes/c_cold_prod/C": "train_c_rankers.py --arm C",
           "probes/m2rank/base": "c_features.py --keep-stored --fold 0", "probes/hot_c/hot_C": "train_c_rankers.py --config hot --arm C --final",
           "repro_x17c": "c_features.py, then train_m3.py --dump-ranker-inputs (per fold; reproduce.md section 9)",
-          "widefp": "wide_fingerprints.py, then select_wide_bits.py"}
+          "widefp": "wide_fingerprints.py, then select_wide_bits.py", "source_shift": "train_source_shift.py",
+          "probes/ref_mismatch_t06": "probes/ref_mismatch.py --t 0.6",
+          "probes/hot_c/blend/low_C": "probes/group_blend.py --weights 0.5,0.5 --veto (CV pseudo run; train_source_shift.py checks its rebuild against it)",
+          "probes/src_shift/estimator": "probes/src_shift/ (the estimator validated before deployment, untracked probe code; train_source_shift.py "
+                                        "--compare: byte-identical)"}
 
 
 def relative(text, prefixes):
@@ -46,8 +50,23 @@ def records(directory):
     return {name: (directory / name).read_text(encoding="utf-8") for name in RECORDS if (directory / name).is_file()}
 
 
+PROBE_RE = re.compile(r"runs/(probes(?:/[A-Za-z0-9_]+){1,3})")
+
+
 def references(text):
-    return set(RUN_RE.findall(text)), set(ART_RE.findall(text))
+    """Run and asset names in a record. Probe runs at another depth than probes/<group>/<name> (runs/probes/<name>, e.g. a CV veto set;
+    runs/probes/<group>/<subgroup>/<name>, e.g. a blend pseudo run) are the deepest prefix of the path that holds a run record; the
+    record-less parents RUN_RE reads instead ("probes", "probes/<group>/<subgroup>") are left out."""
+    runs = set(RUN_RE.findall(text))
+    for match in PROBE_RE.findall(text):
+        parts = match.split("/")
+        for depth in range(len(parts), 1, -1):
+            if records(paths.runs_dir() / "/".join(parts[:depth])):
+                runs.add("/".join(parts[:depth]))
+                break
+    runs = {r for r in runs if r != "probes" and not (r.startswith("probes/") and not records(paths.runs_dir() / r)
+                                                      and any(x.startswith(r + "/") for x in runs))}
+    return runs, set(ART_RE.findall(text))
 
 
 def stage_of(name):

@@ -1,0 +1,587 @@
+{
+  "format": "casmi-v3",
+  "method": "m3",
+  "search_params": {
+    "tolerance_da": 0.02,
+    "precursor_removal_da": 1.6,
+    "centroid_da": 0.05,
+    "noise_threshold": 0.01,
+    "max_peaks": 0,
+    "entropy_weighting": true
+  },
+  "window_ppm": 10.0,
+  "library_above_precursor_da": 2.0,
+  "assets": {
+    "structures": "122c7d310005d68f",
+    "pool": "5af2c82e445b5e69",
+    "library": "b9625c65ef8c5c80",
+    "search_view": "24760d3f86468714"
+  },
+  "pool_size": 709867,
+  "label_strings": 277566,
+  "git_commit": "9934cff4574c72523b14891ee9968fa93f80c016",
+  "git_dirty": false,
+  "created_utc": "2026-11-19T07:12:28+00:00",
+  "analog_params": {
+    "tolerance_da": 0.02,
+    "window_da": 200.0,
+    "min_similarity": 0.05,
+    "spectra_per_query": 2000,
+    "structures_per_bundle": 300,
+    "neutral_loss": true
+  },
+  "score_params": {
+    "p": 1.0,
+    "aggregate": "max",
+    "top_analogs": 300,
+    "fingerprint": "ecfp",
+    "tims_weight": 1.0
+  },
+  "dispatch_rule": {
+    "lo": 0.7,
+    "hi": Infinity,
+    "first": 1
+  },
+  "cv_reference": {
+    "run": "runs/m1_20261011T042236Z",
+    "tag": "top300",
+    "lb_hat": null,
+    "lb_hat_range": null,
+    "rules_per_fold": {
+      "0": {
+        "lo": 0.7,
+        "hi": Infinity,
+        "first": 1
+      },
+      "1": {
+        "lo": 0.7,
+        "hi": Infinity,
+        "first": 1
+      },
+      "2": {
+        "lo": 0.7,
+        "hi": Infinity,
+        "first": 1
+      },
+      "3": {
+        "lo": 0.7,
+        "hi": Infinity,
+        "first": 1
+      },
+      "4": {
+        "lo": 0.7,
+        "hi": Infinity,
+        "first": 1
+      }
+    },
+    "stage1_git_commit": "7c4df60d4b018b7f92c7f85be8e9233b538f16fd",
+    "stage1_git_dirty": false,
+    "m3_lb_hat": 0.2869,
+    "m3_lb_hat_range": [
+      0.2124,
+      0.3612
+    ],
+    "m3_lb_hat_pc": {
+      "0.064": 0.3341,
+      "0.191": 0.4277,
+      "0.382": 0.5686
+    }
+  },
+  "list2_mode": "mix",
+  "m2": {
+    "weights": "m2_final.pt",
+    "train_params": {
+      "hidden": 1024,
+      "layers": 4,
+      "dropout": 0.1,
+      "lr": 0.0003,
+      "weight_decay": 0.0001,
+      "batch_size": 512,
+      "max_epochs": 20,
+      "patience": 100,
+      "warmup_steps": 2000,
+      "seed": 0,
+      "arch": "transformer",
+      "d_model": 256,
+      "heads": 8,
+      "n_freq": 32,
+      "max_peaks": 64
+    },
+    "feature_params": {
+      "floor": 0.01,
+      "offset": 0.2,
+      "n_fragment_bins": 1500,
+      "n_loss_bins": 1000,
+      "min_loss": 1.0,
+      "transform": "sqrt"
+    },
+    "run": "runs/m2_20261009T031250Z",
+    "final_best": {
+      "epoch": 17,
+      "train_loss": 0.05339973581841739,
+      "lr": 7.34152255572697e-06,
+      "seconds": 222.1,
+      "mrr": 0.500718651704087,
+      "n": 3800,
+      "mrr_coconut": 0.3792031813884079,
+      "mrr_other": 0.5639066962682402,
+      "selection": 0.47155493882832406
+    }
+  },
+  "m2c": {
+    "weights": "c_final.pt",
+    "selected": "c_selected.npy",
+    "pool_taut": "c_pool_taut.parquet",
+    "n_bits": 10146,
+    "groups": [
+      "blend"
+    ],
+    "precision": "bf16",
+    "run": "runs/m2armCfinal_20261106T120016Z",
+    "selection": "frequency in [0.005, 0.995] over the 256,527 unique structures of the final model's training rows (all usable rows outside the dev components; no CV mask)",
+    "steps": 25000,
+    "rankers": {
+      "blend": [
+        "runs/probes/hot_c/hot_C_s0",
+        "runs/probes/hot_c/hot_C_s1",
+        "runs/probes/hot_c/hot_C_s2"
+      ]
+    },
+    "sha256": {
+      "c_final.pt": "66c23a149ba92eb31f9c6fc78c77a4f7fcc6afbfe3a180f1a8f9bf3bcba8bf4b",
+      "c_selected.npy": "829226aa86d1db0c9ca9140f21142c9105997ecc6c86727ead2ea1c74b77bacf",
+      "c_pool_taut.parquet": "e6115ebc188b2e7f497ff7017a6e8c3085defd629ba016873f6294c03160e2c8"
+    }
+  },
+  "m3": {
+    "model": "m3_model.txt",
+    "models": [
+      "m3_model.txt",
+      "m3_model_1.txt",
+      "m3_model_2.txt"
+    ],
+    "runs": [
+      "runs/m3_20261025T063530Z",
+      "runs/m3_20261025T092355Z",
+      "runs/m3_20261025T130019Z"
+    ],
+    "blend": {
+      "models": [
+        "m3_blend_0.txt",
+        "m3_blend_1.txt",
+        "m3_blend_2.txt"
+      ],
+      "runs": [
+        "runs/probes/hot_c/hot_C_s0",
+        "runs/probes/hot_c/hot_C_s1",
+        "runs/probes/hot_c/hot_C_s2"
+      ],
+      "weight": 0.5
+    },
+    "features": [
+      "s_lib",
+      "in_lib",
+      "lib_gap",
+      "lib_rank",
+      "g",
+      "g_gap",
+      "g_rank",
+      "m2",
+      "m2_gap",
+      "m2_rank",
+      "m2_z",
+      "mass_ppm",
+      "mass_rank",
+      "formula_rank",
+      "formula_size",
+      "heavy_atoms",
+      "q_s_star",
+      "q_top_analog",
+      "q_n_candidates",
+      "q_n_spectra",
+      "q_mass",
+      "pubchem",
+      "g_gap_src",
+      "g_rank_src",
+      "m2_gap_src",
+      "m2_rank_src",
+      "generated",
+      "gen_sim",
+      "gen_rank",
+      "gen_edit",
+      "fwd_ll",
+      "fwd_cos",
+      "fwd_gap",
+      "fwd_rank",
+      "fwd_gap_src",
+      "fwd_rank_src",
+      "gfwd_ll",
+      "gfwd_cos",
+      "gfwd_gap",
+      "gfwd_rank",
+      "gfwd_gap_src",
+      "gfwd_rank_src",
+      "ffwd_ll",
+      "ffwd_cos",
+      "ffwd_gap",
+      "ffwd_rank",
+      "ffwd_gap_src",
+      "ffwd_rank_src",
+      "pop_syn",
+      "pop_pmid",
+      "pop_gap",
+      "pop_rank",
+      "pop_rank_src",
+      "pop_src",
+      "pop_vbio",
+      "pop_vend",
+      "pop_lit",
+      "pop_db",
+      "pop_scr",
+      "sp_np",
+      "sp_np_rank",
+      "sp_np_gap",
+      "msf_expl",
+      "msf_npk",
+      "msf_gap",
+      "msf_rank",
+      "msf_rank_src",
+      "ref_cross",
+      "ref_n_cross",
+      "ref_cross_gap",
+      "fam_parents",
+      "fam_rank",
+      "fam_gap"
+    ],
+    "x3": true,
+    "ref_mismatch": 0.0,
+    "posthoc_veto": 0.6,
+    "run": "runs/m3_20261025T063530Z",
+    "best_iterations": {
+      "0": 872,
+      "1": 748,
+      "2": 1057,
+      "3": 1104,
+      "4": 1371,
+      "final": 1074
+    }
+  },
+  "source_shift": {
+    "classifiers": [
+      "source_shift_fold0.txt",
+      "source_shift_fold1.txt",
+      "source_shift_fold2.txt",
+      "source_shift_fold3.txt",
+      "source_shift_fold4.txt"
+    ],
+    "sha256": {
+      "source_shift_fold0.txt": "72ed069e3089517a2c3dd01eced301b974821c66a1730c370b13a7f21cf3a087",
+      "source_shift_fold1.txt": "90117788df7328b5352a72c5255c1e84a09bf87bd8b93c95bfdc6f522ba545f9",
+      "source_shift_fold2.txt": "70f61dce2dca84965cbe304fad51f55f57daafa79ca5039f48064290309b2160",
+      "source_shift_fold3.txt": "3a293d94a6b5bd8ab124953c9de7738c503654815cb60170e97ccd59bfec9ade",
+      "source_shift_fold4.txt": "5518eba19a3a40d2a19497a85e17a4f20a69de33b30801fa1f72edd3134c12b1"
+    },
+    "T": 0.6878599123088079,
+    "prior": [
+      0.2607894254960573,
+      0.2424715180544954,
+      0.16035277094011485,
+      0.33638628550933236
+    ],
+    "reference": [
+      0.2836157534837147,
+      0.1929275273074825,
+      0.13176867677337242,
+      0.39168804243543026
+    ],
+    "formula": "G1",
+    "reference_log": -1.285510613025746,
+    "lambda": 1.0,
+    "clip": [
+      -3.0,
+      0.5
+    ],
+    "em": {
+      "iters": 1000,
+      "tol": 1e-07
+    },
+    "features": [
+      "p_pool",
+      "p_pc",
+      "p_gen",
+      "max_pool",
+      "max_pc",
+      "max_gen",
+      "n_pool",
+      "n_pc",
+      "n_gen",
+      "top",
+      "p1",
+      "entropy",
+      "s_star",
+      "top_analog_sim",
+      "n_spectra",
+      "mass"
+    ],
+    "gate": 0.8,
+    "batch": "every molecule the branch ranks, as one batch (the gated submission's low branch: s* < gate)",
+    "estimator": "runs/source_shift_20261119T070851Z/estimator",
+    "construction": {
+      "hot_runs": [
+        "runs/m3_20261025T063530Z",
+        "runs/m3_20261025T092355Z",
+        "runs/m3_20261025T130019Z"
+      ],
+      "c_runs": [
+        "runs/probes/hot_c/hot_C_s0",
+        "runs/probes/hot_c/hot_C_s1",
+        "runs/probes/hot_c/hot_C_s2"
+      ],
+      "weight": 0.5,
+      "veto": "runs/probes/ref_mismatch_t06",
+      "gate": 0.8,
+      "check_low": "runs/probes/hot_c/blend/low_C",
+      "m1_run": "runs/m1_20261011T042236Z"
+    },
+    "estimator_lineage": {
+      "script": "scripts/train_source_shift.py",
+      "git_commit": "9934cff4574c72523b14891ee9968fa93f80c016",
+      "git_dirty": false,
+      "argv": [
+        "--hot-runs",
+        "runs/m3_20261025T063530Z,runs/m3_20261025T092355Z,runs/m3_20261025T130019Z",
+        "--c-runs",
+        "runs/probes/hot_c/hot_C_s0,runs/probes/hot_c/hot_C_s1,runs/probes/hot_c/hot_C_s2",
+        "--veto",
+        "runs/probes/ref_mismatch_t06",
+        "--m1-run",
+        "runs/m1_20261011T042236Z",
+        "--check-low",
+        "runs/probes/hot_c/blend/low_C",
+        "--threads",
+        "8",
+        "--out",
+        "runs/source_shift_20261119T070851Z",
+        "--compare",
+        "runs/probes/src_shift/estimator/A2"
+      ],
+      "data": "train.parquet only: out-of-fold scores of rankers trained on it (candidates from the pool, PubChem and generated structures); no external spectra, no NIST"
+    }
+  },
+  "structure_prior": {
+    "model": "np_model.pkl",
+    "sha256": "e0fac0ff02fccf8969a664bce7ee0188d69c7233bcd0dff21e6a8e04fddc3aba"
+  },
+  "pubchem": {
+    "index_key": "8b181373709bfcbe",
+    "sha256": {
+      "mass.npy": "cadf23acc58ca0733181e8c33367c3200bf4a76aeebea8cdb6c9bd6c1803e641",
+      "cid.npy": "2e7103a37ae410a060f8a80e07b3a82e4fe8f6048d95034f45042d58f70ffe80",
+      "blocks.bin": "cb909e64df5e65ee936cd9449d0883fc887c73aa5a2f58d1a8688e5f7c683b08",
+      "block_offsets.npy": "47c5448f7280a0505107f879261ddc7e8942644cec1cbf9d0b67c207074296e4"
+    },
+    "compounds": 107070105,
+    "cv_run": "runs/pcx_20261014T172314Z",
+    "channel": {
+      "k_m2": 100,
+      "k_g": 100,
+      "ppm": 10.0,
+      "max_window": 50000,
+      "k_f": 50,
+      "forward_max": 5000,
+      "k_p": 50
+    },
+    "index_popularity": {
+      "file": "index_counts.npy",
+      "sha256": "b4f0c46ba111d32fc66b5cd2e9399859c353813c03c2cf1d858f364240a85a63"
+    }
+  },
+  "popularity": {
+    "key": "c1d1429c293bbf9a",
+    "structures": 105880815,
+    "sha256": {
+      "keys.npy": "bceed8ac8a8e6f1f51bfaa96084dcc0c1076f6303c9df4ebb232bd7eb982099f",
+      "counts.npy": "ff7f2cff738f3f1147c6919b0a1ff14ae1f73e2d0d5e0443582c28095bd712fe"
+    }
+  },
+  "popularity_split": {
+    "key": "9e71507dfb34b1e4",
+    "sha256": {
+      "counts.npy": "b61049acead96e59c31a5e71d444e8a21ad2a1a849106e087d8bc5fad3e15296",
+      "manifest.json": "3adee61567d0b7f7614a89e4b16132ebd4c5d545a46dd2ad13794b65e7bb75a7"
+    }
+  },
+  "generated": {
+    "cv_run": "runs/gen_20261020T084817Z",
+    "channel": {
+      "top_analogs": 20,
+      "ppm": 10.0,
+      "top_parents": 300,
+      "edit_set": 3,
+      "stereo_free": true,
+      "product_budget": 20000,
+      "canon_top": 500,
+      "prune_top": 350
+    },
+    "parents": {
+      "model": "parent_ranker.txt",
+      "top": 300,
+      "run": "runs/prank_20261015T042015Z",
+      "sha256": "96b7dd1237683d160a49adf3e48dbb482d73e51cfb4e12f6fbd41c7fb740604a",
+      "round": null
+    },
+    "count_known": true,
+    "prerank": {
+      "model": "prerank.txt",
+      "top": 350,
+      "run": "runs/gen_20261020T034716Z",
+      "sha256": "73022d786a3f37af5f0f794283c52dfcd4bca4fa7b1153f39460cb8b80202e56"
+    }
+  },
+  "forward": {
+    "weights": "forward_best.pt",
+    "vocab": "forward_vocab.npz",
+    "config": "forward_config.json",
+    "run": "runs/fwd_20261010T040025Z",
+    "cv_run": "runs/fwdcv_20261020T132042Z",
+    "scorer": {}
+  },
+  "forward2": {
+    "weights": "forward2_best.pt",
+    "vocab": "forward2_vocab.npz",
+    "config": "forward2_config.json",
+    "run": "runs/fwd_20261011T034525Z",
+    "cv_run": "runs/fwdcv_20261020T132042Z_2",
+    "scorer": {}
+  },
+  "forward3": {
+    "weights": "forward3_best.pt",
+    "config": "forward3_config.json",
+    "kind": "fragfwd",
+    "run": "runs/ffwd_20261014T060138Z",
+    "cv_run": "runs/fwdcv_20261020T132042Z_3",
+    "scorer": {}
+  },
+  "lineage": {
+    "summary": "casmi-v3-s3t17c (final A's low branch: the tuned hot rankers and the hot-C rankers blended 0.5 / 0.5 by within-query z-scores, post-hoc veto 0.6) with the adaptive offset of generated candidates (casmi.ranker.source_shift; block source_shift): the 16 query features on the calibrated score u = score / T (T 0.68786), the mean of five LightGBM fold classifiers (the answer is a pool / PubChem-only / generated candidate, or not in the list), label-shift EM over all molecules the low branch ranks as one batch, o_gen by formula G1 = clip(log(max(pi_gen, 1e-4) / max(pi_pool + pi_pc, 1e-4)) - log(r_gen / (r_pool + r_pc)), -3, +0.5) with r the nominal reference (log ratio -1.28551), lambda 1, added to the generated candidates' scores as o_gen * T after the veto, then the lists are re-ranked. Every other file and setting is casmi-v3-s3t17c's. Final A's low branch (s* < 0.8) next to the unchanged casmi-v3-v17v since 2026-11-19.",
+    "export": "python scripts/export_bundle.py outputs/bundles/casmi-v3-s3t17c-ss --m3-run runs/m3_20261025T063530Z --m3-extra runs/m3_20261025T092355Z,runs/m3_20261025T130019Z --m3-blend runs/probes/hot_c/hot_C_s0,runs/probes/hot_c/hot_C_s1,runs/probes/hot_c/hot_C_s2 --m3-blend-weight 0.5 --c-model runs/m2armCfinal_20261106T120016Z --c-groups blend --m1-run runs/m1_20261011T042236Z --m1-tag top300 --m2-run runs/m2_20261009T031250Z --forward-final runs/fwd_20261010T040025Z --forward2-final runs/fwd_20261011T034525Z --forward3-final runs/ffwd_20261014T060138Z --posthoc-veto 0.6 --source-shift runs/source_shift_20261119T070851Z/estimator --source-shift-formula G1 (git commit 9934cff, clean)",
+    "compared": "against casmi-v3-s3t17c, file by file: 25 files byte-identical (c_final.pt, c_pool_taut.parquet, c_selected.npy, ecfp4_2048.npy, forward2_best.pt, forward2_config.json, forward2_vocab.npz, forward3_best.pt, forward3_config.json, forward_best.pt, forward_config.json, forward_vocab.npz, label_keys.parquet, m2_final.pt, m3_blend_0.txt, m3_blend_1.txt, m3_blend_2.txt, m3_model.txt, m3_model_1.txt, m3_model_2.txt, maccs167.npy, np_model.pkl, parent_ranker.txt, pool.parquet, prerank.txt); new: source_shift_fold0..4.txt; casmi_bundle.json differs in the source_shift block, the git commit (9934cff for 10283ca), the creation time and the run paths, written relative to the repository (runs/...) instead of absolute.",
+    "files": {
+      "source_shift_fold0.txt": {
+        "sha256": "72ed069e3089517a2c3dd01eced301b974821c66a1730c370b13a7f21cf3a087",
+        "copied_from": "runs/source_shift_20261119T070851Z/estimator/clf_fold0.txt (= runs/source_shift_20261119T070851Z/fold_0.txt)",
+        "made_by": "python scripts/train_source_shift.py --hot-runs runs/m3_20261025T063530Z,runs/m3_20261025T092355Z,runs/m3_20261025T130019Z --c-runs runs/probes/hot_c/hot_C_s0,runs/probes/hot_c/hot_C_s1,runs/probes/hot_c/hot_C_s2 --veto runs/probes/ref_mismatch_t06 --m1-run runs/m1_20261011T042236Z --check-low runs/probes/hot_c/blend/low_C --threads 8 --out runs/source_shift_20261119T070851Z (git commit 9934cff)",
+        "parameters": "LightGBM multiclass through the scikit-learn API (casmi.ranker.source_shift.CLASSIFIER_PARAMS): 300 trees, learning rate 0.05, 31 leaves, min_child_samples 100, bagging 0.8 every iteration, feature fraction 0.8, seed 0, 8 threads; classes 0 answer in the pool, 1 only in PubChem, 2 generated, 3 not in the list; fold 0's model on the other four folds' low-branch view instances (s* < 0.8, every view but A_x) and a fixed 35% of their answer-removed versions (label 3; murmur3 finaliser of the instance id), the 16 features on u = score / T of the instance's fold",
+        "inputs": [
+          "runs/m3_20261025T063530Z",
+          "runs/m3_20261025T092355Z",
+          "runs/m3_20261025T130019Z (the tuned hot rankers' out-of-fold scores)",
+          "runs/probes/hot_c/hot_C_s0",
+          "runs/probes/hot_c/hot_C_s1",
+          "runs/probes/hot_c/hot_C_s2 (the hot-C rankers' out-of-fold scores, oof_f<k>.npy)",
+          "runs/probes/ref_mismatch_t06 (the CV's post-hoc veto set at 0.6)",
+          "runs/m1_20261011T042236Z (view instances, folds, observed masses from the library's precursor m/z and adducts, dm / dpm weights)"
+        ],
+        "data": "train.parquet only (out-of-fold scores of rankers trained on it; candidates from the pool, PubChem and generated structures); no external spectra, no NIST"
+      },
+      "source_shift_fold1.txt": {
+        "sha256": "90117788df7328b5352a72c5255c1e84a09bf87bd8b93c95bfdc6f522ba545f9",
+        "copied_from": "runs/source_shift_20261119T070851Z/estimator/clf_fold1.txt (= runs/source_shift_20261119T070851Z/fold_1.txt)",
+        "made_by": "python scripts/train_source_shift.py --hot-runs runs/m3_20261025T063530Z,runs/m3_20261025T092355Z,runs/m3_20261025T130019Z --c-runs runs/probes/hot_c/hot_C_s0,runs/probes/hot_c/hot_C_s1,runs/probes/hot_c/hot_C_s2 --veto runs/probes/ref_mismatch_t06 --m1-run runs/m1_20261011T042236Z --check-low runs/probes/hot_c/blend/low_C --threads 8 --out runs/source_shift_20261119T070851Z (git commit 9934cff)",
+        "parameters": "LightGBM multiclass through the scikit-learn API (casmi.ranker.source_shift.CLASSIFIER_PARAMS): 300 trees, learning rate 0.05, 31 leaves, min_child_samples 100, bagging 0.8 every iteration, feature fraction 0.8, seed 0, 8 threads; classes 0 answer in the pool, 1 only in PubChem, 2 generated, 3 not in the list; fold 1's model on the other four folds' low-branch view instances (s* < 0.8, every view but A_x) and a fixed 35% of their answer-removed versions (label 3; murmur3 finaliser of the instance id), the 16 features on u = score / T of the instance's fold",
+        "inputs": [
+          "runs/m3_20261025T063530Z",
+          "runs/m3_20261025T092355Z",
+          "runs/m3_20261025T130019Z (the tuned hot rankers' out-of-fold scores)",
+          "runs/probes/hot_c/hot_C_s0",
+          "runs/probes/hot_c/hot_C_s1",
+          "runs/probes/hot_c/hot_C_s2 (the hot-C rankers' out-of-fold scores, oof_f<k>.npy)",
+          "runs/probes/ref_mismatch_t06 (the CV's post-hoc veto set at 0.6)",
+          "runs/m1_20261011T042236Z (view instances, folds, observed masses from the library's precursor m/z and adducts, dm / dpm weights)"
+        ],
+        "data": "train.parquet only (out-of-fold scores of rankers trained on it; candidates from the pool, PubChem and generated structures); no external spectra, no NIST"
+      },
+      "source_shift_fold2.txt": {
+        "sha256": "70f61dce2dca84965cbe304fad51f55f57daafa79ca5039f48064290309b2160",
+        "copied_from": "runs/source_shift_20261119T070851Z/estimator/clf_fold2.txt (= runs/source_shift_20261119T070851Z/fold_2.txt)",
+        "made_by": "python scripts/train_source_shift.py --hot-runs runs/m3_20261025T063530Z,runs/m3_20261025T092355Z,runs/m3_20261025T130019Z --c-runs runs/probes/hot_c/hot_C_s0,runs/probes/hot_c/hot_C_s1,runs/probes/hot_c/hot_C_s2 --veto runs/probes/ref_mismatch_t06 --m1-run runs/m1_20261011T042236Z --check-low runs/probes/hot_c/blend/low_C --threads 8 --out runs/source_shift_20261119T070851Z (git commit 9934cff)",
+        "parameters": "LightGBM multiclass through the scikit-learn API (casmi.ranker.source_shift.CLASSIFIER_PARAMS): 300 trees, learning rate 0.05, 31 leaves, min_child_samples 100, bagging 0.8 every iteration, feature fraction 0.8, seed 0, 8 threads; classes 0 answer in the pool, 1 only in PubChem, 2 generated, 3 not in the list; fold 2's model on the other four folds' low-branch view instances (s* < 0.8, every view but A_x) and a fixed 35% of their answer-removed versions (label 3; murmur3 finaliser of the instance id), the 16 features on u = score / T of the instance's fold",
+        "inputs": [
+          "runs/m3_20261025T063530Z",
+          "runs/m3_20261025T092355Z",
+          "runs/m3_20261025T130019Z (the tuned hot rankers' out-of-fold scores)",
+          "runs/probes/hot_c/hot_C_s0",
+          "runs/probes/hot_c/hot_C_s1",
+          "runs/probes/hot_c/hot_C_s2 (the hot-C rankers' out-of-fold scores, oof_f<k>.npy)",
+          "runs/probes/ref_mismatch_t06 (the CV's post-hoc veto set at 0.6)",
+          "runs/m1_20261011T042236Z (view instances, folds, observed masses from the library's precursor m/z and adducts, dm / dpm weights)"
+        ],
+        "data": "train.parquet only (out-of-fold scores of rankers trained on it; candidates from the pool, PubChem and generated structures); no external spectra, no NIST"
+      },
+      "source_shift_fold3.txt": {
+        "sha256": "3a293d94a6b5bd8ab124953c9de7738c503654815cb60170e97ccd59bfec9ade",
+        "copied_from": "runs/source_shift_20261119T070851Z/estimator/clf_fold3.txt (= runs/source_shift_20261119T070851Z/fold_3.txt)",
+        "made_by": "python scripts/train_source_shift.py --hot-runs runs/m3_20261025T063530Z,runs/m3_20261025T092355Z,runs/m3_20261025T130019Z --c-runs runs/probes/hot_c/hot_C_s0,runs/probes/hot_c/hot_C_s1,runs/probes/hot_c/hot_C_s2 --veto runs/probes/ref_mismatch_t06 --m1-run runs/m1_20261011T042236Z --check-low runs/probes/hot_c/blend/low_C --threads 8 --out runs/source_shift_20261119T070851Z (git commit 9934cff)",
+        "parameters": "LightGBM multiclass through the scikit-learn API (casmi.ranker.source_shift.CLASSIFIER_PARAMS): 300 trees, learning rate 0.05, 31 leaves, min_child_samples 100, bagging 0.8 every iteration, feature fraction 0.8, seed 0, 8 threads; classes 0 answer in the pool, 1 only in PubChem, 2 generated, 3 not in the list; fold 3's model on the other four folds' low-branch view instances (s* < 0.8, every view but A_x) and a fixed 35% of their answer-removed versions (label 3; murmur3 finaliser of the instance id), the 16 features on u = score / T of the instance's fold",
+        "inputs": [
+          "runs/m3_20261025T063530Z",
+          "runs/m3_20261025T092355Z",
+          "runs/m3_20261025T130019Z (the tuned hot rankers' out-of-fold scores)",
+          "runs/probes/hot_c/hot_C_s0",
+          "runs/probes/hot_c/hot_C_s1",
+          "runs/probes/hot_c/hot_C_s2 (the hot-C rankers' out-of-fold scores, oof_f<k>.npy)",
+          "runs/probes/ref_mismatch_t06 (the CV's post-hoc veto set at 0.6)",
+          "runs/m1_20261011T042236Z (view instances, folds, observed masses from the library's precursor m/z and adducts, dm / dpm weights)"
+        ],
+        "data": "train.parquet only (out-of-fold scores of rankers trained on it; candidates from the pool, PubChem and generated structures); no external spectra, no NIST"
+      },
+      "source_shift_fold4.txt": {
+        "sha256": "5518eba19a3a40d2a19497a85e17a4f20a69de33b30801fa1f72edd3134c12b1",
+        "copied_from": "runs/source_shift_20261119T070851Z/estimator/clf_fold4.txt (= runs/source_shift_20261119T070851Z/fold_4.txt)",
+        "made_by": "python scripts/train_source_shift.py --hot-runs runs/m3_20261025T063530Z,runs/m3_20261025T092355Z,runs/m3_20261025T130019Z --c-runs runs/probes/hot_c/hot_C_s0,runs/probes/hot_c/hot_C_s1,runs/probes/hot_c/hot_C_s2 --veto runs/probes/ref_mismatch_t06 --m1-run runs/m1_20261011T042236Z --check-low runs/probes/hot_c/blend/low_C --threads 8 --out runs/source_shift_20261119T070851Z (git commit 9934cff)",
+        "parameters": "LightGBM multiclass through the scikit-learn API (casmi.ranker.source_shift.CLASSIFIER_PARAMS): 300 trees, learning rate 0.05, 31 leaves, min_child_samples 100, bagging 0.8 every iteration, feature fraction 0.8, seed 0, 8 threads; classes 0 answer in the pool, 1 only in PubChem, 2 generated, 3 not in the list; fold 4's model on the other four folds' low-branch view instances (s* < 0.8, every view but A_x) and a fixed 35% of their answer-removed versions (label 3; murmur3 finaliser of the instance id), the 16 features on u = score / T of the instance's fold",
+        "inputs": [
+          "runs/m3_20261025T063530Z",
+          "runs/m3_20261025T092355Z",
+          "runs/m3_20261025T130019Z (the tuned hot rankers' out-of-fold scores)",
+          "runs/probes/hot_c/hot_C_s0",
+          "runs/probes/hot_c/hot_C_s1",
+          "runs/probes/hot_c/hot_C_s2 (the hot-C rankers' out-of-fold scores, oof_f<k>.npy)",
+          "runs/probes/ref_mismatch_t06 (the CV's post-hoc veto set at 0.6)",
+          "runs/m1_20261011T042236Z (view instances, folds, observed masses from the library's precursor m/z and adducts, dm / dpm weights)"
+        ],
+        "data": "train.parquet only (out-of-fold scores of rankers trained on it; candidates from the pool, PubChem and generated structures); no external spectra, no NIST"
+      }
+    },
+    "estimator": {
+      "run": "runs/source_shift_20261119T070851Z",
+      "T_fold": [
+        0.6918309709189367,
+        0.6918309709189367,
+        0.6878599123088079,
+        0.6878599123088079,
+        0.6878599123088079
+      ],
+      "T_all": 0.6878599123088079,
+      "prior": [
+        0.2607894254960573,
+        0.2424715180544954,
+        0.16035277094011485,
+        0.33638628550933236
+      ],
+      "reference": [
+        0.2836157534837147,
+        0.1929275273074825,
+        0.13176867677337242,
+        0.39168804243543026
+      ],
+      "reference_log_G1": -1.285510613025746,
+      "reference_batches": "label-shift EM (batched form) on nominal CV batches: S1 class shares .16 / .26 / .26 / .32 (A_np / B / B_pc / C_gen, twins excluded), kappa 1, 400 view instances drawn within the fold, 100 dm- and 100 dpm-weighted batches per fold with fold k's out-of-fold probabilities and prior; the reference = mean over folds",
+      "temperature": "maximises the mean log softmax probability of the answer over non-vetoed candidates (59,631 low-branch instances with the answer listed, not A_x), log grid 41 points over [0.1, 10] then 41 between the best points' neighbours",
+      "rows": "47,768,077 candidate rows of 77,560 low-branch view instances; 67,971 answer-removed versions",
+      "reproduction": "byte-identical to the estimator validated on the CV and the external set (five classifier files; T, priors and reference equal to the last bit), from the train_c_rankers.py runs and, separately, from their out-of-fold pseudo runs; features, out-of-fold probabilities and nominal batches equal to the validation's"
+    },
+    "selection": "registered before any number: on the CV (batches of 400 view instances drawn within folds over class-share worlds S1 / intermediate / S2 and kappa 1 / 0.4 / 0.15 / 0 of class 3 reachable by generation), (a) nominal world (S1, kappa 1) MRR@25 change >= -0.002 with dm and dpm weights; (b) S1 kappa 0 and S2 kappa 0.15 >= +0.005 with a positive lower bound and >= 60% of the best fixed offset; (c) pi_gen-hat <= 0.03 where the truth is 0 (19 populations); (d) mismatch, seed-swap and dose controls; on the external set v2 (714 low-branch molecules), MRR@25 >= +0.005 with molecule and scaffold-cluster bootstrap intervals above 0, and every one of three batches (all, timsTOF only, the others) >= 0. The original formula (pool share alone in the denominator) failed the timsTOF-only batch (-0.0056: no pool answers, the offset went to +0.5); G1 and G2 both qualified and the registered rule chose G1. G1, lambda 1: (a) -0.0006 (dm) / -0.0015 (dpm); (b) S1 kappa 0 +0.0072 / +0.0113, S2 kappa 0.15 +0.0053 / +0.0087; (c) max 0.0115; (d) all pass; external set all 714 +0.0142 (molecule +0.0092 to +0.0193; scaffold +0.0089 to +0.0201), timsTOF 404 +0.0112, others 310 +0.0181.",
+    "checked": "Estimator: scripts/train_source_shift.py rebuilt the low branch's CV construction (answer ranks equal to the stored pseudo run runs/probes/hot_c/blend/low_C on 93,348 of 93,348 view instances) and reproduced the estimator validated on the CV and the external set byte for byte (five classifier files; temperature, priors and reference exactly), also from the hot-C rankers' out-of-fold pseudo runs; its features (145,531 rows), out-of-fold probabilities and nominal batches equal the validation's. Equivalence (scripts/check_source_shift.py, the bundle's estimator against the independent probe implementation of the same method): on the external set v2's candidate dumps of this low branch (714 molecules; batches of all 714, the 404 timsTOF ones and the 310 others) and on 40 CV batches of 400 view instances (four class-share worlds x five folds x two batches; 12,654 low-branch members, deleted answers removed from their lists), for each of the formulas original, G1, G2 and two_level: the 16 features bit for bit, pi-hat difference 0, equal offsets, every candidate's rank equal (no top-25 list changes); MRR@25 equal to the recorded validation readings (G1: all 714 0.6126 -> 0.6268, +0.0142; timsTOF only +0.0112; others +0.0181). Fed the CV's out-of-fold classifier outputs, its EM reproduced the CV simulation's per-batch pi-hat within 2.8e-8 (stored as float32). With the offset off, the submission's blend of the stored out-of-fold scores (ranker_scores, the CV veto set) gave all 77,560 low-branch view instances their stored rank, with scores bitwise equal to the previous code version's (main ee47779). Local gated smoke runs (RTX 4090, 20 placeholder molecules, 10 per branch; predict_gated.py --threads 30, CASMI_GPU_WORKERS=4): with this bundle exit 0, the low branch printed Source shift: queries 10, pi-hat pool 1.0 / PubChem 0 / generated 0 / not listed 0, raw -7.92, o_gen -3.0 (G1, lambda 1), 26 EM steps (the placeholder's molecules are training copies, s* = 1, answers in the pool); with the offset off (this bundle with --no-source-shift, or casmi-v3-s3t17c with the new code) the lists equal the A'' smoke of 2026-11-18 except one to three adjacent near-tie swaps per branch (same candidates, same top candidates), the same kind and number as between two runs of the previous code with the previous bundles (one swap) and in the unchanged high branch. Kaggle (kernel version 31, Tesla T4, the 20-molecule smoke on the placeholder, 2026-11-19): both branches ran, the low branch loaded this bundle and printed the same estimate (pi-hat pool 0.9999999, raw -7.92483, o_gen -3.0, 26 EM steps, 3,262 generated rows shifted), model C bf16 with 6,697 structures and 0 failures; its submission equals the local smoke with this bundle in 395 of 400 rows (the top candidate in 20 of 20 molecules; the other five rows are near-tie reorders in positions 15-25), and its high branch equals the 2026-11-18 A'' smoke in all 400 rows. Submitted as 58549711."
+  }
+}

@@ -19,6 +19,7 @@ from .features import (SOURCE_FEATURES, add_analyticon_features, add_consensus_f
                        add_ref_mismatch, add_reference_features, add_source_features, add_structure_prior_features, apply_x3,
                        build_features, posthoc_veto_mask, replace_m2_family)
 from .pubchem import extended_pool, merge_candidates, pubchem_rows, structures_from_records
+from .source_shift import candidate_source
 
 
 def m3_tables(m1, bundles, analog_rows, analog_sims, bundle_logits, instruments, excludes=None, reference=False):
@@ -97,14 +98,18 @@ def query_z(qidx, scores):
     return np.where(std > 0, z, 0.0)
 
 
-def ranker_scores(model, features, used, tables=None):
+def ranker_scores(model, features, used, tables=None, parts=None):
     """M3 scores of a feature table: one LightGBM ranker, a list of them (seeds of one configuration: their mean score), or a
     blend {"groups": [list of rankers, ...], "weights": [...]} (2026-10-17, scripts/probes/blend_rankers.py): each group's
     mean score standardized within the query (query_z), then the weighted sum. tables: per group (a single ranker or list: one
     entry), the feature table that group reads instead of `features`, same rows (None = features): a group trained on another
-    fingerprint model's M2 family (m3_orders(m2_alt=...))."""
+    fingerprint model's M2 family (m3_orders(m2_alt=...)). parts: None (the default), or a list that receives every ranker's own
+    raw score array as (group index, seed index, scores), group by group and seed by seed (a single ranker or a list: group 0);
+    the returned scores are the same either way (the candidate dump, v3.run(dump_candidates=True))."""
     if not len(features):
         return np.zeros(0)
+    if parts is not None:
+        return _ranker_scores_with_parts(model, features, used, tables, parts)
     if isinstance(model, dict):
         tables = [None] * len(model["groups"]) if tables is None else list(tables)
         return sum(w * query_z(features.qidx.to_numpy(), ranker_scores(g, features if table is None else table, used))
@@ -113,6 +118,25 @@ def ranker_scores(model, features, used, tables=None):
         features = tables[0]
     models = model if isinstance(model, (list, tuple)) else [model]
     return np.mean([m.predict(features[used]) for m in models], axis=0)
+
+
+def _ranker_scores_with_parts(model, features, used, tables, parts):
+    """ranker_scores with the raw score of every ranker appended to parts as (group, seed, scores); the same arithmetic in the same
+    order (each group's seed mean, its query_z, the weighted sum from 0), so the result equals ranker_scores without parts."""
+    if isinstance(model, dict):
+        tables = [None] * len(model["groups"]) if tables is None else list(tables)
+        means = []
+        for group, (g, table) in enumerate(zip(model["groups"], tables)):
+            own = []
+            means.append(_ranker_scores_with_parts(g, features if table is None else table, used, None, own))
+            parts.extend((group, seed, scores) for _, seed, scores in own)
+        return sum(w * query_z(features.qidx.to_numpy(), mean) for mean, w in zip(means, model["weights"]))
+    if tables is not None and tables[0] is not None:
+        features = tables[0]
+    models = model if isinstance(model, (list, tuple)) else [model]
+    raw = [m.predict(features[used]) for m in models]
+    parts.extend((0, seed, scores) for seed, scores in enumerate(raw))
+    return np.mean(raw, axis=0)
 
 
 def max_tanimoto(fp, ref, chunk=400):
@@ -156,7 +180,7 @@ def analyticon_prior(pool_keys, ext_pool, ext_ecfp, keys, beta_pool, beta_gen, t
 
 def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward=None, forward2=None, popularity=None,
               fragments=None, reference=None, x3=False, forward3=None, family=None, structure_prior=None, workers=1,
-              ref_mismatch=0.0, veto=0.0, prior=None, analyticon=None, m2_alt=None, alt_groups=()):
+              ref_mismatch=0.0, veto=0.0, prior=None, analyticon=None, m2_alt=None, alt_groups=(), dump=None, source_shift=None):
     """Ranked pool ids per query (list aligned with queries.qidx) and the feature table. forward / forward2: (ll, cosine)
     arrays aligned with candidates (models/forward.py ForwardScorer) when the ranker uses FORWARD_FEATURES (fwd_*) /
     the second forward model's gfwd_* features; popularity: [len(candidates), 3] PubChem counts (POPULARITY_FEATURES);
@@ -170,7 +194,13 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward
     per (extended) pool id, e.g. analyticon_prior(), added before the veto; analyticon: analyticon_arrays() for ANALYTICON_FEATURES;
     m2_alt: another fingerprint model's scores aligned with candidates (model C, c_candidate_scores): the ranker groups in alt_groups
     (0 = the main group, 1 = the blend group) read the M2 family (features.M2_FAMILY) computed from them, every other feature
-    unchanged; the other groups and the returned table keep M2's."""
+    unchanged; the other groups and the returned table keep M2's. dump: None (the default), or a dict that receives, aligned with
+    the returned table's rows: "raw" = [(group, seed, raw scores)] of every ranker (ranker_scores(parts=...)), "fused" = the seed
+    means or the groups' query_z blend before the prior and the veto, "prior" (or None), "veto" = the veto mask, "final" = the
+    scores the order uses, "order" = the row order (np.lexsort below), "weights" = the groups' blend weights (None: one group);
+    the lists are the same either way. source_shift: None (the default), or a ranker.source_shift.SourceShift: after the prior and
+    the veto, it estimates the answers' source mix over every query of this call as one batch and adds its offset to the generated
+    candidates' scores before the order (its record of the batch: source_shift.info; with a dump, "unshifted" = the scores before)."""
     features = build_features(queries, candidates, analogs, pool, ecfp, m2, log=lambda *a, **k: None, workers=workers)
     if forward is not None:
         add_forward_features(features, *forward)
@@ -210,12 +240,29 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward
             raise ValueError(f"alt_groups {list(alt_groups)} outside the model's {n_groups} group(s)")
         alt = replace_m2_family(features.copy(), m2_alt)
         tables = [alt if g in set(alt_groups) else None for g in range(n_groups)]
-    scores = ranker_scores(model, features, used, tables)
+    if dump is None:
+        scores = ranker_scores(model, features, used, tables)
+    else:
+        parts = []
+        scores = ranker_scores(model, features, used, tables, parts=parts)
+        dump.update(raw=parts, fused=np.array(scores, copy=True), weights=list(model["weights"]) if isinstance(model, dict) else None,
+                    prior=None if prior is None else np.asarray(prior)[features.pool_id.to_numpy(np.int64)])
     if prior is not None:
         scores = scores + np.asarray(prior)[features.pool_id.to_numpy(np.int64)]
     if veto:
         scores = np.where(posthoc_veto_mask(reference, veto), scores - 1e6, scores)
+    if source_shift is not None:   # the adaptive offset of generated candidates (ranker/source_shift.py): one batch = this call's queries
+        if not {"pubchem", "generated"} <= set(features.columns):
+            raise ValueError("the source shift needs the PubChem and generated flags of the candidates")
+        unshifted = scores
+        scores, _ = source_shift.apply(features.qidx.to_numpy(), candidate_source(features.pubchem.to_numpy(), features.generated.to_numpy()),
+                                       scores, queries, posthoc_veto_mask(reference, veto) if veto else None)
+        if dump is not None:
+            dump.update(unshifted=np.array(unshifted, copy=True), source_shift=source_shift.info)
     order = np.lexsort((features.pool_id.to_numpy(), features.mass_ppm.to_numpy(), -scores, features.qidx.to_numpy()))
+    if dump is not None:
+        dump.update(veto=posthoc_veto_mask(reference, veto) if veto else np.zeros(len(features), bool), final=np.array(scores, copy=True),
+                    order=order)
     ordered = features.iloc[order]
     lists = {q: g.pool_id.to_numpy() for q, g in ordered.groupby("qidx", sort=False)}
     return [lists.get(q, np.empty(0, np.int64)) for q in queries.qidx], features

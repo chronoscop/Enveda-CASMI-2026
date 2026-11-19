@@ -104,6 +104,31 @@
   "run:repro_x17c",
   "run:widefp_20261118T025503Z"
  ],
+ "bundle:casmi-v3-s3t17c-ss": [
+  "run:ffwd_20261014T060138Z",
+  "run:fwd_20261010T040025Z",
+  "run:fwd_20261011T034525Z",
+  "run:fwdcv_20261020T132042Z",
+  "run:fwdcv_20261020T132042Z_2",
+  "run:fwdcv_20261020T132042Z_3",
+  "run:gen_20261020T034716Z",
+  "run:gen_20261020T084817Z",
+  "run:m1_20261011T042236Z",
+  "run:m2_20261009T031250Z",
+  "run:m2armCfinal_20261106T120016Z",
+  "run:m3_20261025T063530Z",
+  "run:m3_20261025T092355Z",
+  "run:m3_20261025T130019Z",
+  "run:pcx_20261014T172314Z",
+  "run:prank_20261015T042015Z",
+  "run:probes/hot_c/blend/low_C",
+  "run:probes/hot_c/hot_C_s0",
+  "run:probes/hot_c/hot_C_s1",
+  "run:probes/hot_c/hot_C_s2",
+  "run:probes/ref_mismatch_t06",
+  "run:probes/src_shift/estimator",
+  "run:source_shift_20261119T070851Z"
+ ],
  "bundle:casmi-v3-v16sv": [
   "run:ffwd_20261014T060138Z",
   "run:fwd_20261010T040025Z",
@@ -917,6 +942,20 @@
   "run:probes/m2rank/base",
   "run:refcv_20261012T064806Z"
  ],
+ "run:probes/hot_c/blend/low_C": [
+  "artifact:pubchem_popularity/c1d1429c293bbf9a",
+  "artifact:pubchem_popularity_split/9e71507dfb34b1e4",
+  "run:c1twin_20261012T224858Z",
+  "run:fragcv_20261020T132041Z",
+  "run:fwdcv_20261020T132042Z",
+  "run:fwdcv_20261020T132042Z_2",
+  "run:fwdcv_20261020T132042Z_3",
+  "run:gen_20261020T084817Z",
+  "run:m1_20261011T042236Z",
+  "run:m2_20261011T051116Z",
+  "run:pcx_20261014T172314Z",
+  "run:refcv_20261012T064806Z"
+ ],
  "run:probes/hot_c/hot_C_s0": [
   "run:m1_20261011T042236Z",
   "run:m3_20261025T063530Z",
@@ -944,6 +983,11 @@
   "run:m2_20261011T051116Z",
   "run:pcx_20261014T172314Z"
  ],
+ "run:probes/ref_mismatch_t06": [
+  "run:m3_20261016T213118Z_3",
+  "run:refcv_20261012T064806Z"
+ ],
+ "run:probes/src_shift/estimator": [],
  "run:refcv_20261012T064806Z": [
   "run:m1_20261011T042236Z"
  ],
@@ -966,6 +1010,17 @@
   "run:pcx_20261014T172314Z",
   "run:refcv_20261012T064806Z",
   "run:widefp_20261118T025503Z"
+ ],
+ "run:source_shift_20261119T070851Z": [
+  "run:m1_20261011T042236Z",
+  "run:m3_20261025T063530Z",
+  "run:m3_20261025T092355Z",
+  "run:m3_20261025T130019Z",
+  "run:probes/hot_c/blend/low_C",
+  "run:probes/hot_c/hot_C_s0",
+  "run:probes/hot_c/hot_C_s1",
+  "run:probes/hot_c/hot_C_s2",
+  "run:probes/ref_mismatch_t06"
  ],
  "run:widefp_20261118T025503Z": [
   "run:gen_20261020T084817Z",

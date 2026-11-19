@@ -20,8 +20,17 @@ def main():
     parser.add_argument("--threads", type=int)
     parser.add_argument("--keep-work", action="store_true", help="keep the branches' work folders (~3 GB each) after a successful run")
     parser.add_argument("--smoke", type=int, default=0, help="each branch ranks only the first N molecules (as a Kaggle commit run)")
+    parser.add_argument("--dump-candidates", action="store_true",
+                        help="research only: each branch also writes every candidate row's ranker scores to <branch folder>/candidate_dump "
+                             "(casmi.submission.v3.write_candidate_dump); the submission is the same either way")
+    parser.add_argument("--no-source-shift", action="store_true",
+                        help="checks only: leave out a bundle's source_shift block (the adaptive offset of generated candidates)")
     args = parser.parse_args()
-    run_gated(args.high, args.low, args.data_dir, out_dir=args.out, work_dir=f"{args.out}/_work", threshold=args.gate, threads=args.threads, smoke=args.smoke)
+    extra = {"dump_candidates": True} if args.dump_candidates else {}
+    if args.no_source_shift:
+        extra["source_shift"] = False
+    run_gated(args.high, args.low, args.data_dir, out_dir=args.out, work_dir=f"{args.out}/_work", threshold=args.gate, threads=args.threads, smoke=args.smoke,
+              **extra)
     if not args.keep_work:
         import glob
         import shutil

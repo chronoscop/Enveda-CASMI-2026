@@ -335,6 +335,40 @@ python scripts/export_bundle.py outputs/bundles/casmi-v3-s3t17c --m3-run $HOT_0 
 `c_selected.npy`, and the pool's canonical tautomers `c_pool_taut.parquet`, from which the notebook computes the candidates' wide
 fingerprints). `casmi-v3-s3t17c` is `casmi-v3-s3t17` with the hot-C rankers of section 9 as a second group and the same model C files.
 
+Final A's low bundle `casmi-v3-s3t17c-ss` (since 2026-11-19) is `casmi-v3-s3t17c` plus the adaptive offset of generated candidates
+(`src/casmi/ranker/source_shift.py`; [method](method.md#adaptive-offset-of-generated-candidates-submission-a)). Its estimator is
+trained from the CV out-of-fold scores of exactly the bundle's rankers (CPU, about 3 minutes and 15 GB):
+
+```bash
+VETO=runs/probes/ref_mismatch_t06     # the CV's post-hoc veto set: python scripts/probes/ref_mismatch.py --base $V17_3 --reference $REFCV --t 0.6
+python scripts/probes/group_blend.py "$HOT_0,$HOT_1,$HOT_2" "<the hot-C seeds' out-of-fold runs>" --weights 0.5,0.5 --veto $VETO \
+  --out $LOW_C                        # the CV construction of the low branch (the training run checks its rebuild against it)
+python scripts/train_source_shift.py --hot-runs $HOT_0,$HOT_1,$HOT_2 --c-runs $HOTC_0,$HOTC_1,$HOTC_2 --veto $VETO --m1-run $M1 \
+  --check-low $LOW_C --out runs/source_shift_<UTC>                       # -> estimator/ (meta.json, clf_fold0..4.txt)
+python scripts/export_bundle.py outputs/bundles/casmi-v3-s3t17c-ss --m3-run $HOT_0 --m3-extra $HOT_1,$HOT_2 \
+  --m3-blend $HOTC_0,$HOTC_1,$HOTC_2 --m3-blend-weight 0.5 --c-model $CF --c-groups blend $FINALS \
+  --source-shift runs/source_shift_<UTC>/estimator --source-shift-formula G1
+```
+
+`train_source_shift.py` rebuilds the low branch's ranking score on every CV view instance (0.5 z(hot) + 0.5 z(hot-C), the veto) and
+requires its answer ranks to equal `$LOW_C`'s on every instance; then the temperature (log grid, per fold and on all folds), the 16 query
+features of every low-branch instance and of its answer-removed version, five LightGBM classifiers (fold k's on the other folds'
+instances and a fixed 35% of their answer-removed versions; 8 threads, which LightGBM's sums depend on) and the reference (label-shift
+EM on 100 dm- and 100 dpm-weighted nominal batches of 400 per fold). `--compare <folder>` compares the result with another estimator.
+`export_bundle.py --source-shift` refuses an estimator trained on other ranker runs, another blend weight or another veto threshold
+than the bundle's, and records the formula with its reference term (G1: log(r_gen / (r_pool + r_PubChem)) = −1.28551).
+Ours: `runs/source_shift_20261119T070851Z` (git commit 9934cff), whose five classifiers, temperature, priors and reference are
+byte-identical to those of the estimator validated on the CV and the external set.
+
+The offset is configured per bundle: `--source-shift-formula` original, G1 (deployed), G2 or two_level (G1 plus a PubChem-only layer:
+r_pc = log(max(π̂_PubChem, 10⁻³) / max(π̂_pool, 10⁻³)) − log(r_PubChem / r_pool), o_pc = clip(sign(r_pc)·max(|r_pc| − 0.5, 0), −1.5, +1.5)
+on PubChem-only candidates, and the generated offset G1 + log((r_pool + r_PubChem·e^{o_pc}) / (r_pool + r_PubChem))); without
+`--source-shift` there is no offset. `--source-shift-batch-below 0.8` is for a low bundle that ranks every molecule (a notebook built
+with `--bundle <low bundle>` alone, no `--gated-low`): only the molecules with s* < 0.8 enter the estimate and are shifted (a smoke run
+lets its molecules in regardless, since the placeholder's have s* = 1). The same commands make final B's estimator from its own low
+branch (`--c-runs $CRANK_0,$CRANK_1,$CRANK_2 --check-low <B's low construction>`; ours `runs/source_shift_B_20261119T074010Z`, also
+byte-identical to its validated counterpart) for `casmi-v3-x17c` with `--source-shift`.
+
 The optional catalog pool (section 2) gave the candidates' bundles `casmi-v3-v16sv-ac`, `casmi-v3-x17c-ac`, `casmi-v3-v17v-ac` and
 `casmi-v3-s3t17c-ac`: the commands above with `AC="--pool-dir artifacts/pool/6dd6aa17000da74f --catalog-rule 1a"` appended. The final
 submissions do not use them.
@@ -346,7 +380,7 @@ The notebooks route every test molecule by its library similarity s* (s* ≥ 0.8
 ```bash
 COMMON="--gate 0.8 --pubchem-dataset <you>/casmi-pubchem-index --popularity-dataset <you>/casmi-pubchem-popularity \
 --popularity-split-dataset <you>/casmi-pubchem-popularity-split --accelerator NvidiaTeslaT4"
-python scripts/build_submission.py --bundle outputs/bundles/casmi-v3-v17v  --gated-low outputs/bundles/casmi-v3-s3t17c $COMMON --out build_final_hot/kaggle_submission.ipynb
+python scripts/build_submission.py --bundle outputs/bundles/casmi-v3-v17v  --gated-low outputs/bundles/casmi-v3-s3t17c-ss $COMMON --out build_final_hot/kaggle_submission.ipynb
 python scripts/build_submission.py --bundle outputs/bundles/casmi-v3-v16sv --gated-low outputs/bundles/casmi-v3-x17c  $COMMON --out build_final_x1c/kaggle_submission.ipynb
 kaggle kernels push -p build_final_hot      # then: kaggle competitions submit <competition> -f submission.csv -k <kernel> -v <version> -m ...
 ```
@@ -358,10 +392,13 @@ On Kaggle the notebook recognises the placeholder test by its checksum and ranks
 scoring rerun on the hidden test ranks every molecule. Locally, the same code runs as
 
 ```bash
-python scripts/predict_gated.py --high outputs/bundles/casmi-v3-v17v --low outputs/bundles/casmi-v3-s3t17c --gate 0.8 --threads 4 --out outputs/dryrun_hot
+python scripts/predict_gated.py --high outputs/bundles/casmi-v3-v17v --low outputs/bundles/casmi-v3-s3t17c-ss --gate 0.8 --threads 4 --out outputs/dryrun_hot
 ```
 
-Final A is `casmi-v3-v17v` / `casmi-v3-s3t17c` (before 2026-11-18, `casmi-v3-s3t17`); final B is `casmi-v3-v16sv` / `casmi-v3-x17c`
+The low branch prints the batch's estimate (`Source shift: {... "pi_hat": ..., "o_gen": ...}`) and records it in its `submission_manifest.json`;
+`--no-source-shift` leaves the offset out (checks only).
+
+Final A is `casmi-v3-v17v` / `casmi-v3-s3t17c-ss` (before 2026-11-19, `casmi-v3-s3t17c`; before 2026-11-18, `casmi-v3-s3t17`); final B is `casmi-v3-v16sv` / `casmi-v3-x17c`
 (before 2026-11-07, `casmi-v3-x17`). Submitted candidates with the catalog pool, not used as finals: B′ `casmi-v3-v16sv-ac` /
 `casmi-v3-x17c-ac`, A′ `casmi-v3-v17v-ac` / `casmi-v3-s3t17c-ac`.
 
@@ -380,10 +417,24 @@ python scripts/scenario_table.py <new runs> <base runs>
 # ranker group scored with it against the group's stored out-of-fold scores
 python scripts/check_c_equivalence.py --folds 0,1,2,3,4 --per-stratum 40 --workers 16 --wide $WIDE --dumps "$CFEAT/C_f{fold}/inputs.parquet" \
   --rankers $CRANK_0,$CRANK_1,$CRANK_2 --out <dir>
+# the source shift: the submission's code (from the bundle) against an independent implementation of the estimator on an external
+# set's candidate dumps (v3.run(dump_candidates=True)) and on CV batches, formulas original / G1 / G2; and, with the shift off, the
+# submission's blend of the stored out-of-fold scores against the stored CV construction (run it under two code versions and pass
+# the first one's scores with --compare-scores to compare them bit for bit)
+python scripts/check_source_shift.py --bundle outputs/bundles/casmi-v3-s3t17c-ss --reference-apply <apply.py> --reference-estimator <dir> \
+  --ext-dump <dump prefix> --train-dir runs/source_shift_<UTC> --batches <CV batch files> --simulation <their per-batch numbers> --out <dir>
+python scripts/check_source_shift.py --train-dir runs/source_shift_<UTC> --parts cv-off --out <dir>
 ```
 
 Our final bundles agreed on 444 of 450 checked queries each; the six differences are adjacent-rank swaps from
 floating-point ties (two-stage pruning boundary, PubChem duplicates of one structure).
+
+The source shift of `casmi-v3-s3t17c-ss` against the probe code it was validated with: on the external set (714 low-branch molecules,
+batched as all of them, the 404 timsTOF ones and the 310 others) and on 40 CV batches of 400 view instances (12,654 low-branch
+members, four class-share worlds, every fold), the submission's code gave the same features (bit for bit), the same π̂ (difference 0),
+the same o_gen and the same rank for every candidate, under each of the three formulas; its EM, fed the CV's out-of-fold classifier
+outputs, reproduced the CV simulation's per-batch π̂ within 3e-8 (stored as float32). With the shift off, the submission's blend gave
+all 77,560 low-branch CV view instances their stored rank, and its scores were bitwise equal to the previous code version's.
 
 Model C regenerated from this code on another machine (RTX 4090, 2026-11-18), against what we stored or shipped:
 
