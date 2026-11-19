@@ -353,3 +353,44 @@ def test_from_bundle_and_from_directory(tmp_path):
     with pytest.raises(ValueError):
         SourceShift(a.models, 0.7, prior, REF, "G1", features=FEATURES[:-1])
     assert QUERY_COLUMNS == FEATURES[12:]
+
+
+def test_apply_reads_one_score_and_shifts_another():
+    qidx, source, score, veto = _rows(seed=8)
+    rng = np.random.default_rng(1)
+    full = score + np.where(veto, 0.0, rng.normal(scale=0.3, size=len(score)))   # a ranking score with more groups
+    est = _estimator("G1")
+    est.estimate_groups, est.shift_T = {"groups": [0, 1], "weights": [0.5, 0.5]}, 0.51
+    shifted, info = est.apply(qidx, source, score, _queries(qidx), veto, target=full)
+    plain = _estimator("G1")
+    _, info_plain = plain.apply(qidx, source, score, _queries(qidx), veto)
+    assert info["pi_hat"] == info_plain["pi_hat"] and info["o_gen"] == info_plain["o_gen"]   # the estimate reads `score` only
+    gen = source == 2
+    assert np.array_equal(shifted[~gen], full[~gen]) and np.array_equal(shifted[gen], full[gen] + info["o_gen"] * 0.51 * True)
+    assert info["shift_T"] == 0.51 and info["o_gen_score_units"] == info["o_gen"] * 0.51
+
+
+def test_m3_orders_with_network_like_groups_and_the_estimate_groups():
+    queries, candidates, analogs, m2, pool, ecfp, source = _m3_inputs(seed=21)
+    used = ["m2", "m2_rank", "mass_ppm"]
+    g = [[_Linear([1.0, -0.1, -2.0])], [_Linear([0.5, -0.3, 1.0])], [_Linear([-0.4, 0.2, 0.7])], [_Linear([0.3, 0.1, -1.0])]]
+    four = {"groups": g, "weights": [0.25, 0.25, 0.25, 0.25]}
+    two = {"groups": g[:2], "weights": [0.5, 0.5]}
+    est = _estimator("G1")
+    est.estimate_groups, est.shift_T = {"groups": [0, 1], "weights": [0.5, 0.5]}, 0.51
+    dump = {}
+    lists, f = m3_orders(four, used, queries, candidates, analogs, m2, pool, ecfp, dump=dump, source_shift=est)
+    dump_two = {}
+    m3_orders(two, used, queries, candidates, analogs, m2, pool, ecfp, dump=dump_two)
+    ref = _estimator("G1")
+    src = candidate_source(f.pubchem.to_numpy(), f.generated.to_numpy())
+    _, info_two = ref.apply(f.qidx.to_numpy(), src, dump_two["final"], queries)   # the estimate on the two-group score alone
+    assert est.info["pi_hat"] == info_two["pi_hat"] and est.info["o_gen"] == info_two["o_gen"]
+    assert np.array_equal(dump["unshifted"], dump["fused"])                          # no prior, no veto here
+    assert np.array_equal(dump["final"], dump["fused"] + est.info["o_gen"] * 0.51 * (src == 2))
+    order = np.lexsort((f.pool_id.to_numpy(), f.mass_ppm.to_numpy(), -dump["final"], f.qidx.to_numpy()))
+    assert np.array_equal(order, dump["order"]) and len(lists) == len(queries)
+    bad = _estimator("G1")
+    bad.estimate_groups = {"groups": [0, 4], "weights": [0.5, 0.5]}
+    with pytest.raises(ValueError):
+        m3_orders(four, used, queries, candidates, analogs, m2, pool, ecfp, source_shift=bad)

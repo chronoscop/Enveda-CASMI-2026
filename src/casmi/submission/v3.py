@@ -410,10 +410,16 @@ def write_candidate_dump(folder, features, dump, keys, smiles, molecule_ids, que
     m3 = config["m3"]
     groups = [m3.get("models", [m3.get("model")])] + ([m3["blend"]["models"]] if m3.get("blend") else [])
     c_named = set((config.get("m2c") or {}).get("groups", []))
+    names = ["main", "blend"][:len(groups)]
+    tables = ["model C" if name in c_named else "M2" for name in names]
+    for g in (m3.get("nets") or {}).get("groups", []):
+        groups.append(g["models"])
+        names.append(g.get("name", "net"))
+        tables.append("model C" if g["table"] == "c" else "M2")
     info = {"format": "casmi-candidate-dump-1", "bundle": str(bundle), "rows": int(len(frame)), "molecules": int(len(q)),
-            "groups": [{"group": g, "name": "main" if g == 0 else "blend", "models": list(models),
+            "groups": [{"group": g, "name": names[g], "models": list(models),
                         "weight": None if dump.get("weights") is None else float(dump["weights"][g]),
-                        "m2_family": "model C" if ("main" if g == 0 else "blend") in c_named else "M2"} for g, models in enumerate(groups)],
+                        "m2_family": tables[g]} for g, models in enumerate(groups)],
             "raw_columns": [f"raw_g{g}_s{s}" for g, s, _ in dump["raw"]], "posthoc_veto": m3.get("posthoc_veto", 0.0),
             "rows_by_source": {name: int((source == s).sum()) for s, name in enumerate(("pool", "pubchem", "generated"))}}
     if dump.get("source_shift") is not None:
@@ -565,6 +571,23 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
             blend = config["m3"]["blend"]
             booster = {"groups": [booster, [lgb.Booster(model_file=str(bundle / name)) for name in blend["models"]]],
                        "weights": [blend["weight"], 1.0 - blend["weight"]]}
+        nets = config["m3"].get("nets")
+        if nets:   # listwise network groups (ranker.nn) after the tree groups; the weights cover every group (2026-11-19, final A)
+            from ..ranker.nn import NetRanker
+            for name, digest in nets["sha256"].items():
+                _verify_file(bundle, name, digest)
+            trees = booster["groups"] if isinstance(booster, dict) else [booster]
+            groups = trees + [[NetRanker(bundle / name, compute_device()) for name in g["models"]] for g in nets["groups"]]
+            if len(nets["weights"]) != len(groups):
+                raise ValueError(f"m3.nets has {len(nets['weights'])} weights for {len(groups)} ranker groups")
+            booster = {"groups": groups, "weights": [float(w) for w in nets["weights"]]}
+            c_nets = tuple(len(trees) + i for i, g in enumerate(nets["groups"]) if g["table"] == "c")
+            if c_nets and c_config is None:
+                raise ValueError("a network group reads model C's M2 family, the bundle has no m2c block")
+            if c_config is not None:
+                alt_groups = tuple(alt_groups) + c_nets
+            print(f"Ranker groups: {len(trees)} tree + {len(nets['groups'])} network, weights {booster['weights']}"
+                  + (f", model C's M2 family in groups {list(alt_groups)}" if c_config is not None else ""), flush=True)
         if "pubchem" in config:
             from ..retrieval.pubchem_channel import run_bundles
             t_pc = time.monotonic()

@@ -91,7 +91,35 @@ def export_c_model(out, run, groups, pool_dir, rankers, features, unmarked=False
 
 
 
-def export_source_shift(out, directory, formula, lam, hot_runs, blend_runs, blend_weight, posthoc_veto, batch_below=None):
+def export_nets(out, runs_m2, runs_c, features, weights):
+    """Copy the final listwise networks (scripts/train_nn_rankers.py --final: final.pt) into the bundle and return the m3.nets block.
+    runs_*: the networks' run folders (<table>_s<seed>) of the M2 and the C table; weights: every ranker group's weight (main, blend,
+    then the network groups M2, C)."""
+    import torch
+    from casmi.chem.pubchem_blocks import file_sha256
+    groups, sha = [], {}
+    for name, table, runs in (("net_m2", "m2", runs_m2), ("net_c", "c", runs_c)):
+        if not runs:
+            continue
+        files = []
+        for k, run in enumerate(runs):
+            cfg = json.loads((run / "config.json").read_text(encoding="utf-8"))
+            if cfg.get("table", "").lower() != table or cfg.get("features") != features or not (run / "final.pt").is_file():
+                raise SystemExit(f"{run}: not a final {table.upper()}-table network with the rankers' features")
+            target = f"nn_{table}_s{k}.pt"
+            shutil.copyfile(run / "final.pt", out / target)
+            blob = torch.load(str(out / target), map_location="cpu", weights_only=True)
+            if blob.get("features") != features:
+                raise SystemExit(f"{run}/final.pt: other features than the rankers'")
+            files.append(target)
+            sha[target] = file_sha256(out / target)
+        groups.append({"name": name, "table": table, "models": files, "runs": [str(r) for r in runs]})
+    if len(weights) != 2 + len(groups):
+        raise SystemExit(f"--group-weights: {len(weights)} weights for 2 tree groups + {len(groups)} network groups")
+    return {"groups": groups, "weights": [float(w) for w in weights], "sha256": sha}
+
+
+def export_source_shift(out, directory, formula, lam, hot_runs, blend_runs, blend_weight, posthoc_veto, batch_below=None, shift_T=None):
     """Copy a scripts/train_source_shift.py estimator (meta.json, clf_fold<k>.txt) into the bundle and return the source_shift block
     (casmi.ranker.source_shift: the adaptive offset of generated candidates). The estimator must have been trained on this bundle's
     construction: the same ranker runs in both groups and order, the same blend weight and the post-hoc veto at this threshold.
@@ -126,9 +154,29 @@ def export_source_shift(out, directory, formula, lam, hot_runs, blend_runs, blen
              "batch": ("every molecule the branch ranks, as one batch (the gated submission's low branch: s* < gate)" if batch_below is None
                        else f"the molecules with s* < {batch_below} (missing s* counts as below) among those the branch ranks, as one batch"),
              "estimator": str(directory), "construction": cons, "estimator_lineage": meta["lineage"]}
+    if shift_T is not None:   # the bundle ranks by more groups than the estimator's score: it reads the two tree groups' blend, the offset
+        block["estimate"] = {"groups": [0, 1], "weights": [float(blend_weight), 1.0 - float(blend_weight)]}   # goes onto the full score
+        block["shift_temperature"] = float(shift_T[0])
+        if shift_T[1] is not None:
+            block["shift_temperature_run"] = shift_T[1]
     if formula == "two_level":   # the PubChem layer's constants and reference term
         block["pc_layer"] = {"floor": PC_FLOOR, "dead_zone": PC_DEAD_ZONE, "clip": list(PC_CLIP), "reference_log": float(np.log(ref[1] / ref[0]))}
     return block
+
+
+def target_temperature(value, hot_runs, blend_runs, weights):
+    """--source-shift-target-temperature: a number, or a scripts/fit_target_temperature.py run (its T.json's T_all); the run's first two
+    groups must be the bundle's tree groups (the estimator's score) and its group weights the bundle's. Returns (T', run or None)."""
+    path = Path(value)
+    if not path.is_dir():
+        return float(value), None
+    cfg = json.loads((path / "config.json").read_text(encoding="utf-8"))
+    same = lambda a, b: [str(Path(x).resolve()) for x in a] == [str(Path(x).resolve()) for x in b]
+    if len(cfg["groups"]) < 2 or not (same(cfg["groups"][0], hot_runs) and same(cfg["groups"][1], blend_runs)):
+        raise SystemExit(f"{path}: its first two groups are not the bundle's tree groups")
+    if [float(w) for w in cfg["weights"]] != [float(w) for w in weights]:
+        raise SystemExit(f"{path}: group weights {cfg['weights']} differ from the bundle's {weights}")
+    return float(json.loads((path / "T.json").read_text(encoding="utf-8"))["T_all"]), str(path)
 
 
 def main():
@@ -183,6 +231,12 @@ def main():
     parser.add_argument("--source-shift-formula", default="G1", choices=["original", "G1", "G2", "two_level"],
                         help="the offset formula (casmi.ranker.source_shift.FORMULAS; G1 since 2026-11-19); no offset: leave --source-shift out")
     parser.add_argument("--source-shift-lambda", type=float, default=1.0)
+    parser.add_argument("--nets-m2", help="final listwise networks on the M2 table (scripts/train_nn_rankers.py --final runs, comma separated): a ranker "
+                        "group after the tree groups (m3.nets)")
+    parser.add_argument("--nets-c", help="the same on model C's M2 family (needs --c-model)")
+    parser.add_argument("--group-weights", help="with network groups: every group's blend weight (main, blend, net M2, net C), comma separated")
+    parser.add_argument("--source-shift-target-temperature", help="with network groups: the temperature of the full ranking score (the "
+                        "offset's unit there; the estimator keeps reading the tree groups' blend): a number or a scripts/fit_target_temperature.py run")
     parser.add_argument("--source-shift-batch-below", type=float, help="only the molecules with s* below this enter the batch and are shifted "
                         "(a low bundle that ranks every molecule, no gate); default: every molecule the branch ranks")
     args = parser.parse_args()
@@ -288,12 +342,20 @@ def main():
                     shutil.copyfile(run / "final.txt", out / f"m3_blend_{k}.txt")
                     blend["models"].append(f"m3_blend_{k}.txt")
                     blend["runs"].append(str(run))
+            nets = None
+            if args.nets_m2 or args.nets_c:   # listwise network groups after the tree groups
+                if not blend or not args.group_weights:
+                    raise SystemExit("--nets-m2 / --nets-c need --m3-blend and --group-weights")
+                if args.nets_c and not args.c_model:
+                    raise SystemExit("--nets-c reads model C's M2 family: pass --c-model")
+                nets = export_nets(out, [Path(r) for r in (args.nets_m2 or "").split(",") if r], [Path(r) for r in (args.nets_c or "").split(",") if r],
+                                   m3_config["features"], [float(w) for w in args.group_weights.split(",")])
             if args.c_model:   # model C's M2 family for the rankers of --c-groups
                 m1["m2c"] = export_c_model(out, Path(args.c_model), args.c_groups, p_dir,
                                            {"main": [m3_run] + extra_runs, "blend": [Path(r) for r in blend["runs"]] if blend else []},
                                            m3_config["features"], args.c_unmarked, args.c_precision, base_pool_dir=base_p_dir)
             m1.update({"method": "m3", "m3": {"model": "m3_model.txt", **({"models": models, "runs": [str(m3_run)] + [str(r) for r in extra_runs]} if extra_runs else {}),
-                                             **({"blend": blend} if blend else {}),
+                                             **({"blend": blend} if blend else {}), **({"nets": nets} if nets else {}),
                                              "features": m3_config["features"], "x3": bool(m3_config.get("x3", False)),
                                              "ref_mismatch": float(m3_config.get("ref_mismatch", 0.0)), "posthoc_veto": float(args.posthoc_veto),
                                              "run": str(m3_run),
@@ -301,9 +363,13 @@ def main():
             if args.source_shift:   # the adaptive offset of generated candidates (bundle block source_shift)
                 if not blend or not m3_config.get("generated"):
                     raise SystemExit("--source-shift is defined for a blended low branch with generated candidates")
+                if nets and args.source_shift_target_temperature is None:
+                    raise SystemExit("with network groups the offset needs the full score's temperature: --source-shift-target-temperature")
                 m1["source_shift"] = export_source_shift(out, args.source_shift, args.source_shift_formula, args.source_shift_lambda,
                                                          [m3_run] + extra_runs, [Path(r) for r in blend["runs"]], args.m3_blend_weight,
-                                                         args.posthoc_veto, args.source_shift_batch_below)
+                                                         args.posthoc_veto, args.source_shift_batch_below,
+                                                         target_temperature(args.source_shift_target_temperature, [m3_run] + extra_runs,
+                                                                            [Path(r) for r in blend["runs"]], nets["weights"]) if nets else None)
             ac_features = any(f.startswith("ac_") for f in m3_config["features"])
             if args.ac_prior or ac_features:   # AnalytiCon-collection prior / features: COCONUT's collection keys ship along
                 from casmi.chem.pubchem_blocks import file_sha256

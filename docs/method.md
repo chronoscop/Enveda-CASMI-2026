@@ -87,8 +87,9 @@ Molecules whose best library similarity s* is at least 0.8 (mostly class 1) go t
 class-1-oriented input set. Every other molecule goes to a "low" bundle with the larger class-3 generation and the tuned
 rankers.
 
-Since 2026-11-19 neither submission routes by s* any more: every molecule goes through the low bundle and the high bundles are
-not run. The route was added on 2026-10-19 to protect the natural-product class-1 examples; re-measured with the current low branches
+Since 2026-11-19 submission A does not route by s* any more: every molecule goes through its low bundle and its high bundle is not
+run. (B was submitted that way too, but the final B is the earlier gated version, kept as the cold, public-validated pick.) The route
+was added on 2026-10-19 to protect the natural-product class-1 examples; re-measured with the current low branches
 on the CV, sending every molecule through the low bundle changed the main cell by +0.0031 (95% interval +0.0012 to +0.0052) for A
 and +0.0046 (+0.0035 to +0.0057) for B, A_np by −0.0004 / −0.0014 and the timsTOF panel by +0.0051 / +0.0087. On the external set,
 the 86 molecules the route sent to the high bundle gained +0.046 (+0.014 to +0.083) for A and +0.058 (+0.021 to +0.100) for B
@@ -100,7 +101,7 @@ lean to opposite sides:
 
 | submission | high branch (s* ≥ 0.8) | low branch |
 |---|---|---|
-| A, hot | v17: the v16 configuration without popularity weights, + veto | query-z blend 0.5 / 0.5 of the tuned ranker (rank_xendcg objective) and rankers of the same configuration on model C's features, + veto, + the adaptive offset of generated candidates (below) |
+| A, hot | v17: the v16 configuration without popularity weights, + veto | query-z blend of four groups, 0.25 each: the tuned ranker (rank_xendcg objective), rankers of the same configuration on model C's features, and listwise neural rankers on each of the two feature sets (below), + veto, + the adaptive offset of generated candidates (below) |
 | B, cold-leaning | v16 + popularity split, + veto | query-z blend 0.5 / 0.5 of the tuned hot ranker and the tuned popularity-weighted LambdaRank ranker on model C's features, + veto |
 
 In B the cold group uses model C's features (since 2026-11-07). On its own, C did not make the cold ranker better (paired CV
@@ -111,12 +112,26 @@ features, blended 0.5 / 0.5 with the tuned hot rankers. Gated, this improved A's
 the C group alone was +0.0020 (−0.0017 to +0.0056), so here too the gain comes from the blend. The CV table below is the
 construction before these changes.
 
+Since 2026-11-19, A blends two more groups, each 0.25 like the two LightGBM groups: three listwise neural rankers on M2's features
+and three on model C's. A candidate's 73 features are mapped to normal scores through their training quantiles, and the network sees
+them together with their differences to the best value in the candidate's list; an MLP (146 inputs, 512 and 256 SiLU units, dropout
+0.1) scores it. Training minimises the softmax cross entropy of the answer within its
+list, under the trees' query weights (AdamW, learning rate 10⁻³, cosine schedule, 8 epochs of 128 queries per batch; the epoch with
+the best weighted MRR@25 on the nested dev split). On their own the networks no longer beat the tuned trees (−0.0011 on M2's
+features, −0.0001 on C's), but in the blend they add +0.0025 (+0.0007 to +0.0043) to the CV main cell, where three more LightGBM
+seeds per group add +0.0002: the gain is diversity. Registered before the readings and judged as a pair with B over 60 class-share
+worlds (both with the offset, no s* route), the better-of-two score changed by +0.0003 in the worst world and by +0.0015
+(+0.0007 to +0.0023) on average; in the four reference worlds A_np rose by 0.006–0.007 and the timsTOF panel by 0.003 (intervals
+above 0). On the external set (800 molecules outside the training data, every one through the bundle), MRR@25 went from 0.6263 to
+0.6324: +0.0061, 95% interval +0.0010 to +0.0115 by molecule and +0.0008 to +0.0115 by scaffold cluster (39 molecules better, 13
+worse); +0.0057 on the 486 timsTOF molecules and +0.0067 on the 314 others. The same networks in B's hot half cost B's timsTOF natural products 0.006–0.008, so B keeps its two LightGBM groups.
+
 ## Adaptive offset of generated candidates (both submissions)
 
 The low-branch rankers learn from the training views how often each candidate source holds the answer: the pool (training
 structures and COCONUT), PubChem only, or generated. If the hidden test's de novo molecules are rarely one edit away from a pool
 structure, a generated candidate at the top of a list is usually wrong, and nothing in a single query tells the rankers so.
-Both submissions (since 2026-11-19) correct for this at test time, without labels, once over the whole test file. It is a label-shift
+Submission A (since 2026-11-19) corrects for this at test time, without labels, once over the whole test file. It is a label-shift
 correction: when only the shares of the answer sources change, the Bayes-optimal adjustment adds log(test share / training share)
 of a source to every candidate of that source.
 
@@ -150,7 +165,13 @@ Validation, with o set by the estimator itself:
   batch without pool answers (the external set's synthetic timsTOF molecules) that ratio is undefined: the offset went to +0.5, raised
   the generated candidates and cost 0.0056. With the pool and PubChem shares together, the same batch gets o = −3.
 
-Submission B uses the same method with its own estimator, trained the same way on its own low branch's out-of-fold scores
+Since A ranks by four groups (2026-11-19), its estimator still reads the two LightGBM groups' blend, the score it was trained on
+(T = 0.688), and the offset goes onto the four-group score in that score's own temperature: generated candidates move by o·T′, with
+T′ = 0.510 fitted the same way on the four groups' out-of-fold scores. On the CV the offset gained as much on the four-group lists as
+on the two-group ones (differences within ±0.0004 in the four reference worlds).
+
+An ungated submission B used the same method with its own estimator (the final B does not), trained the same way on its own low
+branch's out-of-fold scores
 (T = 0.562). With the first formula it missed one CV criterion by 0.0001; with the one above it passed them all, and on the external
 set it gained +0.0119 (+0.0077 to +0.0164). Judged as a pair over 60 class-share worlds against submission B without the offset,
 the expected better-of-two score changed by at worst −0.0011 and by +0.0015 on average.
@@ -206,18 +227,20 @@ class 3 is harder on the test.
 | final A (until 2026-11-18) | v25 with the tuned ranker (127 leaves, learning rate 0.03) | 0.415 |
 | final B (until 2026-11-07) | 'v16 + split' high branch, blend of the tuned hot and cold rankers | 0.415 |
 | final B | the cold rankers on model C's features | 0.436 |
-| final A | a second low-branch group: rankers of the tuned hot configuration on model C's features | pending |
-| final A | the adaptive offset of generated candidates in the low branch | pending |
-| final A, final B | no s* route (every molecule through the low bundle); B also with the offset | pending |
+| final A | a second low-branch group: rankers of the tuned hot configuration on model C's features | 0.421 |
+| final A | the adaptive offset of generated candidates in the low branch | 0.416 |
+| final A, final B | no s* route (every molecule through the low bundle); B also with the offset | A 0.415, B 0.427 |
+| final A | two groups of listwise neural rankers (four-group blend) | pending |
 
 Differences below about 0.02 are within the noise of the public leaderboard (about 124 molecules).
 
 ## Tried and not used
 
-None of these entered the submissions:
+None of these entered the submissions (unless noted):
 
 - contrastive spectrum–structure embeddings;
-- a neural listwise ranker (better on CV overall, worse on timsTOF natural products);
+- a neural listwise ranker on its own (better on CV overall, worse on timsTOF natural products; since 2026-11-19 two groups of
+  them are blend members of submission A, above);
 - MassSpecGym-trained rerankers (ICEBERG / GLACIER);
 - two-edit and de novo generation;
 - seed averaging of forward models (helps classes 2–3, costs the natural-product class-1 examples);

@@ -21,6 +21,9 @@ folder. Parts:
               without its answer rows) as one batch on both sides, the answer's rank under the CV's tie rule (score desc, source, id);
               and the EM / offset of the production code fed with the CV's out-of-fold classifier outputs, fold prior and cross-fitted
               reference, against the CV simulation's stored per-batch pi-hat and offset (--simulation).
+  cv-groups   the production blend of any ranker groups (ranker_scores on stand-ins returning each member's stored out-of-fold score; members
+              in oof.parquet runs or train_c_rankers.py / train_nn_rankers.py runs with oof_f<k>.npy), the CV's veto set, every view instance
+              ranked with the CV's tie rule, against a stored construction's ranks (--expected <ranks parquet>:<column>)
   cv-off      the shift switched off: the production blend (ranker.inference.ranker_scores on the two groups' stored out-of-fold scores,
               the CV's veto set) gives every low-branch view instance the stored construction's answer rank (--check-low); the scores are
               written to <out>/cv_off_scores.npy so that runs of two code versions can be compared bit for bit (--compare-scores).
@@ -242,6 +245,9 @@ def cv_answer_ranks(lq, src, ids, ans, score):
 
 def part_cv_batches(args, ref_mod):
     R, qt = load_cv(args.train_dir)
+    target_all = np.load(args.target_scores, mmap_mode="r") if args.target_scores else None
+    if target_all is not None and len(target_all) != len(R["score"]):
+        raise SystemExit("--target-scores is not aligned with the training run's rows")
     ref_est = ref_mod.Estimator(args.reference_estimator)
     sim = np.load(args.simulation) if args.simulation else None
     probs = pd.read_parquet(Path(args.train_dir) / "probs.parquet")
@@ -266,9 +272,12 @@ def part_cv_batches(args, ref_mod):
                 ref_feats = ref_est.features(cands, queries)
                 ref_pi, _ = ref_est.estimate(ref_feats)
                 rec["formulas"] = {}
+                target = None if target_all is None else target_all[idx]
                 for formula in FORMULAS:
                     est, _ = production(args.bundle, formula)
-                    adjusted, info = est.apply(lq, src, score, queries, veto)
+                    if target is not None:
+                        est.shift_T = args.target_T
+                    adjusted, info = est.apply(lq, src, score, queries, veto, target=target)
                     pi = np.array(list(info["pi_hat"].values()))
                     ref = reference_offsets(ref_est, ref_pi, formula)
                     if ref is None:
@@ -280,7 +289,10 @@ def part_cv_batches(args, ref_mod):
                     first = {}
                     for q_, r_ in zip(lq[ans], prod_ranks[ans]):
                         first[int(q_)] = min(first.get(int(q_), 1 << 30), int(r_))
-                    theirs = cv_answer_ranks(lq, src, ids, ans, reference_adjust(ref_est, score, src, ref_o, ref_pc))
+                    if target is None:
+                        theirs = cv_answer_ranks(lq, src, ids, ans, reference_adjust(ref_est, score, src, ref_o, ref_pc))
+                    else:   # the offset onto the other score in its own temperature (the reference's adjust formula with T')
+                        theirs = cv_answer_ranks(lq, src, ids, ans, target + args.target_T * (ref_o * (src == 2) + ref_pc * (src == 1)))
                     top = lambda d: {q_: r_ for q_, r_ in d.items() if r_ <= TOP_K}   # noqa: E731
                     rec["formulas"][formula] = {"pi_hat_max_abs_diff": float(np.abs(pi - ref_pi).max()), "o_gen": info["o_gen"], "o_gen_ref": ref_o,
                                                 "o_gen_equal": bool(info["o_gen"] == ref_o and (ref_raw is None or info["o_gen_raw"] == ref_raw)
@@ -315,6 +327,55 @@ class _Stored:
 
     def predict(self, x):   # float64, as LightGBM's Booster.predict
         return self.scores[np.asarray(x, np.int64)[:, 0]].astype(np.float64)
+
+
+def member_scores(run, frame):
+    """A member's stored out-of-fold score of every template row (oof.parquet in the template's rows, or oof_f<k>.npy by fold)."""
+    run = Path(run)
+    if (run / "oof.parquet").is_file():
+        t = pq.read_table(run / "oof.parquet", columns=["qidx", "source", "id", "m3"])
+        for c in ("qidx", "source", "id"):
+            if not np.array_equal(t[c].to_numpy(), frame[c].to_numpy()):
+                raise SystemExit(f"{run}: {c} differs from the template rows")
+        return t["m3"].to_numpy()
+    fold = frame.fold.to_numpy()
+    out = np.zeros(len(frame), np.float32)
+    for k in range(5):
+        part = np.load(run / f"oof_f{k}.npy")
+        if len(part) != int((fold == k).sum()):
+            raise SystemExit(f"{run}: fold {k} has {len(part):,} scores")
+        out[fold == k] = part
+    return out
+
+
+def part_cv_groups(args):
+    from casmi.ranker.inference import ranker_scores
+    groups = [[r for r in g.split(",") if r] for g in args.groups.split(";")]
+    weights = [float(w) for w in args.weights.split(",")]
+    template = Path(groups[0][0])
+    frame = pq.read_table(template / "oof.parquet", columns=["qidx", "qidx_base", "source", "id", "fold", "is_answer"]).to_pandas()
+    features = pd.DataFrame({"qidx": frame.qidx.to_numpy(), "row": np.arange(len(frame))})
+    model = {"groups": [[_Stored(member_scores(r, frame)) for r in g] for g in groups], "weights": weights}
+    scores = ranker_scores(model, features, ["row"])
+    del model
+    pen = pd.read_parquet(Path(args.veto) / "scores.parquet")
+    pen = pen[pen.neg_penalty < 0]
+    vetoed = pd.Index((pen.qidx.to_numpy(np.int64) << 26) | (pen.source.to_numpy(np.int64) << 24) | pen.id.to_numpy(np.int64))
+    hit = vetoed.get_indexer((frame.qidx_base.to_numpy(np.int64) << 26) | (frame.source.to_numpy(np.int64) << 24) | frame.id.to_numpy(np.int64)) >= 0
+    scores = np.where(hit, scores - 1e6, scores)
+    lq, src, ids, ans = frame.qidx.to_numpy(), frame.source.to_numpy(), frame.id.to_numpy(), frame.is_answer.to_numpy(bool)
+    ranks = order_ranks(lq, scores, np.zeros(len(lq)), (src.astype(np.int64) << 40) | ids)
+    res = pd.read_parquet(template / "results.parquet", columns=["qidx", "rank_m3"])
+    mine = pd.Series(ranks[ans]).groupby(lq[ans]).min()
+    got = np.where(res.rank_m3.to_numpy() > 0, mine.reindex(res.qidx).fillna(0).to_numpy(np.int64), 0)
+    path, column = args.expected.rsplit(":", 1)
+    expected = pd.read_parquet(path, columns=["qidx", column]).set_index("qidx")[column].reindex(res.qidx).to_numpy()
+    if args.save_scores:
+        np.save(args.save_scores, scores)
+    out = {"groups": groups, "weights": weights, "instances": int(len(res)), "rows": int(len(frame)), "expected": args.expected,
+           "answer_rank_equal": int((got == expected).sum()), "package": str(Path(sys.modules["casmi"].__file__).parent)}
+    log("cv-groups: " + json.dumps({k: v for k, v in out.items() if k != "groups"}))
+    return out
 
 
 def part_cv_off(args):
@@ -374,6 +435,14 @@ def main():
     parser.add_argument("--per-fold", type=int, default=2)
     parser.add_argument("--simulation", help="the CV simulation's per-batch numbers (<world>::pi, <world>::o_raw)")
     parser.add_argument("--compare-scores", help="cv-off: another code version's cv_off_scores.npy")
+    parser.add_argument("--groups", help="cv-groups: the ranker groups' member runs, groups separated by ';', members by ','; the first member "
+                        "is the row template (oof.parquet, results.parquet)")
+    parser.add_argument("--weights", help="cv-groups: the groups' blend weights")
+    parser.add_argument("--veto", default="runs/probes/ref_mismatch_t06", help="cv-groups: the CV's post-hoc veto set")
+    parser.add_argument("--expected", help="cv-groups: <ranks parquet>:<column> of the stored construction")
+    parser.add_argument("--save-scores", help="cv-groups: write the blended scores (every template row) to this .npy")
+    parser.add_argument("--target-scores", help="cv-batches: the full ranking score of the training run's rows (.npy) the offset goes onto")
+    parser.add_argument("--target-T", type=float, help="cv-batches: that score's temperature")
     parser.add_argument("--parts", default="ext,cv-batches,cv-off")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
@@ -386,6 +455,8 @@ def main():
         report["ext"] = part_ext(args, ref_mod)
     if "cv-batches" in parts:
         report["cv_batches"] = part_cv_batches(args, ref_mod)
+    if "cv-groups" in parts:
+        report["cv_groups"] = part_cv_groups(args)
     if "cv-off" in parts:
         report["cv_off"] = part_cv_off(args)
     name = "report_" + "_".join(p.replace("-", "") for p in parts) + ".json"
