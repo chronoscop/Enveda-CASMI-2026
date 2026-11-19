@@ -104,6 +104,33 @@
   "run:repro_x17c",
   "run:widefp_20261118T025503Z"
  ],
+ "bundle:casmi-v3-s3t17c-nn": [
+  "run:ffwd_20261014T060138Z",
+  "run:fwd_20261010T040025Z",
+  "run:fwd_20261011T034525Z",
+  "run:fwdcv_20261020T132042Z",
+  "run:fwdcv_20261020T132042Z_2",
+  "run:fwdcv_20261020T132042Z_3",
+  "run:gen_20261020T034716Z",
+  "run:gen_20261020T084817Z",
+  "run:m1_20261011T042236Z",
+  "run:m2_20261009T031250Z",
+  "run:m2armCfinal_20261106T120016Z",
+  "run:m3_20261025T063530Z",
+  "run:m3_20261025T092355Z",
+  "run:m3_20261025T130019Z",
+  "run:nn_rankers_20261119T121738Z",
+  "run:pcx_20261014T172314Z",
+  "run:prank_20261015T042015Z",
+  "run:probes/hot_c/blend/low_C",
+  "run:probes/hot_c/hot_C_s0",
+  "run:probes/hot_c/hot_C_s1",
+  "run:probes/hot_c/hot_C_s2",
+  "run:probes/ref_mismatch_t06",
+  "run:probes/src_shift/estimator",
+  "run:shift_target_20261119T122930Z",
+  "run:source_shift_20261119T070851Z"
+ ],
  "bundle:casmi-v3-s3t17c-ss": [
   "run:ffwd_20261014T060138Z",
   "run:fwd_20261010T040025Z",
@@ -900,6 +927,13 @@
   "run:pcx_20261014T172314Z",
   "run:refcv_20261012T064806Z"
  ],
+ "run:nn_rankers_20261119T121738Z": [
+  "run:m1_20261011T042236Z",
+  "run:m3_20261025T063530Z",
+  "run:m3_20261025T092355Z",
+  "run:m3_20261025T130019Z",
+  "run:repro_x17c"
+ ],
  "run:pcx_20261011T154602Z": [
   "artifact:pubchem_blocks/8b181373709bfcbe",
   "run:fwd_20261011T091325Z",
@@ -1047,6 +1081,24 @@
   "run:m2_20261011T051116Z",
   "run:pcx_20261014T172314Z"
  ],
+ "run:probes/nn_retest/nets/C_s0": [
+  "run:repro_x17c"
+ ],
+ "run:probes/nn_retest/nets/C_s1": [
+  "run:repro_x17c"
+ ],
+ "run:probes/nn_retest/nets/C_s2": [
+  "run:repro_x17c"
+ ],
+ "run:probes/nn_retest/nets/M2_s0": [
+  "run:repro_x17c"
+ ],
+ "run:probes/nn_retest/nets/M2_s1": [
+  "run:repro_x17c"
+ ],
+ "run:probes/nn_retest/nets/M2_s2": [
+  "run:repro_x17c"
+ ],
  "run:probes/ref_mismatch_t06": [
   "run:m3_20261016T213118Z_3",
   "run:refcv_20261012T064806Z"
@@ -1074,6 +1126,22 @@
   "run:pcx_20261014T172314Z",
   "run:refcv_20261012T064806Z",
   "run:widefp_20261118T025503Z"
+ ],
+ "run:shift_target_20261119T122930Z": [
+  "run:m3_20261025T063530Z",
+  "run:m3_20261025T092355Z",
+  "run:m3_20261025T130019Z",
+  "run:probes/hot_c/hot_C_s0",
+  "run:probes/hot_c/hot_C_s1",
+  "run:probes/hot_c/hot_C_s2",
+  "run:probes/nn_retest/nets/C_s0",
+  "run:probes/nn_retest/nets/C_s1",
+  "run:probes/nn_retest/nets/C_s2",
+  "run:probes/nn_retest/nets/M2_s0",
+  "run:probes/nn_retest/nets/M2_s1",
+  "run:probes/nn_retest/nets/M2_s2",
+  "run:probes/ref_mismatch_t06",
+  "run:source_shift_20261119T070851Z"
  ],
  "run:source_shift_20261119T070851Z": [
   "run:m1_20261011T042236Z",

@@ -1,0 +1,644 @@
+{
+  "format": "casmi-v3",
+  "method": "m3",
+  "search_params": {
+    "tolerance_da": 0.02,
+    "precursor_removal_da": 1.6,
+    "centroid_da": 0.05,
+    "noise_threshold": 0.01,
+    "max_peaks": 0,
+    "entropy_weighting": true
+  },
+  "window_ppm": 10.0,
+  "library_above_precursor_da": 2.0,
+  "assets": {
+    "structures": "122c7d310005d68f",
+    "pool": "5af2c82e445b5e69",
+    "library": "b9625c65ef8c5c80",
+    "search_view": "24760d3f86468714"
+  },
+  "pool_size": 709867,
+  "label_strings": 277566,
+  "git_commit": "76e45d9aea9ac9839d1f3162bbed1bf9e679498a",
+  "git_dirty": false,
+  "created_utc": "2026-11-19T12:31:33+00:00",
+  "analog_params": {
+    "tolerance_da": 0.02,
+    "window_da": 200.0,
+    "min_similarity": 0.05,
+    "spectra_per_query": 2000,
+    "structures_per_bundle": 300,
+    "neutral_loss": true
+  },
+  "score_params": {
+    "p": 1.0,
+    "aggregate": "max",
+    "top_analogs": 300,
+    "fingerprint": "ecfp",
+    "tims_weight": 1.0
+  },
+  "dispatch_rule": {
+    "lo": 0.7,
+    "hi": Infinity,
+    "first": 1
+  },
+  "cv_reference": {
+    "run": "runs/m1_20261011T042236Z",
+    "tag": "top300",
+    "lb_hat": null,
+    "lb_hat_range": null,
+    "rules_per_fold": {
+      "0": {
+        "lo": 0.7,
+        "hi": Infinity,
+        "first": 1
+      },
+      "1": {
+        "lo": 0.7,
+        "hi": Infinity,
+        "first": 1
+      },
+      "2": {
+        "lo": 0.7,
+        "hi": Infinity,
+        "first": 1
+      },
+      "3": {
+        "lo": 0.7,
+        "hi": Infinity,
+        "first": 1
+      },
+      "4": {
+        "lo": 0.7,
+        "hi": Infinity,
+        "first": 1
+      }
+    },
+    "stage1_git_commit": "7c4df60d4b018b7f92c7f85be8e9233b538f16fd",
+    "stage1_git_dirty": false,
+    "m3_lb_hat": 0.2869,
+    "m3_lb_hat_range": [
+      0.2124,
+      0.3612
+    ],
+    "m3_lb_hat_pc": {
+      "0.064": 0.3341,
+      "0.191": 0.4277,
+      "0.382": 0.5686
+    }
+  },
+  "list2_mode": "mix",
+  "m2": {
+    "weights": "m2_final.pt",
+    "train_params": {
+      "hidden": 1024,
+      "layers": 4,
+      "dropout": 0.1,
+      "lr": 0.0003,
+      "weight_decay": 0.0001,
+      "batch_size": 512,
+      "max_epochs": 20,
+      "patience": 100,
+      "warmup_steps": 2000,
+      "seed": 0,
+      "arch": "transformer",
+      "d_model": 256,
+      "heads": 8,
+      "n_freq": 32,
+      "max_peaks": 64
+    },
+    "feature_params": {
+      "floor": 0.01,
+      "offset": 0.2,
+      "n_fragment_bins": 1500,
+      "n_loss_bins": 1000,
+      "min_loss": 1.0,
+      "transform": "sqrt"
+    },
+    "run": "runs/m2_20261009T031250Z",
+    "final_best": {
+      "epoch": 17,
+      "train_loss": 0.05339973581841739,
+      "lr": 7.34152255572697e-06,
+      "seconds": 222.1,
+      "mrr": 0.500718651704087,
+      "n": 3800,
+      "mrr_coconut": 0.3792031813884079,
+      "mrr_other": 0.5639066962682402,
+      "selection": 0.47155493882832406
+    }
+  },
+  "m2c": {
+    "weights": "c_final.pt",
+    "selected": "c_selected.npy",
+    "pool_taut": "c_pool_taut.parquet",
+    "n_bits": 10146,
+    "groups": [
+      "blend"
+    ],
+    "precision": "bf16",
+    "run": "runs/m2armCfinal_20261106T120016Z",
+    "selection": "frequency in [0.005, 0.995] over the 256,527 unique structures of the final model's training rows (all usable rows outside the dev components; no CV mask)",
+    "steps": 25000,
+    "rankers": {
+      "blend": [
+        "runs/probes/hot_c/hot_C_s0",
+        "runs/probes/hot_c/hot_C_s1",
+        "runs/probes/hot_c/hot_C_s2"
+      ]
+    },
+    "sha256": {
+      "c_final.pt": "66c23a149ba92eb31f9c6fc78c77a4f7fcc6afbfe3a180f1a8f9bf3bcba8bf4b",
+      "c_selected.npy": "829226aa86d1db0c9ca9140f21142c9105997ecc6c86727ead2ea1c74b77bacf",
+      "c_pool_taut.parquet": "e6115ebc188b2e7f497ff7017a6e8c3085defd629ba016873f6294c03160e2c8"
+    }
+  },
+  "m3": {
+    "model": "m3_model.txt",
+    "models": [
+      "m3_model.txt",
+      "m3_model_1.txt",
+      "m3_model_2.txt"
+    ],
+    "runs": [
+      "runs/m3_20261025T063530Z",
+      "runs/m3_20261025T092355Z",
+      "runs/m3_20261025T130019Z"
+    ],
+    "blend": {
+      "models": [
+        "m3_blend_0.txt",
+        "m3_blend_1.txt",
+        "m3_blend_2.txt"
+      ],
+      "runs": [
+        "runs/probes/hot_c/hot_C_s0",
+        "runs/probes/hot_c/hot_C_s1",
+        "runs/probes/hot_c/hot_C_s2"
+      ],
+      "weight": 0.5
+    },
+    "nets": {
+      "groups": [
+        {
+          "name": "net_m2",
+          "table": "m2",
+          "models": [
+            "nn_m2_s0.pt",
+            "nn_m2_s1.pt",
+            "nn_m2_s2.pt"
+          ],
+          "runs": [
+            "runs/nn_rankers_20261119T121738Z/M2_s0",
+            "runs/nn_rankers_20261119T121738Z/M2_s1",
+            "runs/nn_rankers_20261119T121738Z/M2_s2"
+          ]
+        },
+        {
+          "name": "net_c",
+          "table": "c",
+          "models": [
+            "nn_c_s0.pt",
+            "nn_c_s1.pt",
+            "nn_c_s2.pt"
+          ],
+          "runs": [
+            "runs/nn_rankers_20261119T121738Z/C_s0",
+            "runs/nn_rankers_20261119T121738Z/C_s1",
+            "runs/nn_rankers_20261119T121738Z/C_s2"
+          ]
+        }
+      ],
+      "weights": [
+        0.25,
+        0.25,
+        0.25,
+        0.25
+      ],
+      "sha256": {
+        "nn_m2_s0.pt": "ad0a2c3d911c415e66a7c2a60150ba8e42ca67c2f7e6ccbcf30b9539c1359a6f",
+        "nn_m2_s1.pt": "1f7a68c5a1c93bb76713bad466bf10461d991eace18b060e1e317a71b0a0b067",
+        "nn_m2_s2.pt": "3ff792d29fd4bd997aa8342cccdf5062bd3c1f0587f52df985dd0e30ecd062d1",
+        "nn_c_s0.pt": "616df0286a48d965c30e535bf00b886cc6ab0abcab05b937825a41b9b6e06835",
+        "nn_c_s1.pt": "388d4a65b978e4788484905925a9ea7c3b2f6ea16e1b2d902949ac4d873829a2",
+        "nn_c_s2.pt": "290f53013e52b7669aa4cbdf18f5bd400e58b70d1eee0a79e8655bf0edf222cd"
+      }
+    },
+    "features": [
+      "s_lib",
+      "in_lib",
+      "lib_gap",
+      "lib_rank",
+      "g",
+      "g_gap",
+      "g_rank",
+      "m2",
+      "m2_gap",
+      "m2_rank",
+      "m2_z",
+      "mass_ppm",
+      "mass_rank",
+      "formula_rank",
+      "formula_size",
+      "heavy_atoms",
+      "q_s_star",
+      "q_top_analog",
+      "q_n_candidates",
+      "q_n_spectra",
+      "q_mass",
+      "pubchem",
+      "g_gap_src",
+      "g_rank_src",
+      "m2_gap_src",
+      "m2_rank_src",
+      "generated",
+      "gen_sim",
+      "gen_rank",
+      "gen_edit",
+      "fwd_ll",
+      "fwd_cos",
+      "fwd_gap",
+      "fwd_rank",
+      "fwd_gap_src",
+      "fwd_rank_src",
+      "gfwd_ll",
+      "gfwd_cos",
+      "gfwd_gap",
+      "gfwd_rank",
+      "gfwd_gap_src",
+      "gfwd_rank_src",
+      "ffwd_ll",
+      "ffwd_cos",
+      "ffwd_gap",
+      "ffwd_rank",
+      "ffwd_gap_src",
+      "ffwd_rank_src",
+      "pop_syn",
+      "pop_pmid",
+      "pop_gap",
+      "pop_rank",
+      "pop_rank_src",
+      "pop_src",
+      "pop_vbio",
+      "pop_vend",
+      "pop_lit",
+      "pop_db",
+      "pop_scr",
+      "sp_np",
+      "sp_np_rank",
+      "sp_np_gap",
+      "msf_expl",
+      "msf_npk",
+      "msf_gap",
+      "msf_rank",
+      "msf_rank_src",
+      "ref_cross",
+      "ref_n_cross",
+      "ref_cross_gap",
+      "fam_parents",
+      "fam_rank",
+      "fam_gap"
+    ],
+    "x3": true,
+    "ref_mismatch": 0.0,
+    "posthoc_veto": 0.6,
+    "run": "runs/m3_20261025T063530Z",
+    "best_iterations": {
+      "0": 872,
+      "1": 748,
+      "2": 1057,
+      "3": 1104,
+      "4": 1371,
+      "final": 1074
+    }
+  },
+  "source_shift": {
+    "classifiers": [
+      "source_shift_fold0.txt",
+      "source_shift_fold1.txt",
+      "source_shift_fold2.txt",
+      "source_shift_fold3.txt",
+      "source_shift_fold4.txt"
+    ],
+    "sha256": {
+      "source_shift_fold0.txt": "72ed069e3089517a2c3dd01eced301b974821c66a1730c370b13a7f21cf3a087",
+      "source_shift_fold1.txt": "90117788df7328b5352a72c5255c1e84a09bf87bd8b93c95bfdc6f522ba545f9",
+      "source_shift_fold2.txt": "70f61dce2dca84965cbe304fad51f55f57daafa79ca5039f48064290309b2160",
+      "source_shift_fold3.txt": "3a293d94a6b5bd8ab124953c9de7738c503654815cb60170e97ccd59bfec9ade",
+      "source_shift_fold4.txt": "5518eba19a3a40d2a19497a85e17a4f20a69de33b30801fa1f72edd3134c12b1"
+    },
+    "T": 0.6878599123088079,
+    "prior": [
+      0.2607894254960573,
+      0.2424715180544954,
+      0.16035277094011485,
+      0.33638628550933236
+    ],
+    "reference": [
+      0.2836157534837147,
+      0.1929275273074825,
+      0.13176867677337242,
+      0.39168804243543026
+    ],
+    "formula": "G1",
+    "reference_log": -1.285510613025746,
+    "lambda": 1.0,
+    "clip": [
+      -3.0,
+      0.5
+    ],
+    "em": {
+      "iters": 1000,
+      "tol": 1e-07
+    },
+    "features": [
+      "p_pool",
+      "p_pc",
+      "p_gen",
+      "max_pool",
+      "max_pc",
+      "max_gen",
+      "n_pool",
+      "n_pc",
+      "n_gen",
+      "top",
+      "p1",
+      "entropy",
+      "s_star",
+      "top_analog_sim",
+      "n_spectra",
+      "mass"
+    ],
+    "gate": 0.8,
+    "batch_s_star_below": 0.8,
+    "batch": "the molecules with s* < 0.8 (missing s* counts as below) among those the branch ranks, as one batch",
+    "estimator": "runs/source_shift_20261119T070851Z/estimator",
+    "construction": {
+      "hot_runs": [
+        "runs/m3_20261025T063530Z",
+        "runs/m3_20261025T092355Z",
+        "runs/m3_20261025T130019Z"
+      ],
+      "c_runs": [
+        "runs/probes/hot_c/hot_C_s0",
+        "runs/probes/hot_c/hot_C_s1",
+        "runs/probes/hot_c/hot_C_s2"
+      ],
+      "weight": 0.5,
+      "veto": "runs/probes/ref_mismatch_t06",
+      "gate": 0.8,
+      "check_low": "runs/probes/hot_c/blend/low_C",
+      "m1_run": "runs/m1_20261011T042236Z"
+    },
+    "estimator_lineage": {
+      "script": "scripts/train_source_shift.py",
+      "git_commit": "9934cff4574c72523b14891ee9968fa93f80c016",
+      "git_dirty": false,
+      "argv": [
+        "--hot-runs",
+        "runs/m3_20261025T063530Z,runs/m3_20261025T092355Z,runs/m3_20261025T130019Z",
+        "--c-runs",
+        "runs/probes/hot_c/hot_C_s0,runs/probes/hot_c/hot_C_s1,runs/probes/hot_c/hot_C_s2",
+        "--veto",
+        "runs/probes/ref_mismatch_t06",
+        "--m1-run",
+        "runs/m1_20261011T042236Z",
+        "--check-low",
+        "runs/probes/hot_c/blend/low_C",
+        "--threads",
+        "8",
+        "--out",
+        "runs/source_shift_20261119T070851Z",
+        "--compare",
+        "runs/probes/src_shift/estimator/A2"
+      ],
+      "data": "train.parquet only: out-of-fold scores of rankers trained on it (candidates from the pool, PubChem and generated structures); no external spectra, no NIST"
+    },
+    "estimate": {
+      "groups": [
+        0,
+        1
+      ],
+      "weights": [
+        0.5,
+        0.5
+      ]
+    },
+    "shift_temperature": 0.5099175975748703,
+    "shift_temperature_run": "runs/shift_target_20261119T122930Z"
+  },
+  "structure_prior": {
+    "model": "np_model.pkl",
+    "sha256": "e0fac0ff02fccf8969a664bce7ee0188d69c7233bcd0dff21e6a8e04fddc3aba"
+  },
+  "pubchem": {
+    "index_key": "8b181373709bfcbe",
+    "sha256": {
+      "mass.npy": "cadf23acc58ca0733181e8c33367c3200bf4a76aeebea8cdb6c9bd6c1803e641",
+      "cid.npy": "2e7103a37ae410a060f8a80e07b3a82e4fe8f6048d95034f45042d58f70ffe80",
+      "blocks.bin": "cb909e64df5e65ee936cd9449d0883fc887c73aa5a2f58d1a8688e5f7c683b08",
+      "block_offsets.npy": "47c5448f7280a0505107f879261ddc7e8942644cec1cbf9d0b67c207074296e4"
+    },
+    "compounds": 107070105,
+    "cv_run": "runs/pcx_20261014T172314Z",
+    "channel": {
+      "k_m2": 100,
+      "k_g": 100,
+      "ppm": 10.0,
+      "max_window": 50000,
+      "k_f": 50,
+      "forward_max": 5000,
+      "k_p": 50
+    },
+    "index_popularity": {
+      "file": "index_counts.npy",
+      "sha256": "b4f0c46ba111d32fc66b5cd2e9399859c353813c03c2cf1d858f364240a85a63"
+    }
+  },
+  "popularity": {
+    "key": "c1d1429c293bbf9a",
+    "structures": 105880815,
+    "sha256": {
+      "keys.npy": "bceed8ac8a8e6f1f51bfaa96084dcc0c1076f6303c9df4ebb232bd7eb982099f",
+      "counts.npy": "ff7f2cff738f3f1147c6919b0a1ff14ae1f73e2d0d5e0443582c28095bd712fe"
+    }
+  },
+  "popularity_split": {
+    "key": "9e71507dfb34b1e4",
+    "sha256": {
+      "counts.npy": "b61049acead96e59c31a5e71d444e8a21ad2a1a849106e087d8bc5fad3e15296",
+      "manifest.json": "3adee61567d0b7f7614a89e4b16132ebd4c5d545a46dd2ad13794b65e7bb75a7"
+    }
+  },
+  "generated": {
+    "cv_run": "runs/gen_20261020T084817Z",
+    "channel": {
+      "top_analogs": 20,
+      "ppm": 10.0,
+      "top_parents": 300,
+      "edit_set": 3,
+      "stereo_free": true,
+      "product_budget": 20000,
+      "canon_top": 500,
+      "prune_top": 350
+    },
+    "parents": {
+      "model": "parent_ranker.txt",
+      "top": 300,
+      "run": "runs/prank_20261015T042015Z",
+      "sha256": "96b7dd1237683d160a49adf3e48dbb482d73e51cfb4e12f6fbd41c7fb740604a",
+      "round": null
+    },
+    "count_known": true,
+    "prerank": {
+      "model": "prerank.txt",
+      "top": 350,
+      "run": "runs/gen_20261020T034716Z",
+      "sha256": "73022d786a3f37af5f0f794283c52dfcd4bca4fa7b1153f39460cb8b80202e56"
+    }
+  },
+  "forward": {
+    "weights": "forward_best.pt",
+    "vocab": "forward_vocab.npz",
+    "config": "forward_config.json",
+    "run": "runs/fwd_20261010T040025Z",
+    "cv_run": "runs/fwdcv_20261020T132042Z",
+    "scorer": {}
+  },
+  "forward2": {
+    "weights": "forward2_best.pt",
+    "vocab": "forward2_vocab.npz",
+    "config": "forward2_config.json",
+    "run": "runs/fwd_20261011T034525Z",
+    "cv_run": "runs/fwdcv_20261020T132042Z_2",
+    "scorer": {}
+  },
+  "forward3": {
+    "weights": "forward3_best.pt",
+    "config": "forward3_config.json",
+    "kind": "fragfwd",
+    "run": "runs/ffwd_20261014T060138Z",
+    "cv_run": "runs/fwdcv_20261020T132042Z_3",
+    "scorer": {}
+  },
+  "lineage": {
+    "summary": "casmi-v3-s3t17c-ssf (final A, ungated, G1 offset on s* < 0.8) with two more ranker groups: three listwise neural rankers on the M2 table (net_m2) and three on model C's M2 family (net_c). The four groups (tuned hot LightGBM, hot-C LightGBM, net_m2, net_c) are blended 0.25 each (query z of each group's seed mean), veto as before. The source-shift estimator is unchanged and still reads the two LightGBM groups' 0.5 / 0.5 blend (estimate groups 0, 1), the score it was trained on; its offset goes onto the four-group score in that score's own temperature T' = 0.5099175975748703.",
+    "export": "python scripts/export_bundle.py outputs/bundles/casmi-v3-s3t17c-nn --m3-run runs/m3_20261025T063530Z --m3-extra runs/m3_20261025T092355Z,runs/m3_20261025T130019Z --m3-blend runs/probes/hot_c/hot_C_s0,runs/probes/hot_c/hot_C_s1,runs/probes/hot_c/hot_C_s2 --m3-blend-weight 0.5 --c-model runs/m2armCfinal_20261106T120016Z --c-groups blend --m1-run runs/m1_20261011T042236Z --m1-tag top300 --m2-run runs/m2_20261009T031250Z --forward-final runs/fwd_20261010T040025Z --forward2-final runs/fwd_20261011T034525Z --forward3-final runs/ffwd_20261014T060138Z --posthoc-veto 0.6 --source-shift runs/source_shift_20261119T070851Z/estimator --source-shift-formula G1 --source-shift-batch-below 0.8 --nets-m2 runs/nn_rankers_20261119T121738Z/M2_s0,runs/nn_rankers_20261119T121738Z/M2_s1,runs/nn_rankers_20261119T121738Z/M2_s2 --nets-c runs/nn_rankers_20261119T121738Z/C_s0,runs/nn_rankers_20261119T121738Z/C_s1,runs/nn_rankers_20261119T121738Z/C_s2 --group-weights 0.25,0.25,0.25,0.25 --source-shift-target-temperature runs/shift_target_20261119T122930Z (git commit 76e45d9, clean)",
+    "compared": "against casmi-v3-s3t17c-ssf, file by file: 30 files byte-identical (every file of that bundle); new: nn_m2_s0..2.pt, nn_c_s0..2.pt; casmi_bundle.json differs in m3.nets, source_shift.estimate, source_shift.shift_temperature, source_shift.shift_temperature_run, the git commit and the creation time.",
+    "files": {
+      "nn_m2_s0.pt": {
+        "sha256": "ad0a2c3d911c415e66a7c2a60150ba8e42ca67c2f7e6ccbcf30b9539c1359a6f",
+        "copied_from": "runs/nn_rankers_20261119T121738Z/M2_s0/final.pt",
+        "made_by": "python scripts/train_nn_rankers.py --table M2 --seeds 0,1,2 --folds \"\" --final --hot-runs runs/m3_20261025T063530Z,runs/m3_20261025T092355Z,runs/m3_20261025T130019Z --m1-run runs/m1_20261011T042236Z --base-dumps runs/repro_x17c/base_f{0..4}/inputs.parquet --c-dumps runs/repro_x17c/C_f{0..4}/inputs.parquet --check-weights runs/probes/hot_c/hot_C_s0/weights.parquet --out-root runs/nn_rankers_20261119T121738Z (git commit cda77da, clean)",
+        "parameters": "casmi.ranker.nn.Scorer (global inputs): 146 inputs (73 features as normal scores of their training quantiles, a 2M-row sample; their differences to the list's best; 0 missing flags) -> 512 -> 256 -> 1, SiLU, dropout 0.1; listwise softmax loss weighted by the hot query weights (w_hot); AdamW lr 0.001, cosine schedule, 8 epochs, 128 queries per batch; seed 0; the best epoch on the nested dev split (epoch 5, dev weighted MRR@25 0.7996); the M2 table",
+        "data": "train.parquet only (the CV ranker inputs of the training data; no external spectra, no NIST)"
+      },
+      "nn_m2_s1.pt": {
+        "sha256": "1f7a68c5a1c93bb76713bad466bf10461d991eace18b060e1e317a71b0a0b067",
+        "copied_from": "runs/nn_rankers_20261119T121738Z/M2_s1/final.pt",
+        "made_by": "python scripts/train_nn_rankers.py --table M2 --seeds 0,1,2 --folds \"\" --final --hot-runs runs/m3_20261025T063530Z,runs/m3_20261025T092355Z,runs/m3_20261025T130019Z --m1-run runs/m1_20261011T042236Z --base-dumps runs/repro_x17c/base_f{0..4}/inputs.parquet --c-dumps runs/repro_x17c/C_f{0..4}/inputs.parquet --check-weights runs/probes/hot_c/hot_C_s0/weights.parquet --out-root runs/nn_rankers_20261119T121738Z (git commit cda77da, clean)",
+        "parameters": "casmi.ranker.nn.Scorer (global inputs): 146 inputs (73 features as normal scores of their training quantiles, a 2M-row sample; their differences to the list's best; 0 missing flags) -> 512 -> 256 -> 1, SiLU, dropout 0.1; listwise softmax loss weighted by the hot query weights (w_hot); AdamW lr 0.001, cosine schedule, 8 epochs, 128 queries per batch; seed 1; the best epoch on the nested dev split (epoch 5, dev weighted MRR@25 0.7996); the M2 table",
+        "data": "train.parquet only (the CV ranker inputs of the training data; no external spectra, no NIST)"
+      },
+      "nn_m2_s2.pt": {
+        "sha256": "3ff792d29fd4bd997aa8342cccdf5062bd3c1f0587f52df985dd0e30ecd062d1",
+        "copied_from": "runs/nn_rankers_20261119T121738Z/M2_s2/final.pt",
+        "made_by": "python scripts/train_nn_rankers.py --table M2 --seeds 0,1,2 --folds \"\" --final --hot-runs runs/m3_20261025T063530Z,runs/m3_20261025T092355Z,runs/m3_20261025T130019Z --m1-run runs/m1_20261011T042236Z --base-dumps runs/repro_x17c/base_f{0..4}/inputs.parquet --c-dumps runs/repro_x17c/C_f{0..4}/inputs.parquet --check-weights runs/probes/hot_c/hot_C_s0/weights.parquet --out-root runs/nn_rankers_20261119T121738Z (git commit cda77da, clean)",
+        "parameters": "casmi.ranker.nn.Scorer (global inputs): 146 inputs (73 features as normal scores of their training quantiles, a 2M-row sample; their differences to the list's best; 0 missing flags) -> 512 -> 256 -> 1, SiLU, dropout 0.1; listwise softmax loss weighted by the hot query weights (w_hot); AdamW lr 0.001, cosine schedule, 8 epochs, 128 queries per batch; seed 2; the best epoch on the nested dev split (epoch 7, dev weighted MRR@25 0.7984); the M2 table",
+        "data": "train.parquet only (the CV ranker inputs of the training data; no external spectra, no NIST)"
+      },
+      "nn_c_s0.pt": {
+        "sha256": "616df0286a48d965c30e535bf00b886cc6ab0abcab05b937825a41b9b6e06835",
+        "copied_from": "runs/nn_rankers_20261119T121738Z/C_s0/final.pt",
+        "made_by": "python scripts/train_nn_rankers.py --table C --seeds 0,1,2 --folds \"\" --final --hot-runs runs/m3_20261025T063530Z,runs/m3_20261025T092355Z,runs/m3_20261025T130019Z --m1-run runs/m1_20261011T042236Z --base-dumps runs/repro_x17c/base_f{0..4}/inputs.parquet --c-dumps runs/repro_x17c/C_f{0..4}/inputs.parquet --check-weights runs/probes/hot_c/hot_C_s0/weights.parquet --out-root runs/nn_rankers_20261119T121738Z (git commit cda77da, clean)",
+        "parameters": "casmi.ranker.nn.Scorer (global inputs): 146 inputs (73 features as normal scores of their training quantiles, a 2M-row sample; their differences to the list's best; 0 missing flags) -> 512 -> 256 -> 1, SiLU, dropout 0.1; listwise softmax loss weighted by the hot query weights (w_hot); AdamW lr 0.001, cosine schedule, 8 epochs, 128 queries per batch; seed 0; the best epoch on the nested dev split (epoch 7, dev weighted MRR@25 0.8070); the C table (model C fold models M2 family)",
+        "data": "train.parquet only (the CV ranker inputs of the training data; no external spectra, no NIST)"
+      },
+      "nn_c_s1.pt": {
+        "sha256": "388d4a65b978e4788484905925a9ea7c3b2f6ea16e1b2d902949ac4d873829a2",
+        "copied_from": "runs/nn_rankers_20261119T121738Z/C_s1/final.pt",
+        "made_by": "python scripts/train_nn_rankers.py --table C --seeds 0,1,2 --folds \"\" --final --hot-runs runs/m3_20261025T063530Z,runs/m3_20261025T092355Z,runs/m3_20261025T130019Z --m1-run runs/m1_20261011T042236Z --base-dumps runs/repro_x17c/base_f{0..4}/inputs.parquet --c-dumps runs/repro_x17c/C_f{0..4}/inputs.parquet --check-weights runs/probes/hot_c/hot_C_s0/weights.parquet --out-root runs/nn_rankers_20261119T121738Z (git commit cda77da, clean)",
+        "parameters": "casmi.ranker.nn.Scorer (global inputs): 146 inputs (73 features as normal scores of their training quantiles, a 2M-row sample; their differences to the list's best; 0 missing flags) -> 512 -> 256 -> 1, SiLU, dropout 0.1; listwise softmax loss weighted by the hot query weights (w_hot); AdamW lr 0.001, cosine schedule, 8 epochs, 128 queries per batch; seed 1; the best epoch on the nested dev split (epoch 7, dev weighted MRR@25 0.8046); the C table (model C fold models M2 family)",
+        "data": "train.parquet only (the CV ranker inputs of the training data; no external spectra, no NIST)"
+      },
+      "nn_c_s2.pt": {
+        "sha256": "290f53013e52b7669aa4cbdf18f5bd400e58b70d1eee0a79e8655bf0edf222cd",
+        "copied_from": "runs/nn_rankers_20261119T121738Z/C_s2/final.pt",
+        "made_by": "python scripts/train_nn_rankers.py --table C --seeds 0,1,2 --folds \"\" --final --hot-runs runs/m3_20261025T063530Z,runs/m3_20261025T092355Z,runs/m3_20261025T130019Z --m1-run runs/m1_20261011T042236Z --base-dumps runs/repro_x17c/base_f{0..4}/inputs.parquet --c-dumps runs/repro_x17c/C_f{0..4}/inputs.parquet --check-weights runs/probes/hot_c/hot_C_s0/weights.parquet --out-root runs/nn_rankers_20261119T121738Z (git commit cda77da, clean)",
+        "parameters": "casmi.ranker.nn.Scorer (global inputs): 146 inputs (73 features as normal scores of their training quantiles, a 2M-row sample; their differences to the list's best; 0 missing flags) -> 512 -> 256 -> 1, SiLU, dropout 0.1; listwise softmax loss weighted by the hot query weights (w_hot); AdamW lr 0.001, cosine schedule, 8 epochs, 128 queries per batch; seed 2; the best epoch on the nested dev split (epoch 7, dev weighted MRR@25 0.8057); the C table (model C fold models M2 family)",
+        "data": "train.parquet only (the CV ranker inputs of the training data; no external spectra, no NIST)"
+      }
+    },
+    "estimator": {
+      "run": "runs/source_shift_20261119T070851Z",
+      "T_fold": [
+        0.6918309709189367,
+        0.6918309709189367,
+        0.6878599123088079,
+        0.6878599123088079,
+        0.6878599123088079
+      ],
+      "T_all": 0.6878599123088079,
+      "prior": [
+        0.2607894254960573,
+        0.2424715180544954,
+        0.16035277094011485,
+        0.33638628550933236
+      ],
+      "reference": [
+        0.2836157534837147,
+        0.1929275273074825,
+        0.13176867677337242,
+        0.39168804243543026
+      ],
+      "reference_log_G1": -1.285510613025746,
+      "reproduction": "byte-identical to the estimator validated on the CV and the external set (five classifier files; T, priors, reference)",
+      "target_temperature": {
+        "run": "runs/shift_target_20261119T122930Z",
+        "T_fold": [
+          0.512861383991365,
+          0.5099175975748703,
+          0.5069907082747046,
+          0.5069907082747046,
+          0.5069907082747046
+        ],
+        "T_all": 0.5099175975748703,
+        "mean_ll_all": -1.1176071732838848,
+        "n_fit": 59631,
+        "made_by": "python scripts/fit_target_temperature.py (git commit 76e45d9, clean)",
+        "groups": [
+          [
+            "runs/m3_20261025T063530Z",
+            "runs/m3_20261025T092355Z",
+            "runs/m3_20261025T130019Z"
+          ],
+          [
+            "runs/probes/hot_c/hot_C_s0",
+            "runs/probes/hot_c/hot_C_s1",
+            "runs/probes/hot_c/hot_C_s2"
+          ],
+          [
+            "runs/probes/nn_retest/nets/M2_s0",
+            "runs/probes/nn_retest/nets/M2_s1",
+            "runs/probes/nn_retest/nets/M2_s2"
+          ],
+          [
+            "runs/probes/nn_retest/nets/C_s0",
+            "runs/probes/nn_retest/nets/C_s1",
+            "runs/probes/nn_retest/nets/C_s2"
+          ]
+        ],
+        "weights": [
+          0.25,
+          0.25,
+          0.25,
+          0.25
+        ],
+        "check": "answer ranks equal to the registered construction on 93,348 of 93,348 view instances",
+        "reproduction": "T_all and T per fold equal to the registered value (runs/probes/z1/T_A_new.json) bit for bit"
+      }
+    },
+    "selection": "Z1 (registered 2026-11-19 11:20 before any reading): final A = four groups at 0.25, G1 not retrained, T' fitted on the out-of-fold scores. R1 (pair with B, 60 worlds): worst +0.0003, uniform +0.0015 (+0.0007..+0.0023); R2 (kappa 0, 15 worlds) +0.0012 (+0.0006..+0.0020); R3: A_np +0.0059..+0.0069, first-generation examples +0.0052..+0.0071, timsTOF panel +0.0027..+0.0033, B_tims_np +0.0002..+0.0013; R5: G1's gain on the new lists within +-0.0004 of the old; B's network construction failed R3 (B_tims_np -0.0059..-0.0082), so only A changes. R4 (external set v2, 800 molecules): see checked.",
+    "checked": "Equivalence (R6): on the CV, the submission's blend (ranker_scores on stand-ins returning the twelve members' stored out-of-fold scores, the CV veto and tie rule; scripts/check_source_shift.py --parts cv-groups) gave all 93,348 view instances the answer rank of the registered construction, and with the network groups left out all 93,348 the rank of casmi-v3-s3t17c-ssf's construction; with the offset going onto the four-group score (40 CV batches, four formulas, --target-scores, T') production against the probe code: pi-hat difference 0, equal offsets, no answer rank changed. NetRanker.predict_table (the notebook's path) reproduced the training script's own out-of-fold scores of a saved fold model bit for bit (fold 0, seed 0, both tables, 11,498,444 rows each), and the bundle's six networks through ranker_scores (net_c on model C's M2 family) equalled a direct computation bit for bit on 3,000 CV view instances (1,872,534 rows). The tracked training script refitted F2's fold 0 / seed 0 with the same dev curve and best epoch (test-fold scores within 0.0004 / 0.006, score SD about 5); swapped into the construction, no answer rank of fold 0's 18,718 view instances changed. T' recomputed by scripts/fit_target_temperature.py equals the registered value bit for bit. External set v2 (R4, registered lines on point estimates): the bundle on all 800 molecules (three run subsets = three batches, ungated, the offset on the 714 molecules with s* < 0.8), against casmi-v3-s3t17c-ssf's construction rebuilt from the same runs' LightGBM scores (same pi-hat and o_gen): MRR@25 0.6263 -> 0.6324, +0.0061 (95% +0.0010..+0.0115 by molecule, +0.0008..+0.0115 by scaffold; 39 better, 13 worse; line >= 0); timsTOF 486 +0.0057 (-0.0000..+0.0119; line >= 0); the 314 others +0.0067 (-0.0025..+0.0168; line >= -0.003): passed. In those runs the dumped fused, unshifted and final scores equal a rebuild from the raw ranker scores bit for bit, the submission files' top 25 equal the dumped order for 800 of 800 molecules, and the scorer's keys equal the pipeline's on every top-25 row; the deployed construction rebuilt there gives every one of the 800 molecules the RR of the earlier external runs with casmi-v3-s3t17c-ssf's estimator (raw LightGBM scores bitwise equal on 86% of the matched rows, the rest run-to-run noise, p99 0.04). Local smoke (predict.py --smoke 20, 4090): exit 0, 306 s; pi-hat pool 0.942 / PubChem 0.058, o_gen -3, 6,731 generated rows shifted by -3 x T'; the deployed bundle with the same code: 397 of 400 rows equal to the earlier code's smoke (three adjacent near-tie swaps, top candidates 20 / 20). Kaggle kernel version 34 (T4, the image of the earlier versions): COMPLETE, 840 s (version 32 838 s); 395 of 400 rows equal to the local smoke, top candidates 20 / 20, the rest near-tie swaps at ranks 17-25; pi-hat pool 0.943, o_gen -3. Run time: six networks on 250,000 candidate rows take 0.4 s on a 4090 and 13 s on four CPU cores; on the Kaggle smoke the ranking step took 31 s against version 32's 26 s; the full hidden test stays at about 2.9 h on a T4 (9 h limit). Submitted as 58570459 (2026-11-19 16:42:57 UTC), to replace version 32 as final A (the pick is ticked on Kaggle)."
+  }
+}

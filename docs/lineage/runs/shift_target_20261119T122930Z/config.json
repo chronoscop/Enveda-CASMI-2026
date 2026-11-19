@@ -1,0 +1,36 @@
+{
+ "train_dir": "runs/source_shift_20261119T070851Z",
+ "groups": [
+  [
+   "runs/m3_20261025T063530Z",
+   "runs/m3_20261025T092355Z",
+   "runs/m3_20261025T130019Z"
+  ],
+  [
+   "runs/probes/hot_c/hot_C_s0",
+   "runs/probes/hot_c/hot_C_s1",
+   "runs/probes/hot_c/hot_C_s2"
+  ],
+  [
+   "runs/probes/nn_retest/nets/M2_s0",
+   "runs/probes/nn_retest/nets/M2_s1",
+   "runs/probes/nn_retest/nets/M2_s2"
+  ],
+  [
+   "runs/probes/nn_retest/nets/C_s0",
+   "runs/probes/nn_retest/nets/C_s1",
+   "runs/probes/nn_retest/nets/C_s2"
+  ]
+ ],
+ "weights": [
+  0.25,
+  0.25,
+  0.25,
+  0.25
+ ],
+ "veto": "runs/probes/ref_mismatch_t06",
+ "check": "runs/probes/z1/ranks.parquet:rank_A_new",
+ "git_commit": "76e45d9aea9ac9839d1f3162bbed1bf9e679498a",
+ "git_dirty": false,
+ "git_diff_sha256": null
+}
