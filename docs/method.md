@@ -87,6 +87,13 @@ Molecules whose best library similarity s* is at least 0.8 (mostly class 1) go t
 class-1-oriented input set. Every other molecule goes to a "low" bundle with the larger class-3 generation and the tuned
 rankers.
 
+Since 2026-11-19 neither submission routes by s* any more: every molecule goes through the low bundle and the high bundles are
+not run. The route was added on 2026-10-19 to protect the natural-product class-1 examples; re-measured with the current low branches
+on the CV, sending every molecule through the low bundle changed the main cell by +0.0031 (95% interval +0.0012 to +0.0052) for A
+and +0.0046 (+0.0035 to +0.0057) for B, A_np by −0.0004 / −0.0014 and the timsTOF panel by +0.0051 / +0.0087. On the external set,
+the 86 molecules the route sent to the high bundle gained +0.046 (+0.014 to +0.083) for A and +0.058 (+0.021 to +0.100) for B
+through the low bundle.
+
 Whether the hidden test favours well-known molecules ("hot", popularity is informative) or obscure ones ("cold") is
 uncertain, and the public part of the leaderboard looked colder than the whole test. The two final submissions therefore
 lean to opposite sides:
@@ -104,12 +111,12 @@ features, blended 0.5 / 0.5 with the tuned hot rankers. Gated, this improved A's
 the C group alone was +0.0020 (−0.0017 to +0.0056), so here too the gain comes from the blend. The CV table below is the
 construction before these changes.
 
-## Adaptive offset of generated candidates (submission A)
+## Adaptive offset of generated candidates (both submissions)
 
 The low-branch rankers learn from the training views how often each candidate source holds the answer: the pool (training
 structures and COCONUT), PubChem only, or generated. If the hidden test's de novo molecules are rarely one edit away from a pool
 structure, a generated candidate at the top of a list is usually wrong, and nothing in a single query tells the rankers so.
-Submission A (since 2026-11-19) corrects for this at test time, without labels, once over the whole test file. It is a label-shift
+Both submissions (since 2026-11-19) correct for this at test time, without labels, once over the whole test file. It is a label-shift
 correction: when only the shares of the answer sources change, the Bayes-optimal adjustment adds log(test share / training share)
 of a source to every candidate of that source.
 
@@ -120,8 +127,8 @@ of a source to every candidate of that source.
 3. **Where is the answer?** A LightGBM classifier gives four probabilities: the answer is a pool, a PubChem-only or a generated
    candidate, or it is not in the list. The last class is learned from CV queries whose answer row was deleted, which is what an
    unreachable query looks like. Five fold models are averaged.
-4. **The test's mix.** Label-shift EM (Saerens, Latinne and Decaestecker, 2002) over all low-branch molecules of the test file at once
-   gives the estimated shares π̂.
+4. **The test's mix.** Label-shift EM (Saerens, Latinne and Decaestecker, 2002) over all molecules of the test file with s* < 0.8 at
+   once gives the estimated shares π̂ (the estimator was trained and validated on such molecules; the others keep their lists).
 5. **The offset.** o = clip(log(max(π̂_gen, 10⁻⁴) / max(π̂_pool + π̂_PubChem, 10⁻⁴)) − log(r_gen / (r_pool + r_PubChem)), −3, +0.5),
    where r is the estimator's mean output on CV batches with the nominal class mix (log(r_gen / (r_pool + r_PubChem)) = −1.286).
    Every generated candidate's score moves by o·T, then the lists are re-ranked. Only the generated source moves: on obscure
@@ -143,7 +150,10 @@ Validation, with o set by the estimator itself:
   batch without pool answers (the external set's synthetic timsTOF molecules) that ratio is undefined: the offset went to +0.5, raised
   the generated candidates and cost 0.0056. With the pool and PubChem shares together, the same batch gets o = −3.
 
-Submission B has no offset.
+Submission B uses the same method with its own estimator, trained the same way on its own low branch's out-of-fold scores
+(T = 0.562). With the first formula it missed one CV criterion by 0.0001; with the one above it passed them all, and on the external
+set it gained +0.0119 (+0.0077 to +0.0164). Judged as a pair over 60 class-share worlds against submission B without the offset,
+the expected better-of-two score changed by at worst −0.0011 and by +0.0015 on average.
 
 ## Cross-validation
 
@@ -198,6 +208,7 @@ class 3 is harder on the test.
 | final B | the cold rankers on model C's features | 0.436 |
 | final A | a second low-branch group: rankers of the tuned hot configuration on model C's features | pending |
 | final A | the adaptive offset of generated candidates in the low branch | pending |
+| final A, final B | no s* route (every molecule through the low bundle); B also with the offset | pending |
 
 Differences below about 0.02 are within the noise of the public leaderboard (about 124 molecules).
 
