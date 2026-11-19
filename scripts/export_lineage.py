@@ -37,6 +37,7 @@ SCRIPT = {"m1": "run_cv.py m1", "m2": "train_m2.py", "m3": "train_m3.py", "fwd":
           "probes/hot_c/blend/low_C": "probes/group_blend.py --weights 0.5,0.5 --veto (CV pseudo run; train_source_shift.py checks its rebuild against it)",
           "probes/c_cold_prod/blend/x17_C": "probes/group_blend.py --weights 0.5,0.5 --veto (CV pseudo run; train_source_shift.py checks its rebuild against it)",
           "source_shift_B": "train_source_shift.py",
+          "nn_rankers": "train_nn_rankers.py --final (one call per table, M2 and C; seeds 0-2; <table>_s<seed>/config.json)",
           "probes/src_shift/estimator": "probes/src_shift/ (the estimator validated before deployment, untracked probe code; train_source_shift.py "
                                         "--compare: byte-identical)"}
 
@@ -50,6 +51,15 @@ def relative(text, prefixes):
 
 def records(directory):
     return {name: (directory / name).read_text(encoding="utf-8") for name in RECORDS if (directory / name).is_file()}
+
+
+def run_records(directory):
+    """A run's records; a top-level run directory without its own records (train_nn_rankers.py writes one per model,
+    <table>_s<seed>/config.json) gets its model folders' records, keyed <folder>/<record>. Probe groups keep records() only."""
+    recs = records(directory)
+    if recs or "probes" in directory.parts or not directory.is_dir():
+        return recs
+    return {f"{sub.name}/{name}": text for sub in sorted(p for p in directory.iterdir() if p.is_dir()) for name, text in records(sub).items()}
 
 
 PROBE_RE = re.compile(r"runs/(probes(?:/[A-Za-z0-9_]+){1,3})")
@@ -117,10 +127,10 @@ def main():
         directory = (runs_root if kind == "run" else art_root) / name
         if not directory.is_dir():
             continue
-        recs = {k: relative(v, prefixes) for k, v in records(directory).items()}
+        recs = {k: relative(v, prefixes) for k, v in (run_records(directory) if kind == "run" else records(directory)).items()}
         if kind == "run" and recs:
-            (out / "runs" / name).mkdir(parents=True, exist_ok=True)
             for fname, text in recs.items():
+                (out / "runs" / name / fname).parent.mkdir(parents=True, exist_ok=True)
                 (out / "runs" / name / fname).write_text(text, encoding="utf-8")
         runs, arts = references("\n".join(recs.values()))
         runs.discard(name)
@@ -142,7 +152,7 @@ def main():
     files = {name for kind, name in seen if kind == "run" and any((runs_root / name).parent.glob((runs_root / name).name + ".*"))}   # a file, not a run
     missing = sorted(name for kind, name in seen if kind == "run" and not (runs_root / name).is_dir() and name not in files)
     for kind, name in sorted(n for n in seen if n[0] == "run" and (runs_root / n[1]).is_dir()):
-        rec = records(runs_root / name)
+        rec = run_records(runs_root / name)
         commit = ""
         for text in rec.values():
             m = re.search(r'"git_commit": "([0-9a-f]{7})', text)
