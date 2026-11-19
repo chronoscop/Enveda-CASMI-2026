@@ -1,0 +1,16 @@
+{
+ "script": "scripts/train_source_shift.py",
+ "args": {
+  "hot_runs": "runs/m3_20261025T063530Z,runs/m3_20261025T092355Z,runs/m3_20261025T130019Z",
+  "c_runs": "runs/probes/hot_c/hot_C_s0,runs/probes/hot_c/hot_C_s1,runs/probes/hot_c/hot_C_s2",
+  "weight": 0.5,
+  "veto": "runs/probes/ref_mismatch_t06",
+  "m1_run": "runs/m1_20261011T042236Z",
+  "check_low": "runs/probes/hot_c/blend/low_C",
+  "gate": 0.8,
+  "threads": 8
+ },
+ "git_commit": "9934cff4574c72523b14891ee9968fa93f80c016",
+ "git_dirty": false,
+ "created_utc": "2026-11-19T07:08:54Z"
+}

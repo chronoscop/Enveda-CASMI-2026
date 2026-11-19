@@ -408,10 +408,24 @@ python scripts/scenario_table.py <new runs> <base runs>
 # ranker group scored with it against the group's stored out-of-fold scores
 python scripts/check_c_equivalence.py --folds 0,1,2,3,4 --per-stratum 40 --workers 16 --wide $WIDE --dumps "$CFEAT/C_f{fold}/inputs.parquet" \
   --rankers $CRANK_0,$CRANK_1,$CRANK_2 --out <dir>
+# the source shift: the submission's code (from the bundle) against an independent implementation of the estimator on an external
+# set's candidate dumps (v3.run(dump_candidates=True)) and on CV batches, formulas original / G1 / G2; and, with the shift off, the
+# submission's blend of the stored out-of-fold scores against the stored CV construction (run it under two code versions and pass
+# the first one's scores with --compare-scores to compare them bit for bit)
+python scripts/check_source_shift.py --bundle outputs/bundles/casmi-v3-s3t17c-ss --reference-apply <apply.py> --reference-estimator <dir> \
+  --ext-dump <dump prefix> --train-dir runs/source_shift_<UTC> --batches <CV batch files> --simulation <their per-batch numbers> --out <dir>
+python scripts/check_source_shift.py --train-dir runs/source_shift_<UTC> --parts cv-off --out <dir>
 ```
 
 Our final bundles agreed on 444 of 450 checked queries each; the six differences are adjacent-rank swaps from
 floating-point ties (two-stage pruning boundary, PubChem duplicates of one structure).
+
+The source shift of `casmi-v3-s3t17c-ss` against the probe code it was validated with: on the external set (714 low-branch molecules,
+batched as all of them, the 404 timsTOF ones and the 310 others) and on 40 CV batches of 400 view instances (12,654 low-branch
+members, four class-share worlds, every fold), the submission's code gave the same features (bit for bit), the same π̂ (difference 0),
+the same o_gen and the same rank for every candidate, under each of the three formulas; its EM, fed the CV's out-of-fold classifier
+outputs, reproduced the CV simulation's per-batch π̂ within 3e-8 (stored as float32). With the shift off, the submission's blend gave
+all 77,560 low-branch CV view instances their stored rank, and its scores were bitwise equal to the previous code version's.
 
 Model C regenerated from this code on another machine (RTX 4090, 2026-11-18), against what we stored or shipped:
 
