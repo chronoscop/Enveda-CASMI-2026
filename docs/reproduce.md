@@ -360,6 +360,15 @@ than the bundle's, and records the formula with its reference term (G1: log(r_ge
 Ours: `runs/source_shift_20261119T070851Z` (git commit 9934cff), whose five classifiers, temperature, priors and reference are
 byte-identical to those of the estimator validated on the CV and the external set.
 
+The offset is configured per bundle: `--source-shift-formula` original, G1 (deployed), G2 or two_level (G1 plus a PubChem-only layer:
+r_pc = log(max(π̂_PubChem, 10⁻³) / max(π̂_pool, 10⁻³)) − log(r_PubChem / r_pool), o_pc = clip(sign(r_pc)·max(|r_pc| − 0.5, 0), −1.5, +1.5)
+on PubChem-only candidates, and the generated offset G1 + log((r_pool + r_PubChem·e^{o_pc}) / (r_pool + r_PubChem))); without
+`--source-shift` there is no offset. `--source-shift-batch-below 0.8` is for a low bundle that ranks every molecule (a notebook built
+with `--bundle <low bundle>` alone, no `--gated-low`): only the molecules with s* < 0.8 enter the estimate and are shifted (a smoke run
+lets its molecules in regardless, since the placeholder's have s* = 1). The same commands make final B's estimator from its own low
+branch (`--c-runs $CRANK_0,$CRANK_1,$CRANK_2 --check-low <B's low construction>`; ours `runs/source_shift_B_20261119T074010Z`, also
+byte-identical to its validated counterpart) for `casmi-v3-x17c` with `--source-shift`.
+
 The optional catalog pool (section 2) gave the candidates' bundles `casmi-v3-v16sv-ac`, `casmi-v3-x17c-ac`, `casmi-v3-v17v-ac` and
 `casmi-v3-s3t17c-ac`: the commands above with `AC="--pool-dir artifacts/pool/6dd6aa17000da74f --catalog-rule 1a"` appended. The final
 submissions do not use them.

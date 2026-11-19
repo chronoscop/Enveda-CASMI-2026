@@ -461,5 +461,127 @@
     "run": "runs/ffwd_20261014T060138Z",
     "cv_run": "runs/fwdcv_20261020T132042Z_3",
     "scorer": {}
+  },
+  "lineage": {
+    "summary": "casmi-v3-s3t17c (final A's low branch: the tuned hot rankers and the hot-C rankers blended 0.5 / 0.5 by within-query z-scores, post-hoc veto 0.6) with the adaptive offset of generated candidates (casmi.ranker.source_shift; block source_shift): the 16 query features on the calibrated score u = score / T (T 0.68786), the mean of five LightGBM fold classifiers (the answer is a pool / PubChem-only / generated candidate, or not in the list), label-shift EM over all molecules the low branch ranks as one batch, o_gen by formula G1 = clip(log(max(pi_gen, 1e-4) / max(pi_pool + pi_pc, 1e-4)) - log(r_gen / (r_pool + r_pc)), -3, +0.5) with r the nominal reference (log ratio -1.28551), lambda 1, added to the generated candidates' scores as o_gen * T after the veto, then the lists are re-ranked. Every other file and setting is casmi-v3-s3t17c's. Final A's low branch (s* < 0.8) next to the unchanged casmi-v3-v17v since 2026-11-19.",
+    "export": "python scripts/export_bundle.py outputs/bundles/casmi-v3-s3t17c-ss --m3-run runs/m3_20261025T063530Z --m3-extra runs/m3_20261025T092355Z,runs/m3_20261025T130019Z --m3-blend runs/probes/hot_c/hot_C_s0,runs/probes/hot_c/hot_C_s1,runs/probes/hot_c/hot_C_s2 --m3-blend-weight 0.5 --c-model runs/m2armCfinal_20261106T120016Z --c-groups blend --m1-run runs/m1_20261011T042236Z --m1-tag top300 --m2-run runs/m2_20261009T031250Z --forward-final runs/fwd_20261010T040025Z --forward2-final runs/fwd_20261011T034525Z --forward3-final runs/ffwd_20261014T060138Z --posthoc-veto 0.6 --source-shift runs/source_shift_20261119T070851Z/estimator --source-shift-formula G1 (git commit 9934cff, clean)",
+    "compared": "against casmi-v3-s3t17c, file by file: 25 files byte-identical (c_final.pt, c_pool_taut.parquet, c_selected.npy, ecfp4_2048.npy, forward2_best.pt, forward2_config.json, forward2_vocab.npz, forward3_best.pt, forward3_config.json, forward_best.pt, forward_config.json, forward_vocab.npz, label_keys.parquet, m2_final.pt, m3_blend_0.txt, m3_blend_1.txt, m3_blend_2.txt, m3_model.txt, m3_model_1.txt, m3_model_2.txt, maccs167.npy, np_model.pkl, parent_ranker.txt, pool.parquet, prerank.txt); new: source_shift_fold0..4.txt; casmi_bundle.json differs in the source_shift block, the git commit (9934cff for 10283ca), the creation time and the run paths, written relative to the repository (runs/...) instead of absolute.",
+    "files": {
+      "source_shift_fold0.txt": {
+        "sha256": "72ed069e3089517a2c3dd01eced301b974821c66a1730c370b13a7f21cf3a087",
+        "copied_from": "runs/source_shift_20261119T070851Z/estimator/clf_fold0.txt (= runs/source_shift_20261119T070851Z/fold_0.txt)",
+        "made_by": "python scripts/train_source_shift.py --hot-runs runs/m3_20261025T063530Z,runs/m3_20261025T092355Z,runs/m3_20261025T130019Z --c-runs runs/probes/hot_c/hot_C_s0,runs/probes/hot_c/hot_C_s1,runs/probes/hot_c/hot_C_s2 --veto runs/probes/ref_mismatch_t06 --m1-run runs/m1_20261011T042236Z --check-low runs/probes/hot_c/blend/low_C --threads 8 --out runs/source_shift_20261119T070851Z (git commit 9934cff)",
+        "parameters": "LightGBM multiclass through the scikit-learn API (casmi.ranker.source_shift.CLASSIFIER_PARAMS): 300 trees, learning rate 0.05, 31 leaves, min_child_samples 100, bagging 0.8 every iteration, feature fraction 0.8, seed 0, 8 threads; classes 0 answer in the pool, 1 only in PubChem, 2 generated, 3 not in the list; fold 0's model on the other four folds' low-branch view instances (s* < 0.8, every view but A_x) and a fixed 35% of their answer-removed versions (label 3; murmur3 finaliser of the instance id), the 16 features on u = score / T of the instance's fold",
+        "inputs": [
+          "runs/m3_20261025T063530Z",
+          "runs/m3_20261025T092355Z",
+          "runs/m3_20261025T130019Z (the tuned hot rankers' out-of-fold scores)",
+          "runs/probes/hot_c/hot_C_s0",
+          "runs/probes/hot_c/hot_C_s1",
+          "runs/probes/hot_c/hot_C_s2 (the hot-C rankers' out-of-fold scores, oof_f<k>.npy)",
+          "runs/probes/ref_mismatch_t06 (the CV's post-hoc veto set at 0.6)",
+          "runs/m1_20261011T042236Z (view instances, folds, observed masses from the library's precursor m/z and adducts, dm / dpm weights)"
+        ],
+        "data": "train.parquet only (out-of-fold scores of rankers trained on it; candidates from the pool, PubChem and generated structures); no external spectra, no NIST"
+      },
+      "source_shift_fold1.txt": {
+        "sha256": "90117788df7328b5352a72c5255c1e84a09bf87bd8b93c95bfdc6f522ba545f9",
+        "copied_from": "runs/source_shift_20261119T070851Z/estimator/clf_fold1.txt (= runs/source_shift_20261119T070851Z/fold_1.txt)",
+        "made_by": "python scripts/train_source_shift.py --hot-runs runs/m3_20261025T063530Z,runs/m3_20261025T092355Z,runs/m3_20261025T130019Z --c-runs runs/probes/hot_c/hot_C_s0,runs/probes/hot_c/hot_C_s1,runs/probes/hot_c/hot_C_s2 --veto runs/probes/ref_mismatch_t06 --m1-run runs/m1_20261011T042236Z --check-low runs/probes/hot_c/blend/low_C --threads 8 --out runs/source_shift_20261119T070851Z (git commit 9934cff)",
+        "parameters": "LightGBM multiclass through the scikit-learn API (casmi.ranker.source_shift.CLASSIFIER_PARAMS): 300 trees, learning rate 0.05, 31 leaves, min_child_samples 100, bagging 0.8 every iteration, feature fraction 0.8, seed 0, 8 threads; classes 0 answer in the pool, 1 only in PubChem, 2 generated, 3 not in the list; fold 1's model on the other four folds' low-branch view instances (s* < 0.8, every view but A_x) and a fixed 35% of their answer-removed versions (label 3; murmur3 finaliser of the instance id), the 16 features on u = score / T of the instance's fold",
+        "inputs": [
+          "runs/m3_20261025T063530Z",
+          "runs/m3_20261025T092355Z",
+          "runs/m3_20261025T130019Z (the tuned hot rankers' out-of-fold scores)",
+          "runs/probes/hot_c/hot_C_s0",
+          "runs/probes/hot_c/hot_C_s1",
+          "runs/probes/hot_c/hot_C_s2 (the hot-C rankers' out-of-fold scores, oof_f<k>.npy)",
+          "runs/probes/ref_mismatch_t06 (the CV's post-hoc veto set at 0.6)",
+          "runs/m1_20261011T042236Z (view instances, folds, observed masses from the library's precursor m/z and adducts, dm / dpm weights)"
+        ],
+        "data": "train.parquet only (out-of-fold scores of rankers trained on it; candidates from the pool, PubChem and generated structures); no external spectra, no NIST"
+      },
+      "source_shift_fold2.txt": {
+        "sha256": "70f61dce2dca84965cbe304fad51f55f57daafa79ca5039f48064290309b2160",
+        "copied_from": "runs/source_shift_20261119T070851Z/estimator/clf_fold2.txt (= runs/source_shift_20261119T070851Z/fold_2.txt)",
+        "made_by": "python scripts/train_source_shift.py --hot-runs runs/m3_20261025T063530Z,runs/m3_20261025T092355Z,runs/m3_20261025T130019Z --c-runs runs/probes/hot_c/hot_C_s0,runs/probes/hot_c/hot_C_s1,runs/probes/hot_c/hot_C_s2 --veto runs/probes/ref_mismatch_t06 --m1-run runs/m1_20261011T042236Z --check-low runs/probes/hot_c/blend/low_C --threads 8 --out runs/source_shift_20261119T070851Z (git commit 9934cff)",
+        "parameters": "LightGBM multiclass through the scikit-learn API (casmi.ranker.source_shift.CLASSIFIER_PARAMS): 300 trees, learning rate 0.05, 31 leaves, min_child_samples 100, bagging 0.8 every iteration, feature fraction 0.8, seed 0, 8 threads; classes 0 answer in the pool, 1 only in PubChem, 2 generated, 3 not in the list; fold 2's model on the other four folds' low-branch view instances (s* < 0.8, every view but A_x) and a fixed 35% of their answer-removed versions (label 3; murmur3 finaliser of the instance id), the 16 features on u = score / T of the instance's fold",
+        "inputs": [
+          "runs/m3_20261025T063530Z",
+          "runs/m3_20261025T092355Z",
+          "runs/m3_20261025T130019Z (the tuned hot rankers' out-of-fold scores)",
+          "runs/probes/hot_c/hot_C_s0",
+          "runs/probes/hot_c/hot_C_s1",
+          "runs/probes/hot_c/hot_C_s2 (the hot-C rankers' out-of-fold scores, oof_f<k>.npy)",
+          "runs/probes/ref_mismatch_t06 (the CV's post-hoc veto set at 0.6)",
+          "runs/m1_20261011T042236Z (view instances, folds, observed masses from the library's precursor m/z and adducts, dm / dpm weights)"
+        ],
+        "data": "train.parquet only (out-of-fold scores of rankers trained on it; candidates from the pool, PubChem and generated structures); no external spectra, no NIST"
+      },
+      "source_shift_fold3.txt": {
+        "sha256": "3a293d94a6b5bd8ab124953c9de7738c503654815cb60170e97ccd59bfec9ade",
+        "copied_from": "runs/source_shift_20261119T070851Z/estimator/clf_fold3.txt (= runs/source_shift_20261119T070851Z/fold_3.txt)",
+        "made_by": "python scripts/train_source_shift.py --hot-runs runs/m3_20261025T063530Z,runs/m3_20261025T092355Z,runs/m3_20261025T130019Z --c-runs runs/probes/hot_c/hot_C_s0,runs/probes/hot_c/hot_C_s1,runs/probes/hot_c/hot_C_s2 --veto runs/probes/ref_mismatch_t06 --m1-run runs/m1_20261011T042236Z --check-low runs/probes/hot_c/blend/low_C --threads 8 --out runs/source_shift_20261119T070851Z (git commit 9934cff)",
+        "parameters": "LightGBM multiclass through the scikit-learn API (casmi.ranker.source_shift.CLASSIFIER_PARAMS): 300 trees, learning rate 0.05, 31 leaves, min_child_samples 100, bagging 0.8 every iteration, feature fraction 0.8, seed 0, 8 threads; classes 0 answer in the pool, 1 only in PubChem, 2 generated, 3 not in the list; fold 3's model on the other four folds' low-branch view instances (s* < 0.8, every view but A_x) and a fixed 35% of their answer-removed versions (label 3; murmur3 finaliser of the instance id), the 16 features on u = score / T of the instance's fold",
+        "inputs": [
+          "runs/m3_20261025T063530Z",
+          "runs/m3_20261025T092355Z",
+          "runs/m3_20261025T130019Z (the tuned hot rankers' out-of-fold scores)",
+          "runs/probes/hot_c/hot_C_s0",
+          "runs/probes/hot_c/hot_C_s1",
+          "runs/probes/hot_c/hot_C_s2 (the hot-C rankers' out-of-fold scores, oof_f<k>.npy)",
+          "runs/probes/ref_mismatch_t06 (the CV's post-hoc veto set at 0.6)",
+          "runs/m1_20261011T042236Z (view instances, folds, observed masses from the library's precursor m/z and adducts, dm / dpm weights)"
+        ],
+        "data": "train.parquet only (out-of-fold scores of rankers trained on it; candidates from the pool, PubChem and generated structures); no external spectra, no NIST"
+      },
+      "source_shift_fold4.txt": {
+        "sha256": "5518eba19a3a40d2a19497a85e17a4f20a69de33b30801fa1f72edd3134c12b1",
+        "copied_from": "runs/source_shift_20261119T070851Z/estimator/clf_fold4.txt (= runs/source_shift_20261119T070851Z/fold_4.txt)",
+        "made_by": "python scripts/train_source_shift.py --hot-runs runs/m3_20261025T063530Z,runs/m3_20261025T092355Z,runs/m3_20261025T130019Z --c-runs runs/probes/hot_c/hot_C_s0,runs/probes/hot_c/hot_C_s1,runs/probes/hot_c/hot_C_s2 --veto runs/probes/ref_mismatch_t06 --m1-run runs/m1_20261011T042236Z --check-low runs/probes/hot_c/blend/low_C --threads 8 --out runs/source_shift_20261119T070851Z (git commit 9934cff)",
+        "parameters": "LightGBM multiclass through the scikit-learn API (casmi.ranker.source_shift.CLASSIFIER_PARAMS): 300 trees, learning rate 0.05, 31 leaves, min_child_samples 100, bagging 0.8 every iteration, feature fraction 0.8, seed 0, 8 threads; classes 0 answer in the pool, 1 only in PubChem, 2 generated, 3 not in the list; fold 4's model on the other four folds' low-branch view instances (s* < 0.8, every view but A_x) and a fixed 35% of their answer-removed versions (label 3; murmur3 finaliser of the instance id), the 16 features on u = score / T of the instance's fold",
+        "inputs": [
+          "runs/m3_20261025T063530Z",
+          "runs/m3_20261025T092355Z",
+          "runs/m3_20261025T130019Z (the tuned hot rankers' out-of-fold scores)",
+          "runs/probes/hot_c/hot_C_s0",
+          "runs/probes/hot_c/hot_C_s1",
+          "runs/probes/hot_c/hot_C_s2 (the hot-C rankers' out-of-fold scores, oof_f<k>.npy)",
+          "runs/probes/ref_mismatch_t06 (the CV's post-hoc veto set at 0.6)",
+          "runs/m1_20261011T042236Z (view instances, folds, observed masses from the library's precursor m/z and adducts, dm / dpm weights)"
+        ],
+        "data": "train.parquet only (out-of-fold scores of rankers trained on it; candidates from the pool, PubChem and generated structures); no external spectra, no NIST"
+      }
+    },
+    "estimator": {
+      "run": "runs/source_shift_20261119T070851Z",
+      "T_fold": [
+        0.6918309709189367,
+        0.6918309709189367,
+        0.6878599123088079,
+        0.6878599123088079,
+        0.6878599123088079
+      ],
+      "T_all": 0.6878599123088079,
+      "prior": [
+        0.2607894254960573,
+        0.2424715180544954,
+        0.16035277094011485,
+        0.33638628550933236
+      ],
+      "reference": [
+        0.2836157534837147,
+        0.1929275273074825,
+        0.13176867677337242,
+        0.39168804243543026
+      ],
+      "reference_log_G1": -1.285510613025746,
+      "reference_batches": "label-shift EM (batched form) on nominal CV batches: S1 class shares .16 / .26 / .26 / .32 (A_np / B / B_pc / C_gen, twins excluded), kappa 1, 400 view instances drawn within the fold, 100 dm- and 100 dpm-weighted batches per fold with fold k's out-of-fold probabilities and prior; the reference = mean over folds",
+      "temperature": "maximises the mean log softmax probability of the answer over non-vetoed candidates (59,631 low-branch instances with the answer listed, not A_x), log grid 41 points over [0.1, 10] then 41 between the best points' neighbours",
+      "rows": "47,768,077 candidate rows of 77,560 low-branch view instances; 67,971 answer-removed versions",
+      "reproduction": "byte-identical to the estimator validated on the CV and the external set (five classifier files; T, priors and reference equal to the last bit), from the train_c_rankers.py runs and, separately, from their out-of-fold pseudo runs; features, out-of-fold probabilities and nominal batches equal to the validation's"
+    },
+    "selection": "registered before any number: on the CV (batches of 400 view instances drawn within folds over class-share worlds S1 / intermediate / S2 and kappa 1 / 0.4 / 0.15 / 0 of class 3 reachable by generation), (a) nominal world (S1, kappa 1) MRR@25 change >= -0.002 with dm and dpm weights; (b) S1 kappa 0 and S2 kappa 0.15 >= +0.005 with a positive lower bound and >= 60% of the best fixed offset; (c) pi_gen-hat <= 0.03 where the truth is 0 (19 populations); (d) mismatch, seed-swap and dose controls; on the external set v2 (714 low-branch molecules), MRR@25 >= +0.005 with molecule and scaffold-cluster bootstrap intervals above 0, and every one of three batches (all, timsTOF only, the others) >= 0. The original formula (pool share alone in the denominator) failed the timsTOF-only batch (-0.0056: no pool answers, the offset went to +0.5); G1 and G2 both qualified and the registered rule chose G1. G1, lambda 1: (a) -0.0006 (dm) / -0.0015 (dpm); (b) S1 kappa 0 +0.0072 / +0.0113, S2 kappa 0.15 +0.0053 / +0.0087; (c) max 0.0115; (d) all pass; external set all 714 +0.0142 (molecule +0.0092 to +0.0193; scaffold +0.0089 to +0.0201), timsTOF 404 +0.0112, others 310 +0.0181.",
+    "checked": "Estimator: scripts/train_source_shift.py rebuilt the low branch's CV construction (answer ranks equal to the stored pseudo run runs/probes/hot_c/blend/low_C on 93,348 of 93,348 view instances) and reproduced the estimator validated on the CV and the external set byte for byte (five classifier files; temperature, priors and reference exactly), also from the hot-C rankers' out-of-fold pseudo runs; its features (145,531 rows), out-of-fold probabilities and nominal batches equal the validation's. Equivalence (scripts/check_source_shift.py, the bundle's estimator against the independent probe implementation of the same method): on the external set v2's candidate dumps of this low branch (714 molecules; batches of all 714, the 404 timsTOF ones and the 310 others) and on 40 CV batches of 400 view instances (four class-share worlds x five folds x two batches; 12,654 low-branch members, deleted answers removed from their lists), for each of the formulas original, G1, G2 and two_level: the 16 features bit for bit, pi-hat difference 0, equal offsets, every candidate's rank equal (no top-25 list changes); MRR@25 equal to the recorded validation readings (G1: all 714 0.6126 -> 0.6268, +0.0142; timsTOF only +0.0112; others +0.0181). Fed the CV's out-of-fold classifier outputs, its EM reproduced the CV simulation's per-batch pi-hat within 2.8e-8 (stored as float32). With the offset off, the submission's blend of the stored out-of-fold scores (ranker_scores, the CV veto set) gave all 77,560 low-branch view instances their stored rank, with scores bitwise equal to the previous code version's (main ee47779). Local gated smoke runs (RTX 4090, 20 placeholder molecules, 10 per branch; predict_gated.py --threads 30, CASMI_GPU_WORKERS=4): with this bundle exit 0, the low branch printed Source shift: queries 10, pi-hat pool 1.0 / PubChem 0 / generated 0 / not listed 0, raw -7.92, o_gen -3.0 (G1, lambda 1), 26 EM steps (the placeholder's molecules are training copies, s* = 1, answers in the pool); with the offset off (this bundle with --no-source-shift, or casmi-v3-s3t17c with the new code) the lists equal the A'' smoke of 2026-11-18 except one to three adjacent near-tie swaps per branch (same candidates, same top candidates), the same kind and number as between two runs of the previous code with the previous bundles (one swap) and in the unchanged high branch. Kaggle (kernel version 31, Tesla T4, the 20-molecule smoke on the placeholder, 2026-11-19): both branches ran, the low branch loaded this bundle and printed the same estimate (pi-hat pool 0.9999999, raw -7.92483, o_gen -3.0, 26 EM steps, 3,262 generated rows shifted), model C bf16 with 6,697 structures and 0 failures; its submission equals the local smoke with this bundle in 395 of 400 rows (the top candidate in 20 of 20 molecules; the other five rows are near-tie reorders in positions 15-25), and its high branch equals the 2026-11-18 A'' smoke in all 400 rows. Submitted as 58549711."
   }
 }
