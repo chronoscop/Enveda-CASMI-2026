@@ -35,6 +35,8 @@ SCRIPT = {"m1": "run_cv.py m1", "m2": "train_m2.py", "m3": "train_m3.py", "fwd":
           "widefp": "wide_fingerprints.py, then select_wide_bits.py", "source_shift": "train_source_shift.py",
           "probes/ref_mismatch_t06": "probes/ref_mismatch.py --t 0.6",
           "probes/hot_c/blend/low_C": "probes/group_blend.py --weights 0.5,0.5 --veto (CV pseudo run; train_source_shift.py checks its rebuild against it)",
+          "probes/c_cold_prod/blend/x17_C": "probes/group_blend.py --weights 0.5,0.5 --veto (CV pseudo run; train_source_shift.py checks its rebuild against it)",
+          "source_shift_B": "train_source_shift.py",
           "probes/src_shift/estimator": "probes/src_shift/ (the estimator validated before deployment, untracked probe code; train_source_shift.py "
                                         "--compare: byte-identical)"}
 

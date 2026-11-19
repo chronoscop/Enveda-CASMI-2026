@@ -336,7 +336,7 @@ python scripts/export_bundle.py outputs/bundles/casmi-v3-s3t17c --m3-run $HOT_0 
 fingerprints). `casmi-v3-s3t17c` is `casmi-v3-s3t17` with the hot-C rankers of section 9 as a second group and the same model C files.
 
 Final A's low bundle `casmi-v3-s3t17c-ss` (since 2026-11-19) is `casmi-v3-s3t17c` plus the adaptive offset of generated candidates
-(`src/casmi/ranker/source_shift.py`; [method](method.md#adaptive-offset-of-generated-candidates-submission-a)). Its estimator is
+(`src/casmi/ranker/source_shift.py`; [method](method.md#adaptive-offset-of-generated-candidates-both-submissions)). Its estimator is
 trained from the CV out-of-fold scores of exactly the bundle's rankers (CPU, about 3 minutes and 15 GB):
 
 ```bash
@@ -398,8 +398,26 @@ python scripts/predict_gated.py --high outputs/bundles/casmi-v3-v17v --low outpu
 The low branch prints the batch's estimate (`Source shift: {... "pi_hat": ..., "o_gen": ...}`) and records it in its `submission_manifest.json`;
 `--no-source-shift` leaves the offset out (checks only).
 
-Final A is `casmi-v3-v17v` / `casmi-v3-s3t17c-ss` (before 2026-11-19, `casmi-v3-s3t17c`; before 2026-11-18, `casmi-v3-s3t17`); final B is `casmi-v3-v16sv` / `casmi-v3-x17c`
-(before 2026-11-07, `casmi-v3-x17`). Submitted candidates with the catalog pool, not used as finals: B′ `casmi-v3-v16sv-ac` /
+Since 2026-11-19 the finals do not route by s*: each runs its low bundle alone on every molecule, the offset restricted to s* < 0.8.
+
+```bash
+python scripts/export_bundle.py outputs/bundles/casmi-v3-s3t17c-ssf --m3-run $HOT_0 --m3-extra $HOT_1,$HOT_2 \
+  --m3-blend $HOTC_0,$HOTC_1,$HOTC_2 --m3-blend-weight 0.5 --c-model $CF --c-groups blend $FINALS \
+  --source-shift runs/source_shift_<UTC>/estimator --source-shift-formula G1 --source-shift-batch-below 0.8
+python scripts/export_bundle.py outputs/bundles/casmi-v3-x17c-ssf --m3-run $HOT_0 --m3-extra $HOT_1,$HOT_2 \
+  --m3-blend $CRANK_0,$CRANK_1,$CRANK_2 --m3-blend-weight 0.5 --c-model $CF --c-groups blend $FINALS \
+  --source-shift runs/source_shift_B_<UTC>/estimator --source-shift-formula G1 --source-shift-batch-below 0.8
+python scripts/build_submission.py --bundle outputs/bundles/casmi-v3-s3t17c-ssf $COMMON --out build_final_hot_nogate/kaggle_submission.ipynb
+python scripts/build_submission.py --bundle outputs/bundles/casmi-v3-x17c-ssf  $COMMON --out build_final_x1c_nogate/kaggle_submission.ipynb
+python scripts/predict.py --bundle outputs/bundles/casmi-v3-s3t17c-ssf --threads 4 --out outputs/dryrun_hot_nogate   # local dry run
+```
+
+(`$COMMON` without `--gate`.) A gated build with a bundle exported with `--source-shift-batch-below` would leave the smoke molecules out of
+the batch (a gated branch does not know it is a smoke run); gated builds use bundles without it.
+
+Final A is `casmi-v3-s3t17c-ssf` alone and final B `casmi-v3-x17c-ssf` alone (since 2026-11-19). Before, both were gated: A
+`casmi-v3-v17v` / `casmi-v3-s3t17c-ss` (11-19), `casmi-v3-s3t17c` (11-18), `casmi-v3-s3t17` (until 11-18); B `casmi-v3-v16sv` /
+`casmi-v3-x17c` (`casmi-v3-x17` until 11-07). Submitted candidates with the catalog pool, not used as finals: B′ `casmi-v3-v16sv-ac` /
 `casmi-v3-x17c-ac`, A′ `casmi-v3-v17v-ac` / `casmi-v3-s3t17c-ac`.
 
 ## 11. Checks
