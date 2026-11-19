@@ -545,13 +545,19 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
             c_info = {"groups": list(c_config["groups"]), "precision": c_precision}
             timings["c_logits_seconds"] = round(time.monotonic() - t_c, 1)
         dump = {} if dump_candidates else None   # the candidate dump (write_candidate_dump): m3_orders fills it
-        shift = None
-        if config.get("source_shift") and source_shift:   # the adaptive offset of generated candidates (ranker/source_shift.py)
+        shift, shift_block = None, config.get("source_shift")
+        if shift_block and shift_block.get("formula") == "none":
+            print("Source shift: the bundle's formula is none (no offset)", flush=True)
+        elif shift_block and source_shift:   # the adaptive offset of generated candidates (ranker/source_shift.py)
             if "generated" not in config or "pubchem" not in config:
                 raise ValueError("the source shift is defined on the PubChem / generation path only")
             from ..ranker.source_shift import SourceShift
-            shift = SourceShift.from_bundle(bundle, config["source_shift"])
-        elif config.get("source_shift"):
+            shift = SourceShift.from_bundle(bundle, shift_block)
+            if smoke and shift.s_star_below is not None:   # the placeholder's molecules are training copies (s* = 1): none would enter
+                print(f"Source shift: smoke run, every smoke molecule enters the batch (the filter s* < {shift.s_star_below} applies to "
+                      "full runs)", flush=True)
+                shift.s_star_below = None
+        elif shift_block:
             print("Source shift: the bundle has one, this run leaves it out (source_shift=False)", flush=True)
         # several rankers (seeds of one configuration) average their scores (checked on OOF scores)
         booster = [lgb.Booster(model_file=str(bundle / name)) for name in config["m3"].get("models", [config["m3"]["model"]])]
@@ -726,8 +732,12 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                 pi_hat = shift_info.get("pi_hat") or {}
                 print("Source shift: " + json.dumps({"queries": shift_info["queries"], "pi_hat": {k: round(v, 4) for k, v in pi_hat.items()},
                                                      "o_gen_raw": shift_info.get("o_gen_raw"), "o_gen": shift_info["o_gen"],
+                                                     **({"o_pc": shift_info["o_pc"], "r_pc": shift_info.get("r_pc")} if "o_pc" in shift_info else {}),
                                                      "formula": shift_info["formula"], "lambda": shift_info["lambda"],
-                                                     "em_steps": shift_info.get("em_steps")}), flush=True)
+                                                     "em_steps": shift_info.get("em_steps"),
+                                                     **({"batch_s_star_below": shift_info["batch_s_star_below"],
+                                                         "queries_left_out": shift_info["queries_left_out"]}
+                                                        if "batch_s_star_below" in shift_info else {})}), flush=True)
             gen_count = len(generated) if generated is not None else None
             smiles = np.concatenate([smiles] + [e.output_smiles.to_numpy() for e in extra])
             keys = np.concatenate([keys] + [e.official_key.to_numpy() for e in extra])

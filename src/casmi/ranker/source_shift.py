@@ -18,7 +18,12 @@ the generated source is moved (the PubChem axis is not estimated reliably):
   4. EM over the batch (one run, all low-branch molecules of the test file together) from the classifiers' training prior: pi-hat.
   5. o_gen from pi-hat against the same estimator's mean pi-hat on nominal CV batches (`reference`), by the configured formula
      (FORMULAS), times lambda, clipped; added to every generated candidate on the calibrated scale (score + o_gen * T), then the
-     candidates are re-ranked. Nothing else changes; the estimate uses the scores before the offset only (no feedback loop).
+     candidates are re-ranked. The two-level formula also moves the PubChem-only candidates (o_pc). Nothing else changes; the estimate
+     uses the scores before the offset only (no feedback loop).
+
+The batch is every query the branch ranks (the gated submission's low branch), or, with s_star_below set (a branch that ranks every
+molecule, no gate), only its queries with s* below that threshold (s* missing counts as below, as in the gate): they alone enter the EM
+and are shifted.
 
 Validated before deployment on the CV (batches of 400 drawn within folds over class-share worlds) and on an external set (714 molecules
 whose generated candidates almost never hold the answer). The CV used each fold's own classifier and temperature; the deployed
@@ -37,16 +42,20 @@ FEATURES = ["p_pool", "p_pc", "p_gen", "max_pool", "max_pc", "max_gen", "n_pool"
             "s_star", "top_analog_sim", "n_spectra", "mass"]
 QUERY_COLUMNS = ["s_star", "top_analog_sim", "n_spectra", "mass"]
 CLASSES = ("pool", "pubchem_only", "generated", "not_listed")
-GENERATED = 2
+PUBCHEM, GENERATED = 1, 2
 VETO_BELOW = -1e5     # vetoed candidates sit 1e6 below the others (m3_orders)
 PI_FLOOR = 1e-4       # numerator floor of the log ratio (pi-hat of the generated class can be 0)
 # o_gen formulas (lambda * raw, clipped):
 #   original  raw = log(max(pi_gen, 1e-4) / pi_pool) - log(r_gen / r_pool)                                  clip [lo, hi]
 #   G1        raw = log(max(pi_gen, 1e-4) / max(pi_pool + pi_pc, 1e-4)) - log(r_gen / (r_pool + r_pc))       clip [lo, hi]
 #   G2        the original raw value                                                                        clip [lo, min(hi, 0)]
+#   two_level G1's clipped offset for the generated source, plus a PubChem layer (2026-11-19, registered with its constants):
+#             r_pc = log(max(pi_pc, 1e-3) / max(pi_pool, 1e-3)) - log(r_pc / r_pool); o_pc = clip(sign(r_pc) max(|r_pc| - 0.5, 0), -1.5, +1.5)
+#             on PubChem-only rows, and o_gen = G1 + log((r_pool + r_pc exp(o_pc)) / (r_pool + r_pc)) on generated rows
 # r = the reference (mean pi-hat on nominal CV batches). The original is undefined when pi_pool -> 0 (a batch without pool answers:
 # +inf, clipped to hi, raising the generated candidates); G1 compares the generated class with every other listed source, G2 never raises.
-FORMULAS = ("original", "G1", "G2")
+FORMULAS = ("original", "G1", "G2", "two_level")
+PC_FLOOR, PC_DEAD_ZONE, PC_CLIP = 1e-3, 0.5, (-1.5, 1.5)   # the two-level formula's PubChem layer
 DEFAULT_CLIP = (-3.0, 0.5)
 EM_ITERS, EM_TOL = 1000, 1e-7
 # The classifiers' LightGBM settings (scikit-learn API; n_jobs is the thread count of the fit, which LightGBM's sums depend on)
@@ -122,15 +131,17 @@ def clip_bounds(formula, clip=DEFAULT_CLIP):
 
 
 def reference_log(reference, formula="original"):
-    """The formula's log ratio at the nominal reference: log(r_gen / r_pool) (original, G2) or log(r_gen / (r_pool + r_pc)) (G1)."""
+    """The formula's log ratio of the generated source at the nominal reference: log(r_gen / r_pool) (original, G2) or
+    log(r_gen / (r_pool + r_pc)) (G1, and the generated part of two_level)."""
     ref = np.asarray(reference, np.float64)
-    return float(np.log(ref[2] / (ref[0] + ref[1]))) if formula == "G1" else float(np.log(ref[2] / ref[0]))
+    return float(np.log(ref[2] / (ref[0] + ref[1]))) if formula in ("G1", "two_level") else float(np.log(ref[2] / ref[0]))
 
 
 def offset(pi, reference, formula="original", lam=1.0, clip=DEFAULT_CLIP):
-    """(o_gen, raw): the offset of the generated candidates on the calibrated scale and the formula's raw log ratio (FORMULAS)."""
-    if formula not in FORMULAS:
-        raise ValueError(f"unknown offset formula {formula!r} (one of {FORMULAS})")
+    """(o_gen, raw): the offset of the generated candidates on the calibrated scale and the formula's raw log ratio (the one-source
+    formulas original, G1, G2; offsets() covers two_level)."""
+    if formula not in FORMULAS or formula == "two_level":
+        raise ValueError(f"offset(): formula {formula!r} is not one of {FORMULAS[:3]} (offsets() covers two_level)")
     pi = np.asarray(pi, np.float64)
     num = np.maximum(pi[2], PI_FLOOR)
     with np.errstate(divide="ignore", invalid="ignore"):
@@ -139,6 +150,26 @@ def offset(pi, reference, formula="original", lam=1.0, clip=DEFAULT_CLIP):
         else:
             raw = float(np.log(num / pi[0]) - reference_log(reference, formula))
     return float(np.clip(lam * raw, *clip_bounds(formula, clip))), raw
+
+
+def pubchem_layer(pi, reference):
+    """(o_pc, r_pc) of the two-level formula: the PubChem-only source against the pool, with a dead zone of 0.5 and a clip of 1.5."""
+    pi = np.asarray(pi, np.float64)
+    ref = np.asarray(reference, np.float64)
+    r_pc = float(np.log(np.maximum(pi[1], PC_FLOOR) / np.maximum(pi[0], PC_FLOOR)) - np.log(ref[1] / ref[0]))
+    return float(np.clip(np.sign(r_pc) * max(abs(r_pc) - PC_DEAD_ZONE, 0.0), *PC_CLIP)), r_pc
+
+
+def offsets(pi, reference, formula="original", lam=1.0, clip=DEFAULT_CLIP):
+    """Offsets of every formula: {"o_gen", "o_pc", "raw"} (+ "r_pc", "o_gen_g1" for two_level), calibrated scale."""
+    if formula != "two_level":
+        o, raw = offset(pi, reference, formula, lam, clip)
+        return {"o_gen": o, "o_pc": 0.0, "raw": raw}
+    o_g1, raw = offset(pi, reference, "G1", lam, clip)
+    o_pc, r_pc = pubchem_layer(pi, reference)
+    ref = np.asarray(reference, np.float64)
+    o_gen = o_g1 + float(np.log((ref[0] + ref[1] * np.exp(o_pc)) / (ref[0] + ref[1])))
+    return {"o_gen": o_gen, "o_pc": o_pc, "raw": raw, "r_pc": r_pc, "o_gen_g1": o_g1}
 
 
 def file_sha256(path):
@@ -156,7 +187,7 @@ class SourceShift:
     last batch (pi-hat, o_gen, ...) is kept in .info."""
 
     def __init__(self, models, T, prior, reference, formula="original", lam=1.0, clip=DEFAULT_CLIP, em_iters=EM_ITERS, em_tol=EM_TOL,
-                 features=FEATURES):
+                 features=FEATURES, s_star_below=None):
         if list(features) != FEATURES:
             raise ValueError(f"the classifiers' features {list(features)} are not this module's {FEATURES}")
         if formula not in FORMULAS:
@@ -167,6 +198,7 @@ class SourceShift:
         self.reference = np.asarray(reference, np.float64)
         self.formula, self.lam, self.clip = formula, float(lam), (float(clip[0]), float(clip[1]))
         self.em_iters, self.em_tol = int(em_iters), float(em_tol)
+        self.s_star_below = None if s_star_below is None else float(s_star_below)
         self.info = None
 
     @classmethod
@@ -193,7 +225,7 @@ class SourceShift:
             raise AssertionError("the bundle's reference_log is not its reference under its formula")
         models = [lgb.Booster(model_file=str(bundle / name)) for name in block["classifiers"]]
         return cls(models, block["T"], block["prior"], block["reference"], block["formula"], block["lambda"], block["clip"],
-                   block["em"]["iters"], block["em"]["tol"], block["features"])
+                   block["em"]["iters"], block["em"]["tol"], block["features"], block.get("batch_s_star_below"))
 
     def features(self, qidx, source, score, queries, veto=None):
         """FEATURES of every query of `queries` (qidx + QUERY_COLUMNS) that has candidate rows, sorted by qidx; and the qidx of the
@@ -216,27 +248,51 @@ class SourceShift:
     def offset(self, pi):
         return offset(pi, self.reference, self.formula, self.lam, self.clip)
 
-    def adjust(self, score, source, o_gen):
-        """Score to rank by: generated rows + o_gen * T (calibrated units -> score units)."""
-        return np.asarray(score, np.float64) + o_gen * self.T * (np.asarray(source) == GENERATED)
+    def offsets(self, pi):
+        return offsets(pi, self.reference, self.formula, self.lam, self.clip)
+
+    def adjust(self, score, source, o_gen, o_pc=0.0, rows=None):
+        """Score to rank by: generated rows + o_gen * T and PubChem-only rows + o_pc * T (calibrated units -> score units); rows: the
+        batch's rows (None: all)."""
+        src = np.asarray(source)
+        gen = src == GENERATED if rows is None else (src == GENERATED) & rows
+        out = np.asarray(score, np.float64) + o_gen * self.T * gen
+        if o_pc:
+            out = out + o_pc * self.T * (src == PUBCHEM if rows is None else (src == PUBCHEM) & rows)
+        return out
+
+    def batch(self, queries):
+        """The queries that enter the EM and are shifted: every one, or those with s* below s_star_below (missing s* counts as below)."""
+        if self.s_star_below is None:
+            return queries
+        return queries[~(queries.s_star.to_numpy(np.float64) >= self.s_star_below)]
 
     def apply(self, qidx, source, score, queries, veto=None):
-        """Estimate pi-hat over every query of this batch, compute o_gen and shift the generated rows: the adjusted scores (aligned
-        with the inputs) and the record (also kept in .info). An empty batch or a non-finite offset leaves the scores as they are."""
-        feats, missing = self.features(qidx, source, score, queries, veto)
+        """Estimate pi-hat over the batch (batch(): every query, or those below s_star_below), compute the offsets and shift the
+        batch's generated (and, two_level, PubChem-only) rows: the adjusted scores (aligned with the inputs) and the record (also kept
+        in .info). An empty batch or a non-finite offset leaves the scores as they are."""
+        qidx, source, score = np.asarray(qidx), np.asarray(source), np.asarray(score, np.float64)
+        members = self.batch(queries)
+        rows = None if self.s_star_below is None else np.isin(qidx, members.qidx.to_numpy())
+        sub = (lambda x: x) if rows is None else (lambda x: None if x is None else np.asarray(x)[rows])   # noqa: E731
+        feats, missing = self.features(sub(qidx), sub(source), sub(score), members, sub(veto))
         info = {"formula": self.formula, "lambda": self.lam, "clip": list(clip_bounds(self.formula, self.clip)), "T": self.T,
                 "queries": int(len(feats)), "queries_without_rows": int(len(missing))}
-        score = np.asarray(score, np.float64)
+        if self.s_star_below is not None:
+            info.update(batch_s_star_below=self.s_star_below, queries_left_out=int(len(queries) - len(members)))
         if not len(feats):
-            self.info = {**info, "pi_hat": None, "o_gen": 0.0, "o_gen_raw": None, "note": "no query with candidate rows: no offset"}
+            self.info = {**info, "pi_hat": None, "o_gen": 0.0, "o_gen_raw": None, "note": "no query in the batch: no offset"}
             return score, self.info
         pi, est = self.estimate(feats)
-        o, raw = self.offset(pi)
-        info.update(pi_hat=dict(zip(CLASSES, pi.tolist())), o_gen_raw=raw, o_gen=o, o_gen_score_units=o * self.T, **est)
-        if not np.isfinite(o):
-            info.update(o_gen=0.0, note=f"non-finite offset {o}: no offset")
+        o = self.offsets(pi)
+        info.update(pi_hat=dict(zip(CLASSES, pi.tolist())), o_gen_raw=o["raw"], o_gen=o["o_gen"], o_gen_score_units=o["o_gen"] * self.T, **est)
+        if self.formula == "two_level":
+            info.update(o_pc=o["o_pc"], r_pc=o["r_pc"], o_gen_g1=o["o_gen_g1"])
+        if not (np.isfinite(o["o_gen"]) and np.isfinite(o["o_pc"])):
+            info.update(o_gen=0.0, o_pc=0.0, note=f"non-finite offset {o}: no offset")
             self.info = info
             return score, info
-        info["generated_rows_shifted"] = int((np.asarray(source) == GENERATED).sum())
+        in_batch = (source == GENERATED) if rows is None else (source == GENERATED) & rows
+        info["generated_rows_shifted"] = int(in_batch.sum())
         self.info = info
-        return self.adjust(score, source, o), info
+        return self.adjust(score, source, o["o_gen"], o["o_pc"], rows), info

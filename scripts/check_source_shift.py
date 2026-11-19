@@ -41,7 +41,26 @@ try:   # cv-off also runs under a package without the source shift (the earlier 
 except ImportError:
     FEATURES = FORMULAS = QUERY_COLUMNS = SourceShift = em = offset = None
 
-REF_FORMULA = {"original": "orig", "G1": "G1", "G2": "G2"}   # the reference implementation's names
+REF_FORMULA = {"original": "orig", "G1": "G1", "G2": "G2", "two_level": "two_level"}   # the reference implementation's names
+
+
+def reference_offsets(ref_est, pi, formula):
+    """(o_gen, o_pc, raw) of the reference implementation, or None when it does not have the formula (two_level: a dict or an
+    offsets() method; the one-source formulas: offset(pi, lam, formula=...) -> (o_gen, raw))."""
+    try:
+        if formula == "two_level":
+            out = ref_est.offsets(pi, formula="two_level") if hasattr(ref_est, "offsets") else ref_est.offset(pi, 1.0, formula="two_level")
+            return (out["o_gen"], out["o_pc"], out.get("raw")) if isinstance(out, dict) else None
+        o, raw = ref_est.offset(pi, 1.0, formula=REF_FORMULA[formula])
+        return o, 0.0, raw
+    except (ValueError, TypeError, KeyError):
+        return None
+
+
+def reference_adjust(ref_est, score, source, o_gen, o_pc):
+    """The reference's adjusted scores (its adjust() for the generated rows; PubChem-only rows + o_pc * T when it has no o_pc argument)."""
+    out = ref_est.adjust(score, source, o_gen)
+    return out + o_pc * ref_est.T * (np.asarray(source) == 1) if o_pc else out
 TOP_K = 25
 
 
@@ -132,23 +151,30 @@ def part_ext(args, ref_mod):
             adjusted, info = est.apply(qidx[rows], src[rows], score[rows], qb, veto[rows])
             feats, _ = est.features(qidx[rows], src[rows], score[rows], qb, veto[rows])
             pi = np.array(list(info["pi_hat"].values()))
-            ref_o, ref_raw = ref_est.offset(ref_pi, 1.0, formula=REF_FORMULA[formula])
+            ref = reference_offsets(ref_est, ref_pi, formula)
+            if ref is None:   # the reference has no such formula yet: the production numbers only
+                rec["formulas"][formula] = {"reference": None, "pi_hat": pi.tolist(), "o_gen": info["o_gen"], "o_pc": info.get("o_pc", 0.0)}
+                log(f"ext {batch} {formula}: the reference has no {formula}; production pi-hat {np.round(pi, 4)}, o_gen {info['o_gen']:+.4f}, "
+                    f"o_pc {info.get('o_pc', 0.0):+.4f}")
+                continue
+            ref_o, ref_pc, ref_raw = ref
             full = score.copy()
             full[rows] = adjusted
             ranks = order_ranks(qidx, np.where(rows, full, score), mppm, pid)
-            ref_ranks = order_ranks(qidx, ref_est.adjust(score, src, ref_o), mppm, pid)
+            ref_ranks = order_ranks(qidx, reference_adjust(ref_est, score, src, ref_o, ref_pc), mppm, pid)
             mine, theirs = top_lists(qidx, ranks, pid), top_lists(qidx, ref_ranks, pid)
             changed_lists = int(sum(mine.get(m) != theirs.get(m) for m in members))
             x = rr(ranks)
             r = {"features": feature_diff(feats, ref_feats), "pi_hat": pi.tolist(), "pi_hat_max_abs_diff": float(np.abs(pi - ref_pi).max()),
                  "em_steps": [info["em_steps"], int(ref_info["em_steps"])], "o_gen": [info["o_gen"], ref_o], "o_gen_raw": [info["o_gen_raw"], ref_raw],
-                 "o_gen_equal": bool(info["o_gen"] == ref_o and info["o_gen_raw"] == ref_raw),
+                 "o_pc": [info.get("o_pc", 0.0), ref_pc],
+                 "o_gen_equal": bool(info["o_gen"] == ref_o and (ref_raw is None or info["o_gen_raw"] == ref_raw) and info.get("o_pc", 0.0) == ref_pc),
                  "rows_rank_changed": int((ranks[rows] != ref_ranks[rows]).sum()), "molecules_top25_changed": changed_lists,
                  "mrr": float(x[mask].mean()), "mrr_before": float(base[mask].mean()), "diff": float((x - base)[mask].mean())}
             for s in saved:   # the reference side's recorded readings (F1-b: estimator_readings.json; F1-d: f1d_<final>.json)
                 if "external" in s:
                     b = s["external"]["batches"].get({"all": "all 714", "timsTOF": "timsTOF 404", "other": "other 310"}[batch])
-                    if b:
+                    if b and REF_FORMULA[formula] in b["formulas"]:
                         f = b["formulas"][REF_FORMULA[formula]]
                         r["saved_f1d"] = {"pi_hat_max_abs_diff": float(np.abs(pi - np.array(b["pi_hat"])).max()), "o_gen": f["o"], "o_raw": f["o_raw"],
                                           "o_equal": bool(f["o"] == info["o_gen"] and f["o_raw"] == info["o_gen_raw"]),
@@ -244,16 +270,21 @@ def part_cv_batches(args, ref_mod):
                     est, _ = production(args.bundle, formula)
                     adjusted, info = est.apply(lq, src, score, queries, veto)
                     pi = np.array(list(info["pi_hat"].values()))
-                    ref_o, ref_raw = ref_est.offset(ref_pi, 1.0, formula=REF_FORMULA[formula])
+                    ref = reference_offsets(ref_est, ref_pi, formula)
+                    if ref is None:
+                        rec["formulas"][formula] = {"reference": None, "o_gen": info["o_gen"], "o_pc": info.get("o_pc", 0.0)}
+                        continue
+                    ref_o, ref_pc, ref_raw = ref
                     # the production order with the CV's tie rule (pool id := source, then id; mass error equal)
                     prod_ranks = order_ranks(lq, adjusted, np.zeros(len(lq)), (src.astype(np.int64) << 40) | ids)
                     first = {}
                     for q_, r_ in zip(lq[ans], prod_ranks[ans]):
                         first[int(q_)] = min(first.get(int(q_), 1 << 30), int(r_))
-                    theirs = cv_answer_ranks(lq, src, ids, ans, ref_est.adjust(score, src, ref_o))
+                    theirs = cv_answer_ranks(lq, src, ids, ans, reference_adjust(ref_est, score, src, ref_o, ref_pc))
                     top = lambda d: {q_: r_ for q_, r_ in d.items() if r_ <= TOP_K}   # noqa: E731
                     rec["formulas"][formula] = {"pi_hat_max_abs_diff": float(np.abs(pi - ref_pi).max()), "o_gen": info["o_gen"], "o_gen_ref": ref_o,
-                                                "o_gen_equal": bool(info["o_gen"] == ref_o and info["o_gen_raw"] == ref_raw),
+                                                "o_gen_equal": bool(info["o_gen"] == ref_o and (ref_raw is None or info["o_gen_raw"] == ref_raw)
+                                                                    and info.get("o_pc", 0.0) == ref_pc),
                                                 "answer_ranks_changed": int(sum(first.get(q_) != r_ for q_, r_ in theirs.items())
                                                                             + sum(q_ not in theirs for q_ in first)),
                                                 "answers_in_top25_changed": int(top(first) != top(theirs))}
@@ -268,7 +299,8 @@ def part_cv_batches(args, ref_mod):
                 out[f"{world} fold {k} batch {b}"] = rec
                 f = rec["formulas"]
                 log(f"cv {world} fold {k} batch {b}: {rec['low_members']} low members; " + "; ".join(
-                    f"{n} o {v['o_gen']:+.3f} pi |diff| {v['pi_hat_max_abs_diff']:.1e} ranks changed {v['answer_ranks_changed']}" for n, v in f.items())
+                    f"{n} o {v['o_gen']:+.3f} pi |diff| {v['pi_hat_max_abs_diff']:.1e} ranks changed {v['answer_ranks_changed']}" for n, v in f.items()
+                    if v.get("reference", True) is not None)
                     + (f"; vs simulation pi |diff| {rec['vs_simulation']['pi_hat_max_abs_diff']:.1e}, raw |diff| "
                        f"{rec['vs_simulation']['o_raw_abs_diff']:.1e}" if "vs_simulation" in rec else ""))
     return out

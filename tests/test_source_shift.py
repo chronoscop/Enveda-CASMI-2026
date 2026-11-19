@@ -8,7 +8,7 @@ import pytest
 
 from casmi.ranker.inference import m3_orders
 from casmi.ranker.source_shift import (CLASSES, FEATURES, FORMULAS, QUERY_COLUMNS, SourceShift, candidate_source, clip_bounds, em,
-                                       file_sha256, list_features, offset)
+                                       file_sha256, list_features, offset, offsets, pubchem_layer, reference_log)
 
 
 # ------------------------------------------------------------------------------------------------------------------------------ EM
@@ -67,6 +67,11 @@ def test_offset_formulas_by_hand():
     assert abs(at_reference[0]) < 1e-12 and abs(offset(REF, REF, "G1")[0]) < 1e-12   # nominal mix: no offset
     with pytest.raises(ValueError):
         offset(pi, REF, "G3")
+    with pytest.raises(ValueError):   # two sources move: offsets()
+        offset(pi, REF, "two_level")
+    for formula in ("original", "G1", "G2"):
+        o, raw = offset(pi, REF, formula)
+        assert offsets(pi, REF, formula) == {"o_gen": o, "o_pc": 0.0, "raw": raw}
 
 
 def test_offset_guards_when_no_pool_answer_is_estimated():
@@ -88,7 +93,27 @@ def test_offset_floor_on_the_generated_share_and_clipping():
     assert big[1] > 0.5 and big[0] == 0.5
     assert clip_bounds("G2") == (-3.0, 0.0) and clip_bounds("G1") == (-3.0, 0.5) and clip_bounds("G2", (-1.0, -0.5)) == (-1.0, -0.5)
     assert offset(np.array([0.3, 0.2, 0.0, 0.5]), REF, "G1", clip=(-1.0, 0.2))[0] == -1.0
-    assert set(FORMULAS) == {"original", "G1", "G2"}
+    assert set(FORMULAS) == {"original", "G1", "G2", "two_level"}
+
+
+def test_two_level_formula_by_hand():
+    def expected(pi):
+        r_pc = np.log(max(pi[1], 1e-3) / max(pi[0], 1e-3)) - np.log(REF[1] / REF[0])
+        o_pc = np.clip(np.sign(r_pc) * max(abs(r_pc) - 0.5, 0.0), -1.5, 1.5)
+        g1 = offset(pi, REF, "G1")[0]
+        return o_pc, g1 + np.log((REF[0] + REF[1] * np.exp(o_pc)) / (REF[0] + REF[1])), r_pc
+    for pi in (np.array([0.30, 0.25, 0.05, 0.40]), np.array([0.05, 0.60, 0.0, 0.35]), np.array([0.6, 0.01, 0.0, 0.39]),
+               np.array([0.0, 0.449, 0.0, 0.551]), REF):
+        o = offsets(pi, REF, "two_level")
+        o_pc, o_gen, r_pc = expected(pi)
+        assert o["o_pc"] == pytest.approx(o_pc) and o["o_gen"] == pytest.approx(o_gen) and o["r_pc"] == pytest.approx(r_pc)
+        assert o["o_gen_g1"] == offset(pi, REF, "G1")[0] and o["raw"] == offset(pi, REF, "G1")[1]
+        assert -1.5 <= o["o_pc"] <= 1.5
+    inside = offsets(np.array([0.30, 0.22, 0.05, 0.43]), REF, "two_level")   # |r_pc| < 0.5: the PubChem layer stays at 0
+    assert inside["o_pc"] == 0.0 and inside["o_gen"] == inside["o_gen_g1"]
+    assert offsets(np.array([0.02, 0.9, 0.0, 0.08]), REF, "two_level")["o_pc"] == 1.5     # many PubChem answers: clipped at +1.5
+    assert pubchem_layer(REF, REF) == (0.0, pytest.approx(0.0))
+    assert reference_log(REF, "two_level") == reference_log(REF, "G1")
 
 
 # ---------------------------------------------------------------------------------------------------------------- list features
@@ -184,9 +209,40 @@ def test_apply_leaves_queries_without_rows_out_of_the_batch_and_handles_an_empty
 def test_apply_without_a_finite_offset_changes_nothing():
     qidx, source, score, veto = _rows()
     est = _estimator()
-    est.offset = lambda pi: (float("nan"), float("nan"))
+    est.offsets = lambda pi: {"o_gen": float("nan"), "o_pc": 0.0, "raw": float("nan")}
     adjusted, info = est.apply(qidx, source, score, _queries(qidx), veto)
     assert np.array_equal(adjusted, score) and info["o_gen"] == 0.0 and "non-finite" in info["note"]
+
+
+def test_apply_two_level_moves_pubchem_and_generated_rows():
+    qidx, source, score, veto = _rows(seed=4)
+    est = _estimator("two_level")
+    adjusted, info = est.apply(qidx, source, score, _queries(qidx), veto)
+    o = est.offsets(np.array(list(info["pi_hat"].values())))
+    assert info["o_gen"] == o["o_gen"] and info["o_pc"] == o["o_pc"] and info["r_pc"] == o["r_pc"]
+    pool, pc, gen = source == 0, source == 1, source == 2
+    assert np.array_equal(adjusted[pool], score[pool])
+    assert np.allclose(adjusted[gen], score[gen] + o["o_gen"] * 0.69) and np.allclose(adjusted[pc], score[pc] + o["o_pc"] * 0.69)
+
+
+def test_the_s_star_batch_leaves_other_queries_out():
+    qidx, source, score, veto = _rows(seed=6, n_q=8)
+    queries = _queries(qidx)
+    queries["s_star"] = [0.2, 0.95, 0.5, 0.8, np.nan, 0.1, 0.99, 0.79]   # >= 0.8 out; missing s* counts as below (the gate's rule)
+    est = _estimator("G1")
+    est.s_star_below = 0.8
+    adjusted, info = est.apply(qidx, source, score, queries, veto)
+    members = queries.qidx[[0, 2, 4, 5, 7]].to_numpy()
+    rows = np.isin(qidx, members)
+    assert info["queries"] == 5 and info["queries_left_out"] == 3 and info["batch_s_star_below"] == 0.8
+    assert np.array_equal(adjusted[~rows], score[~rows])                       # the other queries are not shifted
+    alone = _estimator("G1")                                                  # the same batch given alone: the same estimate
+    adjusted_alone, info_alone = alone.apply(qidx[rows], source[rows], score[rows], queries[queries.qidx.isin(members)], veto[rows])
+    assert info_alone["pi_hat"] == info["pi_hat"] and info_alone["o_gen"] == info["o_gen"]
+    assert np.array_equal(adjusted[rows], adjusted_alone)
+    est.s_star_below = 0.05                                                   # nobody below: no batch, no offset
+    unchanged, info = est.apply(qidx, source, score, queries.assign(s_star=0.5), veto)
+    assert np.array_equal(unchanged, score) and info["o_gen"] == 0.0 and info["queries"] == 0
 
 
 class _Linear:
@@ -222,7 +278,7 @@ def test_m3_orders_with_the_source_shift():
     dump0 = {}
     m3_orders(blend, used, queries, candidates, analogs, m2, pool, ecfp, dump=dump0)
     est = _estimator("G1")
-    est.offset = lambda pi: (-2.5, -2.5)         # a large offset, so that the lists visibly change
+    est.offsets = lambda pi: {"o_gen": -2.5, "o_pc": 0.0, "raw": -2.5}   # a large offset, so that the lists visibly change
     dump = {}
     shifted, f2 = m3_orders(blend, used, queries, candidates, analogs, m2, pool, ecfp, dump=dump, source_shift=est)
     pd.testing.assert_frame_equal(f, f2, check_exact=True)
@@ -252,7 +308,7 @@ def test_m3_orders_without_the_shift_is_unchanged():
     b, fb = m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, source_shift=None)
     assert all(np.array_equal(x, y) for x, y in zip(a, b))
     est = _estimator()
-    est.offset = lambda pi: (0.0, 0.0)            # a zero offset: the same lists as without the shift
+    est.offsets = lambda pi: {"o_gen": 0.0, "o_pc": 0.0, "raw": 0.0}   # a zero offset: the same lists as without the shift
     c, _ = m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, source_shift=est)
     assert all(np.array_equal(x, y) for x, y in zip(a, c))
 
@@ -283,6 +339,9 @@ def test_from_bundle_and_from_directory(tmp_path):
              "reference": REF.tolist(), "formula": "G1", "lambda": 1.0, "clip": [-3.0, 0.5], "em": {"iters": 1000, "tol": 1e-7},
              "features": FEATURES}
     b = SourceShift.from_bundle(bundle, block)
+    assert b.s_star_below is None and SourceShift.from_bundle(bundle, {**block, "batch_s_star_below": 0.8}).s_star_below == 0.8
+    with pytest.raises(AssertionError):   # a recorded reference term that does not fit the reference
+        SourceShift.from_bundle(bundle, {**block, "reference_log": 0.1})
     feats = pd.DataFrame(X[:50], columns=FEATURES)
     assert np.array_equal(a.predict(feats), b.predict(feats))
     pa, _ = a.estimate(feats)

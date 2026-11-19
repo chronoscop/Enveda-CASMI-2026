@@ -91,13 +91,15 @@ def export_c_model(out, run, groups, pool_dir, rankers, features, unmarked=False
 
 
 
-def export_source_shift(out, directory, formula, lam, hot_runs, blend_runs, blend_weight, posthoc_veto):
+def export_source_shift(out, directory, formula, lam, hot_runs, blend_runs, blend_weight, posthoc_veto, batch_below=None):
     """Copy a scripts/train_source_shift.py estimator (meta.json, clf_fold<k>.txt) into the bundle and return the source_shift block
     (casmi.ranker.source_shift: the adaptive offset of generated candidates). The estimator must have been trained on this bundle's
-    construction: the same ranker runs in both groups and order, the same blend weight and the post-hoc veto at this threshold."""
+    construction: the same ranker runs in both groups and order, the same blend weight and the post-hoc veto at this threshold.
+    batch_below: None (every molecule the branch ranks is the batch: the gated submission's low branch) or an s* threshold (a branch
+    that ranks every molecule: only those below it enter the batch and are shifted)."""
     import numpy as np
     from casmi.chem.pubchem_blocks import file_sha256
-    from casmi.ranker.source_shift import FEATURES, reference_log
+    from casmi.ranker.source_shift import FEATURES, PC_CLIP, PC_DEAD_ZONE, PC_FLOOR, reference_log
     directory = Path(directory)
     meta = json.loads((directory / "meta.json").read_text(encoding="utf-8"))
     cons = meta["construction"]
@@ -117,11 +119,16 @@ def export_source_shift(out, directory, formula, lam, hot_runs, blend_runs, blen
         names.append(f"source_shift_fold{k}.txt")
         shutil.copyfile(directory / f"clf_fold{k}.txt", out / names[-1])
     ref = np.asarray(meta["ref_all"], np.float64)
-    return {"classifiers": names, "sha256": {name: file_sha256(out / name) for name in names}, "T": meta["T_all"], "prior": meta["prior"],
-            "reference": meta["ref_all"], "formula": formula, "reference_log": reference_log(ref, formula), "lambda": float(lam),
-            "clip": meta["clip"], "em": meta["em"], "features": FEATURES, "gate": cons["gate"],
-            "batch": "every molecule the branch ranks, as one batch (the gated submission's low branch: s* < gate)",
-            "estimator": str(directory), "construction": cons, "estimator_lineage": meta["lineage"]}
+    block = {"classifiers": names, "sha256": {name: file_sha256(out / name) for name in names}, "T": meta["T_all"], "prior": meta["prior"],
+             "reference": meta["ref_all"], "formula": formula, "reference_log": reference_log(ref, formula), "lambda": float(lam),
+             "clip": meta["clip"], "em": meta["em"], "features": FEATURES, "gate": cons["gate"],
+             "batch_s_star_below": None if batch_below is None else float(batch_below),
+             "batch": ("every molecule the branch ranks, as one batch (the gated submission's low branch: s* < gate)" if batch_below is None
+                       else f"the molecules with s* < {batch_below} (missing s* counts as below) among those the branch ranks, as one batch"),
+             "estimator": str(directory), "construction": cons, "estimator_lineage": meta["lineage"]}
+    if formula == "two_level":   # the PubChem layer's constants and reference term
+        block["pc_layer"] = {"floor": PC_FLOOR, "dead_zone": PC_DEAD_ZONE, "clip": list(PC_CLIP), "reference_log": float(np.log(ref[1] / ref[0]))}
+    return block
 
 
 def main():
@@ -173,8 +180,11 @@ def main():
     parser.add_argument("--source-shift", help="a scripts/train_source_shift.py estimator folder (its estimator/): the adaptive offset of "
                         "generated candidates (casmi.ranker.source_shift), for a low branch with --m3-blend and --posthoc-veto; trained on "
                         "the out-of-fold scores of exactly this bundle's rankers")
-    parser.add_argument("--source-shift-formula", default="G1", choices=["original", "G1", "G2"], help="the offset formula (G1 since 2026-11-19)")
+    parser.add_argument("--source-shift-formula", default="G1", choices=["original", "G1", "G2", "two_level"],
+                        help="the offset formula (casmi.ranker.source_shift.FORMULAS; G1 since 2026-11-19); no offset: leave --source-shift out")
     parser.add_argument("--source-shift-lambda", type=float, default=1.0)
+    parser.add_argument("--source-shift-batch-below", type=float, help="only the molecules with s* below this enter the batch and are shifted "
+                        "(a low bundle that ranks every molecule, no gate); default: every molecule the branch ranks")
     args = parser.parse_args()
     if args.c_model and not args.m3_run:
         parser.error("--c-model needs --m3-run (model C feeds ranker groups)")
@@ -293,7 +303,7 @@ def main():
                     raise SystemExit("--source-shift is defined for a blended low branch with generated candidates")
                 m1["source_shift"] = export_source_shift(out, args.source_shift, args.source_shift_formula, args.source_shift_lambda,
                                                          [m3_run] + extra_runs, [Path(r) for r in blend["runs"]], args.m3_blend_weight,
-                                                         args.posthoc_veto)
+                                                         args.posthoc_veto, args.source_shift_batch_below)
             ac_features = any(f.startswith("ac_") for f in m3_config["features"])
             if args.ac_prior or ac_features:   # AnalytiCon-collection prior / features: COCONUT's collection keys ship along
                 from casmi.chem.pubchem_blocks import file_sha256
