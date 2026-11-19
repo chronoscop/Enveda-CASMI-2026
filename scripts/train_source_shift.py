@@ -486,6 +486,15 @@ def main():
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     log(f"Run directory: {out}")
+    git = subprocess.run(["git", "rev-parse", "HEAD"], cwd=paths.repo_root(), capture_output=True, text=True).stdout.strip()
+    dirty = bool(subprocess.run(["git", "status", "--porcelain"], cwd=paths.repo_root(), capture_output=True, text=True).stdout.strip())
+    settings = {k: v for k, v in vars(args).items() if k not in ("out", "compare")}
+    if (out / "config.json").is_file():   # a resumed run must be the same run
+        if read_json(out / "config.json")["args"] != settings:
+            raise SystemExit(f"{out} holds a run with other arguments")
+    else:
+        write_json(out / "config.json", {"script": "scripts/train_source_shift.py", "args": settings, "git_commit": git, "git_dirty": dirty,
+                                         "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
     stage_rows(args, out)
     stage_queries(args, out)
     stage_temperature_features(args, out)
