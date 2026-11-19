@@ -156,10 +156,27 @@ def export_source_shift(out, directory, formula, lam, hot_runs, blend_runs, blen
              "estimator": str(directory), "construction": cons, "estimator_lineage": meta["lineage"]}
     if shift_T is not None:   # the bundle ranks by more groups than the estimator's score: it reads the two tree groups' blend, the offset
         block["estimate"] = {"groups": [0, 1], "weights": [float(blend_weight), 1.0 - float(blend_weight)]}   # goes onto the full score
-        block["shift_temperature"] = float(shift_T)
+        block["shift_temperature"] = float(shift_T[0])
+        if shift_T[1] is not None:
+            block["shift_temperature_run"] = shift_T[1]
     if formula == "two_level":   # the PubChem layer's constants and reference term
         block["pc_layer"] = {"floor": PC_FLOOR, "dead_zone": PC_DEAD_ZONE, "clip": list(PC_CLIP), "reference_log": float(np.log(ref[1] / ref[0]))}
     return block
+
+
+def target_temperature(value, hot_runs, blend_runs, weights):
+    """--source-shift-target-temperature: a number, or a scripts/fit_target_temperature.py run (its T.json's T_all); the run's first two
+    groups must be the bundle's tree groups (the estimator's score) and its group weights the bundle's. Returns (T', run or None)."""
+    path = Path(value)
+    if not path.is_dir():
+        return float(value), None
+    cfg = json.loads((path / "config.json").read_text(encoding="utf-8"))
+    same = lambda a, b: [str(Path(x).resolve()) for x in a] == [str(Path(x).resolve()) for x in b]
+    if len(cfg["groups"]) < 2 or not (same(cfg["groups"][0], hot_runs) and same(cfg["groups"][1], blend_runs)):
+        raise SystemExit(f"{path}: its first two groups are not the bundle's tree groups")
+    if [float(w) for w in cfg["weights"]] != [float(w) for w in weights]:
+        raise SystemExit(f"{path}: group weights {cfg['weights']} differ from the bundle's {weights}")
+    return float(json.loads((path / "T.json").read_text(encoding="utf-8"))["T_all"]), str(path)
 
 
 def main():
@@ -218,8 +235,8 @@ def main():
                         "group after the tree groups (m3.nets)")
     parser.add_argument("--nets-c", help="the same on model C's M2 family (needs --c-model)")
     parser.add_argument("--group-weights", help="with network groups: every group's blend weight (main, blend, net M2, net C), comma separated")
-    parser.add_argument("--source-shift-target-temperature", type=float, help="with network groups: the temperature of the full ranking score "
-                        "(the offset's unit there; the estimator keeps reading the tree groups' blend)")
+    parser.add_argument("--source-shift-target-temperature", help="with network groups: the temperature of the full ranking score (the "
+                        "offset's unit there; the estimator keeps reading the tree groups' blend): a number or a scripts/fit_target_temperature.py run")
     parser.add_argument("--source-shift-batch-below", type=float, help="only the molecules with s* below this enter the batch and are shifted "
                         "(a low bundle that ranks every molecule, no gate); default: every molecule the branch ranks")
     args = parser.parse_args()
@@ -351,7 +368,8 @@ def main():
                 m1["source_shift"] = export_source_shift(out, args.source_shift, args.source_shift_formula, args.source_shift_lambda,
                                                          [m3_run] + extra_runs, [Path(r) for r in blend["runs"]], args.m3_blend_weight,
                                                          args.posthoc_veto, args.source_shift_batch_below,
-                                                         args.source_shift_target_temperature if nets else None)
+                                                         target_temperature(args.source_shift_target_temperature, [m3_run] + extra_runs,
+                                                                            [Path(r) for r in blend["runs"]], nets["weights"]) if nets else None)
             ac_features = any(f.startswith("ac_") for f in m3_config["features"])
             if args.ac_prior or ac_features:   # AnalytiCon-collection prior / features: COCONUT's collection keys ship along
                 from casmi.chem.pubchem_blocks import file_sha256

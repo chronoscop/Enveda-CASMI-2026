@@ -38,6 +38,9 @@ SCRIPT = {"m1": "run_cv.py m1", "m2": "train_m2.py", "m3": "train_m3.py", "fwd":
           "probes/c_cold_prod/blend/x17_C": "probes/group_blend.py --weights 0.5,0.5 --veto (CV pseudo run; train_source_shift.py checks its rebuild against it)",
           "source_shift_B": "train_source_shift.py",
           "nn_rankers": "train_nn_rankers.py --final (one call per table, M2 and C; seeds 0-2; <table>_s<seed>/config.json)",
+          "shift_target": "fit_target_temperature.py",
+          "probes/nn_retest/nets/M2": "probes/nn_retest/train_nn.py --table M2 (fold models, out-of-fold scores; train_nn_rankers.py reproduces it)",
+          "probes/nn_retest/nets/C": "probes/nn_retest/train_nn.py --table C (fold models, out-of-fold scores; train_nn_rankers.py reproduces it)",
           "probes/src_shift/estimator": "probes/src_shift/ (the estimator validated before deployment, untracked probe code; train_source_shift.py "
                                         "--compare: byte-identical)"}
 
