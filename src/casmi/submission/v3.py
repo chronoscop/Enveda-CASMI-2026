@@ -393,6 +393,8 @@ def write_candidate_dump(folder, features, dump, keys, smiles, molecule_ids, que
     if dump.get("prior") is not None:
         frame["prior"] = np.asarray(dump["prior"], np.float64)
     frame["veto"] = np.asarray(dump["veto"], bool)
+    if dump.get("unshifted") is not None:   # the bundle's source shift moved the generated rows: final = unshifted + o_gen * T there
+        frame["unshifted"] = np.asarray(dump["unshifted"], np.float64)
     frame["final"] = np.asarray(dump["final"], np.float64)
     frame["rank"] = rank
     frame.to_parquet(folder / "candidates.parquet", index=False)
@@ -414,19 +416,23 @@ def write_candidate_dump(folder, features, dump, keys, smiles, molecule_ids, que
                         "m2_family": "model C" if ("main" if g == 0 else "blend") in c_named else "M2"} for g, models in enumerate(groups)],
             "raw_columns": [f"raw_g{g}_s{s}" for g, s, _ in dump["raw"]], "posthoc_veto": m3.get("posthoc_veto", 0.0),
             "rows_by_source": {name: int((source == s).sum()) for s, name in enumerate(("pool", "pubchem", "generated"))}}
+    if dump.get("source_shift") is not None:
+        info["source_shift"] = dump["source_shift"]
     (folder / "dump.json").write_text(json.dumps(info, indent=1), encoding="utf-8")
     return info
 
 
 def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tmp/casmi_work", top_k=25,
         threads=None, mask_test_structures=False, mask_test_pool=False, pubchem_dir=None, popularity_dir=None, probe=None, smoke=None,
-        molecules=None, s_star_only=False, dump_candidates=False):
+        molecules=None, s_star_only=False, dump_candidates=False, source_shift=True):
     """smoke: rank only the first N molecules (sorted ids), the others get FALLBACK_SMILES; None = SMOKE_MOLECULES when this is a
     Kaggle run on the placeholder test (sha256), else 0 (local dry runs always run in full unless asked). molecules: rank only
     these molecule ids (the query-gated submission's branches, casmi.submission.gated; overrides smoke). s_star_only: stop after
     the M1 tables and write s_star.csv (molecule_id, s_star) to out_dir (the gate's pre-pass; method m3). dump_candidates (research
     only, off by default): method m3 also writes every candidate row's ranker scores to out_dir/candidate_dump (write_candidate_dump);
-    the submission files are the same either way."""
+    the submission files are the same either way. source_shift: with a bundle that has a "source_shift" block (the adaptive offset of
+    generated candidates, ranker/source_shift.py), apply it to the molecules this run ranks, all of them as one batch (in the gated
+    submission: the low branch's molecules); False ignores the block (checks only)."""
     import numba
     timings, started = {}, time.monotonic()
     out_dir, work = Path(out_dir), Path(work_dir)
@@ -508,6 +514,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     records, ranked_keys = [], {}
     m3_lists, pc_diagnostics, gen_count = None, None, None
     c_info = None   # model C's summary (m2c bundles)
+    shift_info = None   # the source shift's record of the batch (bundles with a source_shift block)
     if method == "m3":
         import lightgbm as lgb
         from ..ranker.inference import (add_pubchem, bundle_spectra, forward_candidate_scores, m3_orders, m3_tables, pubchem_inputs,
@@ -538,6 +545,14 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
             c_info = {"groups": list(c_config["groups"]), "precision": c_precision}
             timings["c_logits_seconds"] = round(time.monotonic() - t_c, 1)
         dump = {} if dump_candidates else None   # the candidate dump (write_candidate_dump): m3_orders fills it
+        shift = None
+        if config.get("source_shift") and source_shift:   # the adaptive offset of generated candidates (ranker/source_shift.py)
+            if "generated" not in config or "pubchem" not in config:
+                raise ValueError("the source shift is defined on the PubChem / generation path only")
+            from ..ranker.source_shift import SourceShift
+            shift = SourceShift.from_bundle(bundle, config["source_shift"])
+        elif config.get("source_shift"):
+            print("Source shift: the bundle has one, this run leaves it out (source_shift=False)", flush=True)
         # several rankers (seeds of one configuration) average their scores (checked on OOF scores)
         booster = [lgb.Booster(model_file=str(bundle / name)) for name in config["m3"].get("models", [config["m3"]["model"]])]
         if config["m3"].get("blend"):   # a second configuration's rankers, blended by within-query z-scores (ranker.inference.ranker_scores)
@@ -704,7 +719,15 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                                             structure_prior=structure_prior, workers=threads or available_cpus(),
                                             ref_mismatch=config["m3"].get("ref_mismatch", 0.0),
                                             veto=config["m3"].get("posthoc_veto", 0.0), prior=prior, analyticon=analyticon, dump=dump,
-                                            **({"m2_alt": c_scores, "alt_groups": alt_groups} if c_scores is not None else {}))
+                                            **({"m2_alt": c_scores, "alt_groups": alt_groups} if c_scores is not None else {}),
+                                            **({"source_shift": shift} if shift is not None else {}))
+            if shift is not None:   # the batch's estimate and offset (the run output and the manifest record them)
+                shift_info = shift.info
+                pi_hat = shift_info.get("pi_hat") or {}
+                print("Source shift: " + json.dumps({"queries": shift_info["queries"], "pi_hat": {k: round(v, 4) for k, v in pi_hat.items()},
+                                                     "o_gen_raw": shift_info.get("o_gen_raw"), "o_gen": shift_info["o_gen"],
+                                                     "formula": shift_info["formula"], "lambda": shift_info["lambda"],
+                                                     "em_steps": shift_info.get("em_steps")}), flush=True)
             gen_count = len(generated) if generated is not None else None
             smiles = np.concatenate([smiles] + [e.output_smiles.to_numpy() for e in extra])
             keys = np.concatenate([keys] + [e.official_key.to_numpy() for e in extra])
@@ -802,6 +825,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                               "in_top25_mean": round(float(ranked.gen_in_top25.mean()), 2), "structures": gen_count}
                              if gen_count is not None else None),
                **({"m2c": c_info} if c_info is not None else {}),
+               **({"source_shift": shift_info} if shift_info is not None else {}),
                "placeholder_check": placeholder_check(test, hashes, library, ranked_keys),
                "device": _device_summary(),
                "timings": {**timings, "total_seconds": round(time.monotonic() - started, 1)}}

@@ -19,6 +19,7 @@ from .features import (SOURCE_FEATURES, add_analyticon_features, add_consensus_f
                        add_ref_mismatch, add_reference_features, add_source_features, add_structure_prior_features, apply_x3,
                        build_features, posthoc_veto_mask, replace_m2_family)
 from .pubchem import extended_pool, merge_candidates, pubchem_rows, structures_from_records
+from .source_shift import candidate_source
 
 
 def m3_tables(m1, bundles, analog_rows, analog_sims, bundle_logits, instruments, excludes=None, reference=False):
@@ -179,7 +180,7 @@ def analyticon_prior(pool_keys, ext_pool, ext_ecfp, keys, beta_pool, beta_gen, t
 
 def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward=None, forward2=None, popularity=None,
               fragments=None, reference=None, x3=False, forward3=None, family=None, structure_prior=None, workers=1,
-              ref_mismatch=0.0, veto=0.0, prior=None, analyticon=None, m2_alt=None, alt_groups=(), dump=None):
+              ref_mismatch=0.0, veto=0.0, prior=None, analyticon=None, m2_alt=None, alt_groups=(), dump=None, source_shift=None):
     """Ranked pool ids per query (list aligned with queries.qidx) and the feature table. forward / forward2: (ll, cosine)
     arrays aligned with candidates (models/forward.py ForwardScorer) when the ranker uses FORWARD_FEATURES (fwd_*) /
     the second forward model's gfwd_* features; popularity: [len(candidates), 3] PubChem counts (POPULARITY_FEATURES);
@@ -197,7 +198,9 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward
     the returned table's rows: "raw" = [(group, seed, raw scores)] of every ranker (ranker_scores(parts=...)), "fused" = the seed
     means or the groups' query_z blend before the prior and the veto, "prior" (or None), "veto" = the veto mask, "final" = the
     scores the order uses, "order" = the row order (np.lexsort below), "weights" = the groups' blend weights (None: one group);
-    the lists are the same either way."""
+    the lists are the same either way. source_shift: None (the default), or a ranker.source_shift.SourceShift: after the prior and
+    the veto, it estimates the answers' source mix over every query of this call as one batch and adds its offset to the generated
+    candidates' scores before the order (its record of the batch: source_shift.info; with a dump, "unshifted" = the scores before)."""
     features = build_features(queries, candidates, analogs, pool, ecfp, m2, log=lambda *a, **k: None, workers=workers)
     if forward is not None:
         add_forward_features(features, *forward)
@@ -248,6 +251,14 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward
         scores = scores + np.asarray(prior)[features.pool_id.to_numpy(np.int64)]
     if veto:
         scores = np.where(posthoc_veto_mask(reference, veto), scores - 1e6, scores)
+    if source_shift is not None:   # the adaptive offset of generated candidates (ranker/source_shift.py): one batch = this call's queries
+        if not {"pubchem", "generated"} <= set(features.columns):
+            raise ValueError("the source shift needs the PubChem and generated flags of the candidates")
+        unshifted = scores
+        scores, _ = source_shift.apply(features.qidx.to_numpy(), candidate_source(features.pubchem.to_numpy(), features.generated.to_numpy()),
+                                       scores, queries, posthoc_veto_mask(reference, veto) if veto else None)
+        if dump is not None:
+            dump.update(unshifted=np.array(unshifted, copy=True), source_shift=source_shift.info)
     order = np.lexsort((features.pool_id.to_numpy(), features.mass_ppm.to_numpy(), -scores, features.qidx.to_numpy()))
     if dump is not None:
         dump.update(veto=posthoc_veto_mask(reference, veto) if veto else np.zeros(len(features), bool), final=np.array(scores, copy=True),
