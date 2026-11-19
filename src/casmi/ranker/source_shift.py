@@ -187,7 +187,7 @@ class SourceShift:
     last batch (pi-hat, o_gen, ...) is kept in .info."""
 
     def __init__(self, models, T, prior, reference, formula="original", lam=1.0, clip=DEFAULT_CLIP, em_iters=EM_ITERS, em_tol=EM_TOL,
-                 features=FEATURES, s_star_below=None):
+                 features=FEATURES, s_star_below=None, estimate=None, shift_T=None):
         if list(features) != FEATURES:
             raise ValueError(f"the classifiers' features {list(features)} are not this module's {FEATURES}")
         if formula not in FORMULAS:
@@ -199,6 +199,11 @@ class SourceShift:
         self.formula, self.lam, self.clip = formula, float(lam), (float(clip[0]), float(clip[1]))
         self.em_iters, self.em_tol = int(em_iters), float(em_tol)
         self.s_star_below = None if s_star_below is None else float(s_star_below)
+        # a bundle whose ranking score has more groups than the one the estimator was trained on: the estimator reads the fused score
+        # of these groups ({"groups": [...], "weights": [...]}, m3_orders), the offset goes onto the full score with its own temperature
+        self.estimate_groups = None if estimate is None else {"groups": [int(g) for g in estimate["groups"]],
+                                                              "weights": [float(w) for w in estimate["weights"]]}
+        self.shift_T = None if shift_T is None else float(shift_T)
         self.info = None
 
     @classmethod
@@ -225,7 +230,8 @@ class SourceShift:
             raise AssertionError("the bundle's reference_log is not its reference under its formula")
         models = [lgb.Booster(model_file=str(bundle / name)) for name in block["classifiers"]]
         return cls(models, block["T"], block["prior"], block["reference"], block["formula"], block["lambda"], block["clip"],
-                   block["em"]["iters"], block["em"]["tol"], block["features"], block.get("batch_s_star_below"))
+                   block["em"]["iters"], block["em"]["tol"], block["features"], block.get("batch_s_star_below"), block.get("estimate"),
+                   block.get("shift_temperature"))
 
     def features(self, qidx, source, score, queries, veto=None):
         """FEATURES of every query of `queries` (qidx + QUERY_COLUMNS) that has candidate rows, sorted by qidx; and the qidx of the
@@ -251,14 +257,15 @@ class SourceShift:
     def offsets(self, pi):
         return offsets(pi, self.reference, self.formula, self.lam, self.clip)
 
-    def adjust(self, score, source, o_gen, o_pc=0.0, rows=None):
-        """Score to rank by: generated rows + o_gen * T and PubChem-only rows + o_pc * T (calibrated units -> score units); rows: the
-        batch's rows (None: all)."""
+    def adjust(self, score, source, o_gen, o_pc=0.0, rows=None, T=None):
+        """Score to rank by: generated rows + o_gen * T and PubChem-only rows + o_pc * T (calibrated units -> score units; T = the
+        estimator's own unless given); rows: the batch's rows (None: all)."""
+        T = self.T if T is None else T
         src = np.asarray(source)
         gen = src == GENERATED if rows is None else (src == GENERATED) & rows
-        out = np.asarray(score, np.float64) + o_gen * self.T * gen
+        out = np.asarray(score, np.float64) + o_gen * T * gen
         if o_pc:
-            out = out + o_pc * self.T * (src == PUBCHEM if rows is None else (src == PUBCHEM) & rows)
+            out = out + o_pc * T * (src == PUBCHEM if rows is None else (src == PUBCHEM) & rows)
         return out
 
     def batch(self, queries):
@@ -267,17 +274,25 @@ class SourceShift:
             return queries
         return queries[~(queries.s_star.to_numpy(np.float64) >= self.s_star_below)]
 
-    def apply(self, qidx, source, score, queries, veto=None):
-        """Estimate pi-hat over the batch (batch(): every query, or those below s_star_below), compute the offsets and shift the
-        batch's generated (and, two_level, PubChem-only) rows: the adjusted scores (aligned with the inputs) and the record (also kept
-        in .info). An empty batch or a non-finite offset leaves the scores as they are."""
+    def apply(self, qidx, source, score, queries, veto=None, target=None):
+        """Estimate pi-hat over the batch (batch(): every query, or those below s_star_below) from `score`, compute the offsets and shift
+        the batch's generated (and, two_level, PubChem-only) rows: the adjusted scores (aligned with the inputs) and the record (also kept
+        in .info). target: another score of the same rows to shift instead (the full ranking score when the estimator reads a subset of
+        the ranker groups), in units of shift_T. An empty batch or a non-finite offset leaves the scores as they are."""
         qidx, source, score = np.asarray(qidx), np.asarray(source), np.asarray(score, np.float64)
+        T_shift = self.T if target is None else (self.shift_T if self.shift_T is not None else self.T)
+        if target is not None:
+            score_read, score = score, np.asarray(target, np.float64)
+        else:
+            score_read = score
         members = self.batch(queries)
         rows = None if self.s_star_below is None else np.isin(qidx, members.qidx.to_numpy())
         sub = (lambda x: x) if rows is None else (lambda x: None if x is None else np.asarray(x)[rows])   # noqa: E731
-        feats, missing = self.features(sub(qidx), sub(source), sub(score), members, sub(veto))
+        feats, missing = self.features(sub(qidx), sub(source), sub(score_read), members, sub(veto))
         info = {"formula": self.formula, "lambda": self.lam, "clip": list(clip_bounds(self.formula, self.clip)), "T": self.T,
                 "queries": int(len(feats)), "queries_without_rows": int(len(missing))}
+        if target is not None:
+            info.update(shift_T=T_shift, estimate_groups=self.estimate_groups)
         if self.s_star_below is not None:
             info.update(batch_s_star_below=self.s_star_below, queries_left_out=int(len(queries) - len(members)))
         if not len(feats):
@@ -285,7 +300,7 @@ class SourceShift:
             return score, self.info
         pi, est = self.estimate(feats)
         o = self.offsets(pi)
-        info.update(pi_hat=dict(zip(CLASSES, pi.tolist())), o_gen_raw=o["raw"], o_gen=o["o_gen"], o_gen_score_units=o["o_gen"] * self.T, **est)
+        info.update(pi_hat=dict(zip(CLASSES, pi.tolist())), o_gen_raw=o["raw"], o_gen=o["o_gen"], o_gen_score_units=o["o_gen"] * T_shift, **est)
         if self.formula == "two_level":
             info.update(o_pc=o["o_pc"], r_pc=o["r_pc"], o_gen_g1=o["o_gen_g1"])
         if not (np.isfinite(o["o_gen"]) and np.isfinite(o["o_pc"])):
@@ -295,4 +310,4 @@ class SourceShift:
         in_batch = (source == GENERATED) if rows is None else (source == GENERATED) & rows
         info["generated_rows_shifted"] = int(in_batch.sum())
         self.info = info
-        return self.adjust(score, source, o["o_gen"], o["o_pc"], rows), info
+        return self.adjust(score, source, o["o_gen"], o["o_pc"], rows, T_shift), info

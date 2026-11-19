@@ -117,7 +117,17 @@ def ranker_scores(model, features, used, tables=None, parts=None):
     if tables is not None and tables[0] is not None:
         features = tables[0]
     models = model if isinstance(model, (list, tuple)) else [model]
-    return np.mean([m.predict(features[used]) for m in models], axis=0)
+    return np.mean([_predict(m, features, used) for m in models], axis=0)
+
+
+def _predict(m, features, used):
+    """One ranker's scores: a LightGBM booster reads the used columns; a listwise network (ranker.nn.NetRanker) scores whole queries."""
+    return m.predict_table(features, used) if hasattr(m, "predict_table") else m.predict(features[used])
+
+
+def group_means(parts, n_groups):
+    """Each group's mean score from ranker_scores(parts=...) (the same arrays in the same order as its own mean)."""
+    return [np.mean([scores for group, _, scores in parts if group == g], axis=0) for g in range(n_groups)]
 
 
 def _ranker_scores_with_parts(model, features, used, tables, parts):
@@ -134,7 +144,7 @@ def _ranker_scores_with_parts(model, features, used, tables, parts):
     if tables is not None and tables[0] is not None:
         features = tables[0]
     models = model if isinstance(model, (list, tuple)) else [model]
-    raw = [m.predict(features[used]) for m in models]
+    raw = [_predict(m, features, used) for m in models]
     parts.extend((0, seed, scores) for seed, scores in enumerate(raw))
     return np.mean(raw, axis=0)
 
@@ -240,13 +250,15 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward
             raise ValueError(f"alt_groups {list(alt_groups)} outside the model's {n_groups} group(s)")
         alt = replace_m2_family(features.copy(), m2_alt)
         tables = [alt if g in set(alt_groups) else None for g in range(n_groups)]
-    if dump is None:
+    estimate = getattr(source_shift, "estimate_groups", None) if source_shift is not None else None
+    if dump is None and estimate is None:
         scores = ranker_scores(model, features, used, tables)
     else:
         parts = []
         scores = ranker_scores(model, features, used, tables, parts=parts)
-        dump.update(raw=parts, fused=np.array(scores, copy=True), weights=list(model["weights"]) if isinstance(model, dict) else None,
-                    prior=None if prior is None else np.asarray(prior)[features.pool_id.to_numpy(np.int64)])
+        if dump is not None:
+            dump.update(raw=parts, fused=np.array(scores, copy=True), weights=list(model["weights"]) if isinstance(model, dict) else None,
+                        prior=None if prior is None else np.asarray(prior)[features.pool_id.to_numpy(np.int64)])
     if prior is not None:
         scores = scores + np.asarray(prior)[features.pool_id.to_numpy(np.int64)]
     if veto:
@@ -255,8 +267,20 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward
         if not {"pubchem", "generated"} <= set(features.columns):
             raise ValueError("the source shift needs the PubChem and generated flags of the candidates")
         unshifted = scores
-        scores, _ = source_shift.apply(features.qidx.to_numpy(), candidate_source(features.pubchem.to_numpy(), features.generated.to_numpy()),
-                                       scores, queries, posthoc_veto_mask(reference, veto) if veto else None)
+        source = candidate_source(features.pubchem.to_numpy(), features.generated.to_numpy())
+        veto_mask = posthoc_veto_mask(reference, veto) if veto else None
+        if estimate is None:
+            scores, _ = source_shift.apply(features.qidx.to_numpy(), source, scores, queries, veto_mask)
+        else:   # the estimator reads the fused score of the groups it was trained on; its offset goes onto the full score (its own T)
+            if not isinstance(model, dict) or max(estimate["groups"]) >= len(model["groups"]):
+                raise ValueError(f"the source shift's estimate groups {estimate['groups']} are not groups of the model")
+            means = group_means(parts, len(model["groups"]))
+            read = sum(w * query_z(features.qidx.to_numpy(), means[g]) for g, w in zip(estimate["groups"], estimate["weights"]))
+            if prior is not None:
+                read = read + np.asarray(prior)[features.pool_id.to_numpy(np.int64)]
+            if veto:
+                read = np.where(veto_mask, read - 1e6, read)
+            scores, _ = source_shift.apply(features.qidx.to_numpy(), source, read, queries, veto_mask, target=scores)
         if dump is not None:
             dump.update(unshifted=np.array(unshifted, copy=True), source_shift=source_shift.info)
     order = np.lexsort((features.pool_id.to_numpy(), features.mass_ppm.to_numpy(), -scores, features.qidx.to_numpy()))
