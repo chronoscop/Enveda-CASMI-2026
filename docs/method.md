@@ -93,7 +93,7 @@ lean to opposite sides:
 
 | submission | high branch (s* ≥ 0.8) | low branch |
 |---|---|---|
-| A, hot | v17: the v16 configuration without popularity weights, + veto | query-z blend 0.5 / 0.5 of the tuned ranker (rank_xendcg objective) and rankers of the same configuration on model C's features, + veto |
+| A, hot | v17: the v16 configuration without popularity weights, + veto | query-z blend 0.5 / 0.5 of the tuned ranker (rank_xendcg objective) and rankers of the same configuration on model C's features, + veto, + the adaptive offset of generated candidates (below) |
 | B, cold-leaning | v16 + popularity split, + veto | query-z blend 0.5 / 0.5 of the tuned hot ranker and the tuned popularity-weighted LambdaRank ranker on model C's features, + veto |
 
 In B the cold group uses model C's features (since 2026-11-07). On its own, C did not make the cold ranker better (paired CV
@@ -103,6 +103,47 @@ A's low branch got the same kind of second group on 2026-11-18: three rankers of
 features, blended 0.5 / 0.5 with the tuned hot rankers. Gated, this improved A's CV main cell by +0.0048 (+0.0029 to +0.0068);
 the C group alone was +0.0020 (−0.0017 to +0.0056), so here too the gain comes from the blend. The CV table below is the
 construction before these changes.
+
+## Adaptive offset of generated candidates (submission A)
+
+The low-branch rankers learn from the training views how often each candidate source holds the answer: the pool (training
+structures and COCONUT), PubChem only, or generated. If the hidden test's de novo molecules are rarely one edit away from a pool
+structure, a generated candidate at the top of a list is usually wrong, and nothing in a single query tells the rankers so.
+Submission A (since 2026-11-19) corrects for this at test time, without labels, once over the whole test file. It is a label-shift
+correction: when only the shares of the answer sources change, the Bayes-optimal adjustment adds log(test share / training share)
+of a source to every candidate of that source.
+
+1. **Calibrated scale.** The low branch's ranking score (the 0.5 / 0.5 blend, vetoed candidates last) is divided by a temperature
+   T = 0.688, fitted on the CV's out-of-fold scores (mean log softmax probability of the answer).
+2. **Query features** (16): each source's softmax mass, best score and number of candidates; the top score, its probability and the
+   entropy of the list; the query's s*, best analog similarity, number of spectra and mass.
+3. **Where is the answer?** A LightGBM classifier gives four probabilities: the answer is a pool, a PubChem-only or a generated
+   candidate, or it is not in the list. The last class is learned from CV queries whose answer row was deleted, which is what an
+   unreachable query looks like. Five fold models are averaged.
+4. **The test's mix.** Label-shift EM (Saerens, Latinne and Decaestecker, 2002) over all low-branch molecules of the test file at once
+   gives the estimated shares π̂.
+5. **The offset.** o = clip(log(max(π̂_gen, 10⁻⁴) / max(π̂_pool + π̂_PubChem, 10⁻⁴)) − log(r_gen / (r_pool + r_PubChem)), −3, +0.5),
+   where r is the estimator's mean output on CV batches with the nominal class mix (log(r_gen / (r_pool + r_PubChem)) = −1.286).
+   Every generated candidate's score moves by o·T, then the lists are re-ranked. Only the generated source moves: on obscure
+   molecules the estimate of the PubChem share is biased (about half the true share).
+
+Validation, with o set by the estimator itself:
+
+- **CV.** Batches of 400 view instances drawn within folds, over worlds that vary the class shares and the part κ of class 3 that
+  generation can reach. At the nominal mix with class 3 reachable (κ = 1), MRR@25 of the whole test changes by −0.0006 (dm) /
+  −0.0015 (dpm). With class 3 out of reach (κ = 0) it gains +0.0072 / +0.0113, and with κ = 0.15 and fewer PubChem-only answers
+  +0.0053 / +0.0087 (95% intervals above 0). That is 77–100% of the best fixed offset chosen in hindsight. In batches without
+  generated answers, π̂_gen stays at or below 0.012. Controls: offsets estimated in one world and applied in another do worse than
+  matched ones; estimating with one ranker seed and ranking with another changes nothing; the offset falls monotonically with κ.
+- **External set.** 714 molecules outside the training data that take the low branch; 6 of them have a generated answer.
+  π̂_gen = 0.000, o = −3, and generated top candidates fall from 9.7% to 2.9% of the molecules. MRR@25 goes from 0.6126 to 0.6268:
+  +0.0142, 95% interval +0.0092 to +0.0193 by molecule and +0.0089 to +0.0201 by scaffold cluster (63 molecules better, 2 worse).
+  The 404 timsTOF molecules alone: +0.0112 (+0.0059 to +0.0174).
+- **Why the denominator holds every non-generated source.** A first form compared the generated share with the pool share alone. On a
+  batch without pool answers (the external set's synthetic timsTOF molecules) that ratio is undefined: the offset went to +0.5, raised
+  the generated candidates and cost 0.0056. With the pool and PubChem shares together, the same batch gets o = −3.
+
+Submission B has no offset.
 
 ## Cross-validation
 
@@ -156,6 +197,7 @@ class 3 is harder on the test.
 | final B (until 2026-11-07) | 'v16 + split' high branch, blend of the tuned hot and cold rankers | 0.415 |
 | final B | the cold rankers on model C's features | 0.436 |
 | final A | a second low-branch group: rankers of the tuned hot configuration on model C's features | pending |
+| final A | the adaptive offset of generated candidates in the low branch | pending |
 
 Differences below about 0.02 are within the noise of the public leaderboard (about 124 molecules).
 

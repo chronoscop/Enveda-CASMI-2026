@@ -263,7 +263,7 @@ def part_cv_batches(args, ref_mod):
                     pi_s, _ = em(g, priors[k])
                     _, raw_s = offset(pi_s, ref_fold[k], "original")
                     rec["vs_simulation"] = {"pi_hat_max_abs_diff": float(np.abs(pi_s - sim[f"{world}::pi"][k, b]).max()),
-                                            "o_raw_abs_diff": float(abs(raw_s - sim[f"{world}::o_raw"][k, b])),
+                                            "o_raw_abs_diff": abs(float(raw_s) - float(sim[f"{world}::o_raw"][k, b])),   # float64
                                             "stored_dtype": str(sim[f"{world}::pi"].dtype)}
                 out[f"{world} fold {k} batch {b}"] = rec
                 f = rec["formulas"]
@@ -291,12 +291,12 @@ def part_cv_off(args):
     cons = meta["construction"]
     hot, c_runs = [Path(r) for r in cons["hot_runs"]], [Path(r) for r in cons["c_runs"]]
     frame = pq.read_table(hot[0] / "oof.parquet", columns=["qidx", "qidx_base", "source", "id", "fold", "is_answer"]).to_pandas()
-    fold = frame.fold.to_numpy()
+    fold, n_all = frame.fold.to_numpy(), len(frame)
 
-    def m3(run):
+    def m3(run):   # every template row's out-of-fold score (oof.parquet, or a train_c_rankers.py run's oof_f<k>.npy by fold)
         if (run / "oof.parquet").is_file():
             return pq.read_table(run / "oof.parquet", columns=["m3"])["m3"].to_numpy()
-        out_m3 = np.zeros(len(frame), np.float32)
+        out_m3 = np.zeros(n_all, np.float32)
         for k in range(5):
             out_m3[fold == k] = np.load(run / f"oof_f{k}.npy")
         return out_m3
