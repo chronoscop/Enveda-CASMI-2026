@@ -5,8 +5,9 @@
         --veto runs/probes/ref_mismatch_t06 --m1-run $M1 --check-low runs/probes/hot_c/blend/low_C --out runs/source_shift_A2 \
         [--compare <an earlier estimator folder>]
 
---hot-runs / --c-runs: the two ranker groups' out-of-fold runs (oof.parquet with the m3 score of every CV candidate row, all in the first
-hot run's row order; results.parquet), as the bundle blends them (export_bundle.py --m3-run / --m3-extra and --m3-blend, weight 0.5).
+--hot-runs / --c-runs: the two ranker groups' runs as the bundle blends them (export_bundle.py --m3-run / --m3-extra and --m3-blend, weight
+0.5): train_m3.py runs (oof.parquet: the m3 score of every CV candidate row; the first hot run's rows and results.parquet are the template)
+or scripts/train_c_rankers.py runs (oof_f<k>.npy: fold k's rows in the template's order).
 Stages (each writes into --out and is skipped when its output exists; the whole run is a few minutes and about 15 GB):
 
   1. rows         the low branch's candidate rows (s* < --gate) with the bundle's ranking score: 0.5 z(mean of the hot runs) + 0.5 z(mean of
@@ -130,7 +131,17 @@ def stage_rows(args, out):
     q = frame.qidx.to_numpy()
     log(f"rows: template {hot[0]}: {len(frame):,} candidate rows")
 
+    fold = frame.fold.to_numpy()
+
     def m3(run):
+        if not (run / "oof.parquet").is_file():   # a ranker run of scripts/train_c_rankers.py: oof_f<k>.npy = fold k's rows in template order
+            out_m3 = np.zeros(len(frame), np.float32)
+            for k in range(5):
+                part = np.load(run / f"oof_f{k}.npy")
+                if len(part) != int((fold == k).sum()):
+                    raise SystemExit(f"{run}: oof_f{k}.npy has {len(part):,} rows, the template's fold {k} {int((fold == k).sum()):,}")
+                out_m3[fold == k] = part
+            return out_m3
         t = pq.read_table(run / "oof.parquet", columns=KEY_COLS + ["m3"])
         for c in KEY_COLS:
             if not np.array_equal(t[c].to_numpy(zero_copy_only=False), frame[c].to_numpy()):
@@ -461,7 +472,8 @@ def compare(out, other):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--hot-runs", required=True, help="the main group's out-of-fold runs (comma separated; the first is the row template)")
-    parser.add_argument("--c-runs", required=True, help="the blend group's out-of-fold runs (comma separated, rows in the template's order)")
+    parser.add_argument("--c-runs", required=True, help="the blend group's runs (comma separated): oof.parquet in the template's rows, or "
+                        "train_c_rankers.py runs with oof_f<k>.npy")
     parser.add_argument("--weight", type=float, default=0.5, help="the main group's blend weight (export_bundle.py --m3-blend-weight)")
     parser.add_argument("--veto", required=True, help="the post-hoc veto's CV scores run (scores.parquet: penalised candidates)")
     parser.add_argument("--m1-run", required=True)

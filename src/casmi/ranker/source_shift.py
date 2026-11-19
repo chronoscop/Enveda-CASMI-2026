@@ -121,18 +121,23 @@ def clip_bounds(formula, clip=DEFAULT_CLIP):
     return (lo, min(hi, 0.0)) if formula == "G2" else (lo, hi)
 
 
+def reference_log(reference, formula="original"):
+    """The formula's log ratio at the nominal reference: log(r_gen / r_pool) (original, G2) or log(r_gen / (r_pool + r_pc)) (G1)."""
+    ref = np.asarray(reference, np.float64)
+    return float(np.log(ref[2] / (ref[0] + ref[1]))) if formula == "G1" else float(np.log(ref[2] / ref[0]))
+
+
 def offset(pi, reference, formula="original", lam=1.0, clip=DEFAULT_CLIP):
     """(o_gen, raw): the offset of the generated candidates on the calibrated scale and the formula's raw log ratio (FORMULAS)."""
     if formula not in FORMULAS:
         raise ValueError(f"unknown offset formula {formula!r} (one of {FORMULAS})")
     pi = np.asarray(pi, np.float64)
-    ref = np.asarray(reference, np.float64)
     num = np.maximum(pi[2], PI_FLOOR)
     with np.errstate(divide="ignore", invalid="ignore"):
         if formula == "G1":
-            raw = float(np.log(num / np.maximum(pi[0] + pi[1], PI_FLOOR)) - np.log(ref[2] / (ref[0] + ref[1])))
+            raw = float(np.log(num / np.maximum(pi[0] + pi[1], PI_FLOOR)) - reference_log(reference, formula))
         else:
-            raw = float(np.log(num / pi[0]) - np.log(ref[2] / ref[0]))
+            raw = float(np.log(num / pi[0]) - reference_log(reference, formula))
     return float(np.clip(lam * raw, *clip_bounds(formula, clip))), raw
 
 
@@ -184,6 +189,8 @@ class SourceShift:
         for name in block["classifiers"]:
             if file_sha256(bundle / name) != block["sha256"][name]:
                 raise AssertionError(f"{name} differs from the bundle's record")
+        if "reference_log" in block and reference_log(block["reference"], block["formula"]) != block["reference_log"]:
+            raise AssertionError("the bundle's reference_log is not its reference under its formula")
         models = [lgb.Booster(model_file=str(bundle / name)) for name in block["classifiers"]]
         return cls(models, block["T"], block["prior"], block["reference"], block["formula"], block["lambda"], block["clip"],
                    block["em"]["iters"], block["em"]["tol"], block["features"])

@@ -25,6 +25,9 @@ computed at run time.
 With --pool-dir (scripts/build_catalog_pool.py), the bundle's pool.parquet, fingerprint arrays and c_pool_taut.parquet come from a
 pool asset that extends the config's pool (every structure of it unchanged, more structures added); the M1 / M2 / M3 / C runs were
 made on the config's pool, and the checks that tie them to it compare with that pool.
+With --source-shift (scripts/train_source_shift.py), a low branch also ships the adaptive offset of generated candidates
+(casmi.ranker.source_shift; block source_shift): the five classifiers source_shift_fold<k>.txt, the temperature, the classifiers'
+training prior, the nominal reference and the offset formula (--source-shift-formula, default G1).
 """
 import argparse
 from datetime import datetime, timezone
@@ -87,6 +90,40 @@ def export_c_model(out, run, groups, pool_dir, rankers, features, unmarked=False
             "rankers": {name: [str(r) for r in rankers[name]] for name in names}, "sha256": {name: file_sha256(out / name) for name in files}}
 
 
+
+def export_source_shift(out, directory, formula, lam, hot_runs, blend_runs, blend_weight, posthoc_veto):
+    """Copy a scripts/train_source_shift.py estimator (meta.json, clf_fold<k>.txt) into the bundle and return the source_shift block
+    (casmi.ranker.source_shift: the adaptive offset of generated candidates). The estimator must have been trained on this bundle's
+    construction: the same ranker runs in both groups and order, the same blend weight and the post-hoc veto at this threshold."""
+    import numpy as np
+    from casmi.chem.pubchem_blocks import file_sha256
+    from casmi.ranker.source_shift import FEATURES, reference_log
+    directory = Path(directory)
+    meta = json.loads((directory / "meta.json").read_text(encoding="utf-8"))
+    cons = meta["construction"]
+    resolved = lambda runs: [Path(r).resolve() for r in runs]   # noqa: E731
+    if resolved(cons["hot_runs"]) != resolved(hot_runs) or resolved(cons["c_runs"]) != resolved(blend_runs):
+        raise SystemExit(f"{directory} was trained on other rankers ({cons['hot_runs']} + {cons['c_runs']}) than this bundle's "
+                         f"({[str(r) for r in hot_runs]} + {[str(r) for r in blend_runs]})")
+    if float(cons["weight"]) != float(blend_weight):
+        raise SystemExit(f"{directory}: blend weight {cons['weight']}, the bundle's {blend_weight}")
+    veto_t = json.loads((Path(cons["veto"]) / "config.json").read_text(encoding="utf-8")).get("t")
+    if not posthoc_veto or float(veto_t) != float(posthoc_veto):
+        raise SystemExit(f"{directory}: CV veto threshold {veto_t}, the bundle's post-hoc veto {posthoc_veto}")
+    if meta["features"] != FEATURES:
+        raise SystemExit(f"{directory}: other features than casmi.ranker.source_shift's")
+    names = []
+    for k in range(5):
+        names.append(f"source_shift_fold{k}.txt")
+        shutil.copyfile(directory / f"clf_fold{k}.txt", out / names[-1])
+    ref = np.asarray(meta["ref_all"], np.float64)
+    return {"classifiers": names, "sha256": {name: file_sha256(out / name) for name in names}, "T": meta["T_all"], "prior": meta["prior"],
+            "reference": meta["ref_all"], "formula": formula, "reference_log": reference_log(ref, formula), "lambda": float(lam),
+            "clip": meta["clip"], "em": meta["em"], "features": FEATURES, "gate": cons["gate"],
+            "batch": "every molecule the branch ranks, as one batch (the gated submission's low branch: s* < gate)",
+            "estimator": str(directory), "construction": cons, "estimator_lineage": meta["lineage"]}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("bundle_dir")
@@ -133,6 +170,11 @@ def main():
                         "C features were computed with (the CV's C dumps: bf16 autocast)")
     parser.add_argument("--c-unmarked", action="store_true", help="accept rankers whose config.json does not say arm C (rankers trained "
                         "on M2's features: only to smoke-test the code path, never for a submission)")
+    parser.add_argument("--source-shift", help="a scripts/train_source_shift.py estimator folder (its estimator/): the adaptive offset of "
+                        "generated candidates (casmi.ranker.source_shift), for a low branch with --m3-blend and --posthoc-veto; trained on "
+                        "the out-of-fold scores of exactly this bundle's rankers")
+    parser.add_argument("--source-shift-formula", default="G1", choices=["original", "G1", "G2"], help="the offset formula (G1 since 2026-11-19)")
+    parser.add_argument("--source-shift-lambda", type=float, default=1.0)
     args = parser.parse_args()
     if args.c_model and not args.m3_run:
         parser.error("--c-model needs --m3-run (model C feeds ranker groups)")
@@ -246,6 +288,12 @@ def main():
                                              "ref_mismatch": float(m3_config.get("ref_mismatch", 0.0)), "posthoc_veto": float(args.posthoc_veto),
                                              "run": str(m3_run),
                                              "best_iterations": m3_report.get("best_iterations")}})
+            if args.source_shift:   # the adaptive offset of generated candidates (bundle block source_shift)
+                if not blend or not m3_config.get("generated"):
+                    raise SystemExit("--source-shift is defined for a blended low branch with generated candidates")
+                m1["source_shift"] = export_source_shift(out, args.source_shift, args.source_shift_formula, args.source_shift_lambda,
+                                                         [m3_run] + extra_runs, [Path(r) for r in blend["runs"]], args.m3_blend_weight,
+                                                         args.posthoc_veto)
             ac_features = any(f.startswith("ac_") for f in m3_config["features"])
             if args.ac_prior or ac_features:   # AnalytiCon-collection prior / features: COCONUT's collection keys ship along
                 from casmi.chem.pubchem_blocks import file_sha256
