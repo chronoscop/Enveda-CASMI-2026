@@ -360,13 +360,73 @@ def probe_value(probe, ranked, ranked_keys, config, popularity_dir=None):
     raise ValueError(f"unknown probe statistic {probe['statistic']!r}")
 
 
+CANDIDATE_DUMP = "candidate_dump"   # out_dir subfolder of run(dump_candidates=True)
+
+
+def write_candidate_dump(folder, features, dump, keys, smiles, molecule_ids, queries, config, bundle, pc_diagnostics=None):
+    """The candidate dump of a method-m3 run (run(dump_candidates=True); research only, the submission never reads it): folder/
+    candidates.parquet, one row per candidate row the rankers scored (m3_orders' feature table: qidx = query position, pool_id =
+    extended id), with molecule_id, source (0 = pool, 1 = PubChem, 2 = generated: the table's pubchem / generated flags), official_key
+    and smiles (keys / smiles per extended id: the strings the submission writes), mass_ppm (the order's tie-break), raw_g<group>_s<seed>
+    (every ranker's own score), fused (the seed mean or the groups' within-query z blend), prior (when the bundle has one), veto (the
+    post-hoc veto moved it below every other candidate), final (the score the order uses) and rank (1-based position in the molecule's
+    list; the submission keeps ranks 1..top_k); folder/queries.parquet, one row per ranked molecule: the M3 query table (s_star,
+    top_analog_sim, n_candidates = the pool window count, n_spectra, mass = mean neutral mass of its spectra, query_instrument, window),
+    the candidate rows per source (n_rows, n_pool, n_pc, n_gen) and, with the PubChem channel, pc_window / pc_listed; folder/dump.json:
+    the ranker groups (model files, blend weights, which groups read model C's M2 family), the veto threshold and the row counts."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    qidx = features.qidx.to_numpy(np.int64)
+    pool_id = features.pool_id.to_numpy(np.int64)
+    source = np.where(features.generated.to_numpy() == 1, 2, np.where(features.pubchem.to_numpy() == 1, 1, 0)).astype(np.int8)
+    order = np.asarray(dump["order"], np.int64)
+    rank = np.empty(len(order), np.int32)
+    q_sorted = qidx[order]
+    rank[order] = (pd.Series(q_sorted).groupby(q_sorted, sort=False).cumcount().to_numpy() + 1).astype(np.int32)
+    ids = np.asarray(molecule_ids, dtype=object)
+    frame = pd.DataFrame({"molecule_id": ids[qidx], "qidx": qidx.astype(np.int32), "pool_id": pool_id, "source": source,
+                          "official_key": np.asarray(keys, dtype=object)[pool_id], "smiles": np.asarray(smiles, dtype=object)[pool_id],
+                          "mass_ppm": features.mass_ppm.to_numpy()})
+    for group, seed, scores in dump["raw"]:
+        frame[f"raw_g{group}_s{seed}"] = np.asarray(scores, np.float64)
+    frame["fused"] = np.asarray(dump["fused"], np.float64)
+    if dump.get("prior") is not None:
+        frame["prior"] = np.asarray(dump["prior"], np.float64)
+    frame["veto"] = np.asarray(dump["veto"], bool)
+    frame["final"] = np.asarray(dump["final"], np.float64)
+    frame["rank"] = rank
+    frame.to_parquet(folder / "candidates.parquet", index=False)
+    q = queries.sort_values("qidx").reset_index(drop=True)
+    counts = pd.crosstab(pd.Series(qidx, name="qidx"), pd.Series(source, name="source")).reindex(index=q.qidx, columns=[0, 1, 2], fill_value=0)
+    q.insert(0, "molecule_id", ids[q.qidx.to_numpy(np.int64)])
+    q["n_rows"] = counts.sum(axis=1).to_numpy(np.int64)
+    q["n_pool"], q["n_pc"], q["n_gen"] = (counts[c].to_numpy(np.int64) for c in (0, 1, 2))
+    if pc_diagnostics is not None:
+        q["pc_window"] = [pc_diagnostics[m]["window"] for m in q.molecule_id]
+        q["pc_listed"] = [pc_diagnostics[m]["listed"] for m in q.molecule_id]
+    q.to_parquet(folder / "queries.parquet", index=False)
+    m3 = config["m3"]
+    groups = [m3.get("models", [m3.get("model")])] + ([m3["blend"]["models"]] if m3.get("blend") else [])
+    c_named = set((config.get("m2c") or {}).get("groups", []))
+    info = {"format": "casmi-candidate-dump-1", "bundle": str(bundle), "rows": int(len(frame)), "molecules": int(len(q)),
+            "groups": [{"group": g, "name": "main" if g == 0 else "blend", "models": list(models),
+                        "weight": None if dump.get("weights") is None else float(dump["weights"][g]),
+                        "m2_family": "model C" if ("main" if g == 0 else "blend") in c_named else "M2"} for g, models in enumerate(groups)],
+            "raw_columns": [f"raw_g{g}_s{s}" for g, s, _ in dump["raw"]], "posthoc_veto": m3.get("posthoc_veto", 0.0),
+            "rows_by_source": {name: int((source == s).sum()) for s, name in enumerate(("pool", "pubchem", "generated"))}}
+    (folder / "dump.json").write_text(json.dumps(info, indent=1), encoding="utf-8")
+    return info
+
+
 def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tmp/casmi_work", top_k=25,
         threads=None, mask_test_structures=False, mask_test_pool=False, pubchem_dir=None, popularity_dir=None, probe=None, smoke=None,
-        molecules=None, s_star_only=False):
+        molecules=None, s_star_only=False, dump_candidates=False):
     """smoke: rank only the first N molecules (sorted ids), the others get FALLBACK_SMILES; None = SMOKE_MOLECULES when this is a
     Kaggle run on the placeholder test (sha256), else 0 (local dry runs always run in full unless asked). molecules: rank only
     these molecule ids (the query-gated submission's branches, casmi.submission.gated; overrides smoke). s_star_only: stop after
-    the M1 tables and write s_star.csv (molecule_id, s_star) to out_dir (the gate's pre-pass; method m3)."""
+    the M1 tables and write s_star.csv (molecule_id, s_star) to out_dir (the gate's pre-pass; method m3). dump_candidates (research
+    only, off by default): method m3 also writes every candidate row's ranker scores to out_dir/candidate_dump (write_candidate_dump);
+    the submission files are the same either way."""
     import numba
     timings, started = {}, time.monotonic()
     out_dir, work = Path(out_dir), Path(work_dir)
@@ -477,6 +537,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
             c_logits, c_precision, c_selected = c_model_logits(bundle, c_config, test, curated, molecule_rows)
             c_info = {"groups": list(c_config["groups"]), "precision": c_precision}
             timings["c_logits_seconds"] = round(time.monotonic() - t_c, 1)
+        dump = {} if dump_candidates else None   # the candidate dump (write_candidate_dump): m3_orders fills it
         # several rankers (seeds of one configuration) average their scores (checked on OOF scores)
         booster = [lgb.Booster(model_file=str(bundle / name)) for name in config["m3"].get("models", [config["m3"]["model"]])]
         if config["m3"].get("blend"):   # a second configuration's rankers, blended by within-query z-scores (ranker.inference.ranker_scores)
@@ -636,13 +697,14 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                                                         workers=threads or available_cpus(), device=compute_device())
                 c_info.update(c_report)
                 timings["c_scores_seconds"] = round(time.monotonic() - t_c, 1)
-            orders, _ = m3_orders(booster, config["m3"]["features"], queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp, forward,
-                                  forward2, popularity, fragments,
-                                  reference_candidate_evidence(tables[1], merged) if use_reference else None, x3=config["m3"].get("x3", False),
-                                  forward3=forward3, family=family, structure_prior=structure_prior, workers=threads or available_cpus(),
-                                  ref_mismatch=config["m3"].get("ref_mismatch", 0.0),
-                                  veto=config["m3"].get("posthoc_veto", 0.0), prior=prior, analyticon=analyticon,
-                                  **({"m2_alt": c_scores, "alt_groups": alt_groups} if c_scores is not None else {}))
+            orders, m3_features = m3_orders(booster, config["m3"]["features"], queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp,
+                                            forward, forward2, popularity, fragments,
+                                            reference_candidate_evidence(tables[1], merged) if use_reference else None,
+                                            x3=config["m3"].get("x3", False), forward3=forward3, family=family,
+                                            structure_prior=structure_prior, workers=threads or available_cpus(),
+                                            ref_mismatch=config["m3"].get("ref_mismatch", 0.0),
+                                            veto=config["m3"].get("posthoc_veto", 0.0), prior=prior, analyticon=analyticon, dump=dump,
+                                            **({"m2_alt": c_scores, "alt_groups": alt_groups} if c_scores is not None else {}))
             gen_count = len(generated) if generated is not None else None
             smiles = np.concatenate([smiles] + [e.output_smiles.to_numpy() for e in extra])
             keys = np.concatenate([keys] + [e.official_key.to_numpy() for e in extra])
@@ -665,14 +727,20 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                                                         workers=threads or available_cpus(), device=compute_device())
                 c_info.update(c_report)
                 timings["c_scores_seconds"] = round(time.monotonic() - t_c, 1)
-            orders, _ = m3_orders(booster, config["m3"]["features"], *tables, pool, fingerprints["ecfp"], forward, None, popularity,
-                                  reference=reference_candidate_evidence(tables[1], tables[1]) if use_reference else None, x3=config["m3"].get("x3", False),
-                                  workers=threads or available_cpus(), ref_mismatch=config["m3"].get("ref_mismatch", 0.0),
-                                  veto=config["m3"].get("posthoc_veto", 0.0),
-                                  **({"m2_alt": c_scores, "alt_groups": alt_groups} if c_scores is not None else {}))
+            orders, m3_features = m3_orders(booster, config["m3"]["features"], *tables, pool, fingerprints["ecfp"], forward, None,
+                                            popularity, reference=reference_candidate_evidence(tables[1], tables[1]) if use_reference else None,
+                                            x3=config["m3"].get("x3", False), workers=threads or available_cpus(),
+                                            ref_mismatch=config["m3"].get("ref_mismatch", 0.0), veto=config["m3"].get("posthoc_veto", 0.0),
+                                            dump=dump, **({"m2_alt": c_scores, "alt_groups": alt_groups} if c_scores is not None else {}))
         m3_lists = dict(zip(rows_by_molecule.keys(), zip(orders, tables[0].to_dict("records"))))
         if pc_diagnostics is not None:
             pc_diagnostics = dict(zip(rows_by_molecule.keys(), pc_diagnostics))
+        if dump is not None:   # research only: every candidate row's ranker scores (write_candidate_dump)
+            t_dump = time.monotonic()
+            dump_info = write_candidate_dump(out_dir / CANDIDATE_DUMP, m3_features, dump, keys, smiles, list(rows_by_molecule.keys()),
+                                             tables[0], config, bundle, pc_diagnostics)
+            timings["candidate_dump_seconds"] = round(time.monotonic() - t_dump, 1)
+            print(f"candidate dump: {dump_info['rows']:,} rows of {dump_info['molecules']} molecules -> {out_dir / CANDIDATE_DUMP}", flush=True)
         timings["m3_seconds"] = round(time.monotonic() - t_m3, 1)
     for molecule_id, rows in rows_by_molecule.items():
         bundle_spectra = [spectra[i] for i in rows]
