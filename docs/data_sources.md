@@ -2,7 +2,8 @@
 
 Everything the submitted models were trained on or look up at inference time, with its licence and its role. No NIST
 library, no proprietary instrument-vendor library and no model weights trained on either were used anywhere in the
-pipeline. Every neural network in the submission was trained from scratch on the competition's `train.parquet`.
+pipeline. Every neural network in the submission was trained from scratch on the competition's `train.parquet`; the one model
+not trained here is RDKit's NP-likeness fragment model, built by its author from open data only (Models and weights).
 
 ## Data
 
@@ -22,7 +23,24 @@ pipeline. Every neural network in the submission was trained from scratch on the
 | MLP and GNN forward models | trained here (`scripts/train_forward.py`) on `train.parquet` peak annotations | this repository | predicted-spectrum match of every candidate |
 | FragForward (fragment-level forward model) | trained here (`scripts/train_fragforward.py`) | this repository | fragment-level likelihood of every candidate |
 | Parent ranker, generation pre-rankers, LightGBM rankers | trained here (`scripts/parent_lists.py`, `scripts/prune_generated.py`, `scripts/train_m3.py`) | this repository | class-3 generation and the final ranking |
-| NP-likeness fragment model `publicnp.model.gz` | shipped with RDKit (`rdkit/Contrib/NP_Score`; Ertl, Roggo and Schuffenhauer, J. Chem. Inf. Model. 48, 68, 2008) | BSD-3-Clause (RDKit) | NP-likeness feature of candidates |
+| NP-likeness fragment model `publicnp.model.gz` | RDKit's public NP_Score model, the file `rdkit/Contrib/NP_Score/publicnp.model.gz` of the pinned wheel `rdkit==2026.3.3` (method: Ertl, Roggo and Schuffenhauer, J. Chem. Inf. Model. 48, 68, 2008); trained on open data only (below) | BSD-3-Clause (RDKit) | NP-likeness features of candidates (`sp_np`, `sp_np_rank`, `sp_np_gap`; rankers of both final submissions) |
+
+The NP-likeness model is the only model in the submissions that was not trained here. The 2008 paper is cited for the method; the
+file used is RDKit's public model, whose training data the header of `rdkit/Contrib/NP_Score/npscorer.py` (the same RDKit wheel)
+states verbatim (comment lines, without the leading `#`):
+
+> for the training of this model only openly available data have been used<br>
+> ~50,000 natural products collected from various open databases<br>
+> ~1 million drug-like molecules from ZINC as a "non-NP background"<br>
+> <br>
+> peter ertl, august 2015
+
+SHA256 of `publicnp.model.gz`: `34db5b02d762e05a0243e640aee24202a5303b7ec810ced7ff929a233e082ab6` (2,077,102 bytes); of its
+decompressed content, which every bundle ships as `np_model.pkl` (Kaggle unpacks `.gz` files of a dataset) and records as
+`structure_prior.sha256` in `casmi_bundle.json`: `e0fac0ff02fccf8969a664bce7ee0188d69c7233bcd0dff21e6a8e04fddc3aba` (4,656,895 bytes).
+One loader (`casmi.chem.np_likeness.load_model`) reads it: the CV features from the installed RDKit's file (`train_m3.py
+--structure-prior smiles`; the high-branch rankers' table of `scripts/structure_prior.py`), the notebook from the bundle's copy,
+which `scripts/export_bundle.py` writes from the installed RDKit.
 
 ## Software
 
