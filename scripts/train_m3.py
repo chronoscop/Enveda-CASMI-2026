@@ -388,7 +388,7 @@ def main():
     parser.add_argument("--dump-features", help="write the assembled evidence columns of every candidate row to this parquet (probes)")
     parser.add_argument("--dump-ranker-inputs", help="write the ranker's inputs of every candidate row (qidx, is_answer, fold, dev, the "
                         "query's training weight, has_answer and every used feature; the row order of oof.parquet) to this parquet and stop "
-                        "before fitting (2026-10-21: the neural ranker, scripts/train_nn_ranker.py)")
+                        "before fitting (the listwise network rankers, scripts/train_nn_rankers.py; train_c_rankers.py)")
     parser.add_argument("--batch-masks", help="batch simulation (scripts/batch_sim.py masks_<density>.parquet): per base query, drop "
                         "the masked structures from its analogs ('analog'), pool candidates ('pool') and PubChem candidates ('pubchem')")
     parser.add_argument("--reuse-m3", help="load the fold models (fold_<k>.txt) of this M3 run instead of fitting them (same "

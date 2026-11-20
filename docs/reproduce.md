@@ -316,9 +316,10 @@ its `final.txt`. Per-file SHA256: [`lineage/bundles/casmi-v3-s3t17c.json`](linea
 Since 2026-11-19 final A also blends two groups of listwise neural rankers ([method](method.md#two-branches-and-two-submissions);
 model and inference `src/casmi/ranker/nn.py`), trained on the same ranker inputs: the M2 table (`$BASE`) and the C table (the six
 M2-family columns from `$CDUMPS`), the 73 features of the hot runs in their order, the hot query weights (`train_c_rankers.weights_table`,
-checked bit for bit against the hot-C rankers' `weights.parquet`). GPU, about 1.5 minutes and 20 GB per final model on an RTX 4090;
-without `--folds ""` it first fits the five fold models and writes their out-of-fold scores (`oof_f<k>.npy`, the CV readings and the
-temperature below); rerunning the command resumes (a checkpoint after every epoch, finished models skipped):
+checked bit for bit against the hot-C rankers' `weights.parquet`). GPU, about 1 to 1.5 minutes per model on an RTX 4090 (1.1 GB of
+GPU memory, 21 GB of host memory per process; the two tables can train side by side on one GPU); without `--folds ""` it first fits
+the five fold models and writes their out-of-fold scores (`oof_f<k>.npy`, the CV readings and the temperature T′ of section 10, which
+needs them); rerunning the command resumes (a checkpoint after every epoch, finished models skipped):
 
 ```bash
 for T in M2 C; do
@@ -328,10 +329,13 @@ done
 ```
 
 CUDA training is not bit-reproducible (scatter-add order), so a rerun gives slightly different networks. Ours: final models
-`runs/nn_rankers_20261119T121738Z` (`--folds ""`, git commit cda77da); the out-of-fold scores come from the same recipe in an earlier
-probe script (`runs/probes/nn_retest/nets/<T>_s<k>`). The tracked script refitted fold 0 / seed 0 of both tables: the same dev curve
-and best epoch, test-fold scores within 0.0004 (M2 table) and 0.006 (C table) of the probe's (score SD about 5), and the four-group
-construction gave all 18,718 fold-0 view instances the same answer rank with either version.
+`runs/nn_rankers_20261119T121738Z` (`--folds ""`, git commit cda77da); the out-of-fold scores come from the F2 probe
+(`runs/probes/nn_retest/nets/<T>_s<k>`, untracked probe code with the tracked computation: `casmi.ranker.nn`'s quantile tables,
+normal scores and scorer are the probe's function for function, and the training loop of `train_nn_rankers.py` differs from the
+probe's only in also saving the fold models). The command above, run from a clean clone (section 11), reproduced all 36 models
+(30 fold models, 6 finals) with the same best epoch and the same dev weighted MRR@25 to five decimals, though not bit for bit; with
+its out-of-fold scores the four-group construction gave all 93,348 CV view instances the registered answer rank and T′ came out
+bit for bit.
 
 ## 10. Bundles and submission
 
@@ -360,8 +364,9 @@ Final A's low bundle `casmi-v3-s3t17c-ss` (since 2026-11-19) is `casmi-v3-s3t17c
 trained from the CV out-of-fold scores of exactly the bundle's rankers (CPU, about 3 minutes and 15 GB):
 
 ```bash
-VETO=runs/probes/ref_mismatch_t06     # the CV's post-hoc veto set: python scripts/probes/ref_mismatch.py --base $V17_3 --reference $REFCV --t 0.6
-python scripts/probes/group_blend.py "$HOT_0,$HOT_1,$HOT_2" "<the hot-C seeds' out-of-fold runs>" --weights 0.5,0.5 --veto $VETO \
+python scripts/probes/ref_mismatch.py --base $V17_2 --reference $REFCV --t 0.6   # the CV's post-hoc veto set ($V17_2 = runs/m3_20261016T213118Z_3)
+VETO=runs/probes/ref_mismatch_t06     # where that script writes it
+python scripts/probes/group_blend.py "$HOT_0,$HOT_1,$HOT_2" "$HOTC_0,$HOTC_1,$HOTC_2" --weights 0.5,0.5 --veto $VETO \
   --out $LOW_C                        # the CV construction of the low branch (the training run checks its rebuild against it)
 python scripts/train_source_shift.py --hot-runs $HOT_0,$HOT_1,$HOT_2 --c-runs $HOTC_0,$HOTC_1,$HOTC_2 --veto $VETO --m1-run $M1 \
   --check-low $LOW_C --out runs/source_shift_<UTC>                       # -> estimator/ (meta.json, clf_fold0..4.txt)
@@ -378,7 +383,10 @@ EM on 100 dm- and 100 dpm-weighted nominal batches of 400 per fold). `--compare 
 `export_bundle.py --source-shift` refuses an estimator trained on other ranker runs, another blend weight or another veto threshold
 than the bundle's, and records the formula with its reference term (G1: log(r_gen / (r_pool + r_PubChem)) = −1.28551).
 Ours: `runs/source_shift_20261119T070851Z` (git commit 9934cff), whose five classifiers, temperature, priors and reference are
-byte-identical to those of the estimator validated on the CV and the external set.
+byte-identical to those of the estimator validated on the CV and the external set. `group_blend.py` reads the hot-C runs of
+`train_c_rankers.py` directly (their `oof_f<k>.npy`, fold k's scores in the hot runs' fold-k row order) since 2026-11-20; our `$LOW_C`
+(`runs/probes/hot_c/blend/low_C`) had been built through pseudo runs of an untracked probe script, and the command above gives its
+`results.parquet` byte for byte. The rebuild from a clean clone is in section 11.
 
 The offset is configured per bundle: `--source-shift-formula` original, G1 (deployed), G2 or two_level (G1 plus a PubChem-only layer:
 r_pc = log(max(π̂_PubChem, 10⁻³) / max(π̂_pool, 10⁻³)) − log(r_PubChem / r_pool), o_pc = clip(sign(r_pc)·max(|r_pc| − 0.5, 0), −1.5, +1.5)
@@ -442,11 +450,13 @@ Final A's bundle with the network groups (since 2026-11-19), `casmi-v3-s3t17c-nn
 `train_source_shift.py` fits T:
 
 ```bash
-NNM2_OOF=runs/probes/nn_retest/nets/M2_s0,runs/probes/nn_retest/nets/M2_s1,runs/probes/nn_retest/nets/M2_s2   # or the fold runs of train_nn_rankers.py
-NNC_OOF=runs/probes/nn_retest/nets/C_s0,runs/probes/nn_retest/nets/C_s1,runs/probes/nn_retest/nets/C_s2
+NNM2_OOF=$NN/M2_s0,$NN/M2_s1,$NN/M2_s2     # the networks' fold runs (section 9's command without --folds "": oof_f<k>.npy)
+NNC_OOF=$NN/C_s0,$NN/C_s1,$NN/C_s2
+python scripts/probes/group_blend.py "$HOT_0,$HOT_1,$HOT_2" "$HOTC_0,$HOTC_1,$HOTC_2" "$NNM2_OOF" "$NNC_OOF" \
+  --weights 0.25,0.25,0.25,0.25 --veto $VETO --out $FOUR      # the CV construction of the four groups (the T' run checks its rebuild against it)
 python scripts/fit_target_temperature.py --train-dir runs/source_shift_<UTC> \
   --groups "$HOT_0,$HOT_1,$HOT_2;$HOTC_0,$HOTC_1,$HOTC_2;$NNM2_OOF;$NNC_OOF" --weights 0.25,0.25,0.25,0.25 --veto $VETO \
-  --check <stored ranks of the construction>:<column> --out runs/shift_target_<UTC>
+  --check $FOUR/results.parquet:rank_m3 --out runs/shift_target_<UTC>
 python scripts/export_bundle.py outputs/bundles/casmi-v3-s3t17c-nn --m3-run $HOT_0 --m3-extra $HOT_1,$HOT_2 \
   --m3-blend $HOTC_0,$HOTC_1,$HOTC_2 --m3-blend-weight 0.5 --c-model $CF --c-groups blend $FINALS \
   --source-shift runs/source_shift_<UTC>/estimator --source-shift-formula G1 --source-shift-batch-below 0.8 \
@@ -456,9 +466,12 @@ python scripts/build_submission.py --bundle outputs/bundles/casmi-v3-s3t17c-nn $
 ```
 
 Ours: `runs/shift_target_20261119T122930Z`, T′ = 0.50992 (per fold 0.5129, 0.5099, 0.5070, 0.5070, 0.5070; the value the deployment
-was registered with, bit for bit). `export_bundle.py` refuses a T′ run whose first two groups are not the bundle's LightGBM groups or
-whose weights differ from `--group-weights`. The notebook scores the networks on the GPU (six models on 250,000 candidate rows: 0.4 s
-on an RTX 4090, 13 s on four CPU cores).
+was registered with, bit for bit), fitted on the probe's network out-of-fold scores (`runs/probes/nn_retest/nets/<T>_s<k>`, section 9)
+and checked against a construction stored by probe code (`runs/probes/z1/ranks.parquet:rank_A_new`). The commands above give the same
+T′ bit for bit from either set of network out-of-fold scores, the probe's or those of the tracked script's fold runs (section 11), and
+`$FOUR` equals the stored construction on all 93,348 view instances. `export_bundle.py` refuses a T′ run whose first two groups are not
+the bundle's LightGBM groups or whose weights differ from `--group-weights`. The notebook scores the networks on the GPU (six models
+on 250,000 candidate rows: 0.4 s on an RTX 4090, 13 s on four CPU cores).
 
 Submission A is `casmi-v3-s3t17c-nn` alone (kernel version 34, 2026-11-19; before it `casmi-v3-s3t17c-ssf` alone, version 32).
 `casmi-v3-x17c-ssf` alone was submitted as B the same day (version 33), but the final B is the gated `casmi-v3-v16sv` / `casmi-v3-x17c`
@@ -530,3 +543,19 @@ Model C regenerated from this code on another machine (RTX 4090, 2026-11-18), ag
 | `train_c.py` smoke runs (final, fold 1) | the recorded setup (parameters, bits, rows, groups, dev set, eligible negatives); loss at step 200 equal to the earlier code's on the same GPU; `--resume` continues from the checkpoint |
 | final model retrained (25,000 steps, 50 min) | nested dev MRR@25 0.7010 against the shipped model's 0.7048 (difference −0.0038, 95% interval −0.0101 to +0.0021 over 3,800 spectra); per-spectrum logit correlation 0.925; same top candidate in 79% of the spectra |
 | the submission's C path against the CV (`check_c_equivalence.py`, 1,600 view instances, 1,365 answers) | MRR@25 of the C ranker group 0.81573 with bfloat16 in test-like batches against its stored out-of-fold 0.81617: 19 answers change rank, 7 instances their top candidate (float32: 0.81693); on the RTX 3090 that computed the CV, 0.81618 with 5 changes. The candidates' wide bits equal the CV's for every sampled structure |
+
+Final A (`casmi-v3-s3t17c-nn`, kernel version 34) rebuilt from a clean clone of 7d8ca90 (the venv of section 0, `PYTHONPATH` on the
+clone; data, assets and the upstream runs of sections 2–7 and 9 taken as they are: M1, M2, the forward models, model C and the ranker
+inputs `runs/repro_x17c`), with the commands of sections 9–10 (2026-11-20, RTX 4090; LightGBM with the documented thread counts):
+
+| item | result |
+|---|---|
+| CV veto set (`scripts/probes/ref_mismatch.py --base $V17_2 ...`) | `scores.parquet` byte-identical (SHA256 `e0ce8922…`) |
+| hot-C rankers, seeds 0–2 (`train_c_rankers.py --config hot`, 27 threads) | `final.txt` byte-identical to the bundle's `m3_blend_0..2.txt`; `weights.parquet` and the 15 fold models and out-of-fold scores byte-identical to the stored runs |
+| low-branch construction `$LOW_C` (`group_blend.py`, from the rebuilt hot-C runs) | `results.parquet` and `config.json` byte-identical to `runs/probes/hot_c/blend/low_C` |
+| source-shift estimator (`train_source_shift.py`, 8 threads, from the rebuilt runs) | the five classifiers byte-identical to the bundle's `source_shift_fold0..4.txt`; T, priors, reference equal (`meta.json` differs only in paths and lineage) |
+| networks (`train_nn_rankers.py`, both tables, 30 fold models and 6 finals) | not bit for bit (CUDA); all 36 with the same best epoch and dev weighted MRR@25 to five decimals; the finals on CV fold 0's 11.5 M rows (`NetRanker.predict_table`, CPU): a near-constant offset (largest difference 0.0004–0.026, score SD 4.5–5.0, correlation 1.0 to 12 decimals), the same top candidate in all 18,718 queries and the same answer rank in all 16,648 with an answer; out-of-fold scores against the probe's: largest difference 0.019, the seed-mean groups with the same top candidate on all 93,348 view instances and the same answer rank on all 82,693 with a listed answer |
+| four-group construction `$FOUR` and T′ (`group_blend.py`, `fit_target_temperature.py`) | with the probe's network scores: `results.parquet` byte-identical to `runs/probes/nn_retest/blend/four`, `T.json` byte-identical; with the retrained fold models' scores: all 93,348 answer ranks equal to the registered construction, T′ = 0.5099175975748703 (every fold value too) bit for bit |
+| export (`export_bundle.py`, the command of section 10) | 31 of 38 files byte-identical to the shipped bundle; the six networks differ (retrained), `casmi_bundle.json` only in records (time, commit, run paths, the networks' SHA256) |
+| notebook (`build_submission.py`, version 34's arguments and `--docker-image`) | `kaggle_submission.ipynb` and `kernel-metadata.json` byte-identical to `build_final_hot_nn` |
+| submission path on 200 molecules of external set v2 (`predict.py`, GPU, 14 threads): rebuilt bundle against the shipped one; the shipped one run twice as the noise floor | MRR@25 0.6858 for all three runs; top candidate equal for 200 of 200 molecules in each pair; no answer changed rank; lists not identical for 28 of 200 molecules (shipped twice: 27), first difference at position 2–25 (median 15): the GPU path's run-to-run differences, as large between two runs of the shipped bundle; π̂ within run-to-run noise, o_gen −3 in all three |
