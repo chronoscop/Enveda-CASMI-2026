@@ -90,6 +90,24 @@ generator's inputs stay those of the CV). Rule 1a: they are pool structures for 
 known; rule 1b: one that the generator yields for a molecule stays that molecule's generated row (with its edit evidence) and
 leaves its window candidates, the others are window candidates like any pool structure. The PubChem channel excludes them either way.
 
+### CASMI 2022 reference spectra (optional; candidate submissions only, branch `casmi22-lib`)
+
+An optional step, measured on the CV and the external set but not used by the final submissions. It adds the CASMI 2022 organizers'
+Orbitrap reference spectra of the contest's 497 answer structures to the library and the answer structures to the candidate pool
+(sources and the open licence question of the answer table in [`data_sources.md`](data_sources.md)). The archive's SHA256 and its
+131 files' are checked; nothing is retrained.
+
+```bash
+python scripts/build_casmi22.py --download        # or --tgz <casmi_2022.tgz>; -> artifacts/casmi22/<key>/ (library_rows.parquet,
+                                                  #    reference.parquet, answers.parquet, matches.parquet, manifest.json)
+python scripts/export_casmi22_bundle.py --bundle outputs/bundles/casmi-v3-x17c --casmi22 artifacts/casmi22/<key> --out outputs/bundles/casmi-v3-x17c-c22
+python scripts/export_casmi22_bundle.py --bundle outputs/bundles/casmi-v3-v16sv --casmi22 artifacts/casmi22/<key> --out outputs/bundles/casmi-v3-v16sv-c22
+```
+
+The bundle's block `casmi22` names `casmi22_library.parquet` (train.parquet rows) and its SHA256; `casmi.submission.v3.run` appends
+these rows to the library after the training rows. A bundle without the block runs exactly as before. The added structures are
+ordinary pool structures (they have reference spectra), so no catalog rule applies.
+
 ## 3. Library search (M1)
 
 Entropy-similarity library search, mass windows and analog propagation for every CV query (CPU).

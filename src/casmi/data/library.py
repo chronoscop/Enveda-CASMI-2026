@@ -234,31 +234,40 @@ def _row_group_peaks(parquet_file, group):
     return mz, intensity, mz_offsets, misaligned.size
 
 
-def build_library(train_path, official_keys, out_dir, above_da=2.0, log=print):
-    """Curate every training spectrum; write spectra.parquet + mz/intensity/offsets/mass_order arrays."""
+def build_library(train_path, official_keys, out_dir, above_da=2.0, log=print, extra_paths=()):
+    """Curate every training spectrum; write spectra.parquet + mz/intensity/offsets/mass_order arrays. extra_paths: parquet files
+    with train.parquet's columns whose rows follow the training rows, curated the same way (a bundle's extra reference spectra,
+    casmi.data.casmi22); the result equals a library built from one file with those rows appended. Empty / None: the training rows
+    only (unchanged)."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     parquet_file = pq.ParquetFile(train_path)
     scalars = parquet_file.read(columns=SCALAR_COLUMNS).to_pandas()
+    extra_paths = list(extra_paths or ())
+    extra_files = [pq.ParquetFile(path) for path in extra_paths]
+    if extra_files:
+        scalars = pd.concat([scalars] + [f.read(columns=SCALAR_COLUMNS).to_pandas() for f in extra_files], ignore_index=True)
     meta = spectrum_metadata(scalars, official_keys)
     meta["n_peaks_raw"] = pd.to_numeric(scalars["num_peaks"], errors="coerce").fillna(-1).astype(np.int32).to_numpy()
     precursor = meta.precursor_mz.to_numpy()
     mz_parts, in_parts, off_parts, removed_parts, hash_parts = [], [], [], [], []
     base, row, misaligned_total = 0, 0, 0
-    for group in range(parquet_file.num_row_groups):
-        mz, intensity, offsets, misaligned = _row_group_peaks(parquet_file, group)
-        n = len(offsets) - 1
-        out_mz, out_int, out_off, removed = curate_flat(mz, intensity, offsets, precursor[row:row + n], float(above_da))
-        mz32, int32 = out_mz.astype(np.float32), out_int.astype(np.float32)
-        mz_parts.append(mz32)
-        in_parts.append(int32)
-        off_parts.append(out_off[1:] + base)
-        removed_parts.append(removed)
-        hash_parts.append(hash_flat(mz32, int32, out_off))
-        base += int(out_off[-1])
-        row += n
-        misaligned_total += int(misaligned)
-        log(f"library: row group {group + 1}/{parquet_file.num_row_groups}, {row:,} spectra, {base:,} peaks", flush=True)
+    for index, source in enumerate([parquet_file] + extra_files):
+        for group in range(source.num_row_groups):
+            mz, intensity, offsets, misaligned = _row_group_peaks(source, group)
+            n = len(offsets) - 1
+            out_mz, out_int, out_off, removed = curate_flat(mz, intensity, offsets, precursor[row:row + n], float(above_da))
+            mz32, int32 = out_mz.astype(np.float32), out_int.astype(np.float32)
+            mz_parts.append(mz32)
+            in_parts.append(int32)
+            off_parts.append(out_off[1:] + base)
+            removed_parts.append(removed)
+            hash_parts.append(hash_flat(mz32, int32, out_off))
+            base += int(out_off[-1])
+            row += n
+            misaligned_total += int(misaligned)
+            label = "row group" if index == 0 else f"extra file {index} ({Path(extra_paths[index - 1]).name}), row group"
+            log(f"library: {label} {group + 1}/{source.num_row_groups}, {row:,} spectra, {base:,} peaks", flush=True)
     if row != len(meta):
         raise AssertionError("Peak rows and scalar rows differ")
     offsets = np.concatenate(([0], np.concatenate(off_parts))).astype(np.int64)

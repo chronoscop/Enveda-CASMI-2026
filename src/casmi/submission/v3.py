@@ -428,6 +428,21 @@ def write_candidate_dump(folder, features, dump, keys, smiles, molecule_ids, que
     return info
 
 
+def extra_library(bundle, config):
+    """The bundle's extra reference spectra (block "casmi22": scripts/export_casmi22_bundle.py, casmi.data.casmi22): rows with
+    train.parquet's columns that the library appends after the training rows, checked against the recorded SHA256. A bundle
+    without the block: none (the library is the training rows only)."""
+    block = config.get("casmi22")
+    if not block:
+        return []
+    from ..chem.pubchem_blocks import file_sha256
+    path = Path(bundle) / block["library"]
+    if file_sha256(path) != block["sha256"]:
+        raise AssertionError(f"{path} differs from the SHA256 recorded in the bundle")
+    print(f"Extra reference spectra: {block['rows']:,} rows of {path.name} ({block.get('source', 'casmi22')})", flush=True)
+    return [path]
+
+
 def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tmp/casmi_work", top_k=25,
         threads=None, mask_test_structures=False, mask_test_pool=False, pubchem_dir=None, popularity_dir=None, probe=None, smoke=None,
         molecules=None, s_star_only=False, dump_candidates=False, source_shift=True):
@@ -458,7 +473,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     t = time.monotonic()
     labels = pd.read_parquet(bundle / "label_keys.parquet")
     build_library(data / "train.parquet", dict(zip(labels.normalized_smiles, labels.official_key)), work / "library",
-                  above_da=float(config["library_above_precursor_da"]))
+                  above_da=float(config["library_above_precursor_da"]), extra_paths=extra_library(bundle, config))
     library = Library(work / "library")
     view_mz, view_in, view_off, _ = search_view(np.load(work / "library" / "mz.npy"), np.load(work / "library" / "intensity.npy"),
                                                 np.load(work / "library" / "offsets.npy"), library.meta.precursor_mz.to_numpy(), params)
