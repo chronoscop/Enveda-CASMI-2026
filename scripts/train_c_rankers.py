@@ -36,6 +36,7 @@ for scripts/export_bundle.py --c-groups; "config" hot marks the hot configuratio
 fold_<k>.txt, oof_f<k>.npy, final.txt, fits.json. A hot run directory resumes only under the settings it was started with.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -77,7 +78,7 @@ from casmi.assets import available_cpus, read_json, write_json_atomic  # noqa: E
 from casmi.evaluation.views import SELECT_F1, SELECT_F2  # noqa: E402
 from casmi.ranker.features import M2_FAMILY  # noqa: E402
 from casmi.retrieval.rank import UNKNOWN_FAMILIES  # noqa: E402
-from train_m3 import fit, query_weights  # noqa: E402
+from train_m3 import fit, float32_matrix, query_weights  # noqa: E402
 
 QUERY_COLUMNS = ["qidx", "qidx_base", "view", "pc_only", "is_np", "query_instrument", "fold"]
 # configuration: the runs' LightGBM objective, whether they weight classes 2 and 3 by popularity, the weights.parquet column the fit uses
@@ -160,6 +161,28 @@ def check_dump_weights(run, m1_run, base_dumps, log):
             raise SystemExit(f"fold {k}: the weights differ from train_m3's in {dump} (made with --popularity-weights? other view instances?)")
 
 
+def concat_frames(parts, threads=1):
+    """pd.concat(parts, ignore_index=True) for frames with the same columns and numeric numpy dtypes, without pandas' single-threaded
+    copy: one array per column, the parts' values copied into it on up to `threads` threads (numpy releases the GIL while it copies),
+    so every column holds pd.concat's values in its dtype (any other frames go to pd.concat)."""
+    names = list(parts[0].columns)
+    dtypes = [parts[0][name].dtype for name in names] if len(set(names)) == len(names) else []
+    if (not dtypes or any(not isinstance(d, np.dtype) or d.kind not in "biuf" for d in dtypes)
+            or any(list(p.columns) != names or [p[name].dtype for name in names] != dtypes for p in parts)):
+        return pd.concat(parts, ignore_index=True)
+    bounds = np.cumsum([0] + [len(p) for p in parts])
+    columns = {name: np.empty(bounds[-1], dtype) for name, dtype in zip(names, dtypes)}
+
+    def fill(name):
+        for part, start, stop in zip(parts, bounds[:-1], bounds[1:]):
+            columns[name][start:stop] = part[name].to_numpy()
+
+    with ThreadPoolExecutor(max(1, min(threads, len(names)))) as pool:
+        for _ in pool.map(fill, names):
+            pass
+    return pd.DataFrame(columns, copy=False)
+
+
 def load(arm, used, base_dumps, c_dumps, log):
     """The five folds' rows in fold order; arm C with each fold's C in the M2 family."""
     columns = ["qidx", "is_answer", "fold", "dev", "has_answer"] + used
@@ -180,7 +203,7 @@ def load(arm, used, base_dumps, c_dumps, log):
             del c
         parts.append(t)
         log(f"fold {k}: {len(t):,} rows")
-    frame = pd.concat(parts, ignore_index=True)
+    frame = concat_frames(parts, available_cpus())
     del parts
     return frame
 
@@ -219,16 +242,17 @@ def main():
     weights.to_parquet(out / "weights.parquet", index=False)
     frame = load(ARGS.arm, used, base_dumps, c_dumps, log)
     weights_by_q = weights.set_index("qidx")[column]
-    if set(weights_by_q.index) != set(np.unique(frame.qidx.to_numpy())):
+    codes, queries = pd.factorize(frame.qidx.to_numpy())   # each row's query (one hash pass instead of a sort, a groupby, a reindex)
+    if set(weights_by_q.index) != set(queries):
         raise SystemExit("the weights do not cover the dumps' queries")
     has_answer = frame.has_answer.to_numpy(bool)
-    any_answer = frame.groupby("qidx").is_answer.transform("any").to_numpy()
-    expected = any_answer & (weights_by_q.reindex(frame.qidx).to_numpy() > 0)
+    any_answer = (np.bincount(codes, weights=frame.is_answer.to_numpy(bool), minlength=len(queries)) > 0)[codes]
+    expected = any_answer & (weights_by_q.reindex(queries).to_numpy() > 0)[codes]
     if not np.array_equal(has_answer, expected):   # train_m3: has_answer = an answer among the query's candidates and weight > 0
         raise SystemExit(f"has_answer differs from 'answer among candidates and weight > 0' on {int((has_answer != expected).sum()):,} rows")
     dev = frame.dev.to_numpy(bool)
     fold = frame.fold.to_numpy()
-    log(f"{len(frame):,} rows, {frame.qidx.nunique():,} queries, {len(used)} features; arm {ARGS.arm}{', hot configuration' if hot else ''}, "
+    log(f"{len(frame):,} rows, {len(queries):,} queries, {len(used)} features; arm {ARGS.arm}{', hot configuration' if hot else ''}, "
         f"seed {ARGS.seed}, {available_cpus()} threads; loaded in {(time.monotonic() - started) / 60:.1f} min")
     write_json_atomic(out / "config.json", {**record, **run_cv.git_state()})
     fits_path = out / "fits.json"
@@ -245,12 +269,12 @@ def main():
         log(f"  trained in {(time.monotonic() - t) / 60:.1f} min")
         model.save_model(str(out / f"fold_{k}.txt"), num_iteration=model.best_iteration)
         # fold k's rows as a float32 matrix, column by column (train_m3 predicts the DataFrame test[used]; every feature is float32 or a
-        # small integer, so the values, and the scores, are the same)
+        # small integer, so the values, and the scores, are the same). predict gets its thread count: without one LightGBM takes
+        # OpenMP's default, which importing torch sets to MKL_NUM_THREADS (1 here), so the scoring ran on one core (2026-11-22,
+        # runs/probes/fast_rankers.md). Each row is scored by one thread, tree by tree in order: the scores do not depend on the count
         rows = np.flatnonzero(fold == k)
-        matrix = np.empty((len(rows), len(used)), np.float32)
-        for j, name in enumerate(used):
-            matrix[:, j] = frame[name].to_numpy()[rows]
-        scores = model.predict(matrix, num_iteration=model.best_iteration)
+        matrix = float32_matrix(frame, rows, used, available_cpus())
+        scores = model.predict(matrix, num_iteration=model.best_iteration, num_threads=available_cpus())
         del matrix
         np.save(out / f"oof_f{k}.tmp.npy", scores.astype(np.float32))
         os.replace(out / f"oof_f{k}.tmp.npy", saved)

@@ -25,6 +25,7 @@ had them) and fixed-slot merges of the pool-only M1 list with the PubChem list i
 interleave_pool: the rule-based way to add a channel).
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import gc
 import json
 from pathlib import Path
@@ -134,21 +135,45 @@ def top1_pool_ids(frame, scores):
     return pd.Series(f.pool_id.to_numpy()[first], index=f.qidx.to_numpy()[first])
 
 
+def float32_matrix(features, rows, used, threads=1, block=1 << 16):
+    """The rows (positions) of the feature table as a float32 matrix, one column per used feature: every feature is float32 or a
+    small integer, so the values are the table's. Blocks of rows are filled column by column on up to `threads` threads (numpy
+    releases the GIL while it gathers and copies; every block is written by one thread, so the matrix is the serial one)."""
+    rows = np.asarray(rows, np.int64)
+    columns = []
+    for name in used:
+        column = features[name].to_numpy()
+        if column.dtype == np.float64 or (column.dtype.kind in "iu" and len(column) and np.abs(column).max() >= 1 << 24):
+            raise SystemExit(f"feature {name} ({column.dtype}) is not exact in float32")
+        columns.append(column)
+    matrix = np.empty((len(rows), len(used)), np.float32)
+
+    def fill(start):
+        part = rows[start:start + block]
+        for j, column in enumerate(columns):
+            matrix[start:start + len(part), j] = column[part]
+
+    starts = range(0, len(rows), block)
+    if threads > 1 and len(starts) > 1:
+        with ThreadPoolExecutor(min(threads, len(starts))) as pool:
+            for _ in pool.map(fill, starts):
+                pass
+    else:
+        for start in starts:
+            fill(start)
+    return matrix
+
+
 def lgb_dataset(features, rows, weights_by_q, used, reference=None):
     """LightGBM dataset of the rows (positions) of the feature table, grouped by query. The matrix is filled column by
-    column as float32 (every feature is float32 or a small integer, so the values are the table's) and handed over to
-    LightGBM: a boolean-indexed frame, its sorted copy and LightGBM's own float64 copy would each be as large again."""
+    column as float32 (float32_matrix: every feature is float32 or a small integer, so the values are the table's) and handed
+    over to LightGBM: a boolean-indexed frame, its sorted copy and LightGBM's own float64 copy would each be as large again."""
     rows = np.asarray(rows, np.int64)
     qidx = features.qidx.to_numpy()[rows]
     if (np.diff(qidx) < 0).any():
         order = np.argsort(qidx, kind="stable")
         rows, qidx = rows[order], qidx[order]
-    matrix = np.empty((len(rows), len(used)), np.float32)
-    for j, name in enumerate(used):
-        column = features[name].to_numpy()
-        if column.dtype == np.float64 or (column.dtype.kind in "iu" and len(column) and np.abs(column).max() >= 1 << 24):
-            raise SystemExit(f"feature {name} ({column.dtype}) is not exact in float32")
-        matrix[:, j] = column[rows]
+    matrix = float32_matrix(features, rows, used, available_cpus())
     starts = np.flatnonzero(np.r_[True, qidx[1:] != qidx[:-1]]) if len(qidx) else np.zeros(0, np.int64)
     return lgb.Dataset(matrix, label=features.is_answer.to_numpy()[rows].astype(int), group=np.diff(np.r_[starts, len(qidx)]),
                        weight=weights_by_q.reindex(qidx[starts]).to_numpy().repeat(np.diff(np.r_[starts, len(qidx)])),
@@ -228,11 +253,11 @@ def gate_ranks(features, queries, used, weights_by_q, oof, has_answer, rounds, o
         d_dev = lgb.Dataset(table[other & q_dev], label=label[other & q_dev], weight=q_w[other & q_dev], reference=d_tr)
         gate = lgb.train(dict(GATE_PARAMS, num_threads=available_cpus()), d_tr, num_boost_round=2000, valid_sets=[d_dev],
                          callbacks=[lgb.early_stopping(100, verbose=False), lgb.log_evaluation(0)])
-        p = gate.predict(table, num_iteration=gate.best_iteration)
+        p = gate.predict(table, num_iteration=gate.best_iteration, num_threads=available_cpus())
         a_rows = is_a_row & (row_fold != fold) & row_has
         spec = fit(f, np.flatnonzero(a_rows & ~row_dev), np.flatnonzero(a_rows & row_dev), weights_by_q, rounds, used,
                    lambda m: print(m, flush=True), overrides)
-        a_scores = spec.predict(f[used], num_iteration=spec.best_iteration)
+        a_scores = spec.predict(f[used], num_iteration=spec.best_iteration, num_threads=available_cpus())
         dev_q = np.flatnonzero((q_fold != fold) & q_dev & q_has & tims)
         dev_rows = np.concatenate([np.arange(starts[i], starts[i + 1]) for i in dev_q])
         dev_starts = np.r_[0, np.cumsum(np.diff(starts)[dev_q])]
@@ -939,10 +964,12 @@ def main():
             test = test.assign(**{k: float(v) for k, v in (pair.split("=") for pair in args.predict_with.split(","))})
         if reference_alt is not None:
             test = test.assign(**{name: reference_alt[name].to_numpy()[in_fold] for name in REFERENCE_FEATURES})
-        scores = model.predict(test[used], num_iteration=model.best_iteration)
+        # predict's thread count is explicit: LightGBM would take OpenMP's default, which importing torch sets to MKL_NUM_THREADS (1 in
+        # train_c_rankers.py) or else to the host's physical cores (64), not the container's CPUs; the scores do not depend on it
+        scores = model.predict(test[used], num_iteration=model.best_iteration, num_threads=available_cpus())
         if args.blend_m3:
             other = lgb.Booster(model_file=str(Path(args.blend_m3) / f"fold_{fold}.txt"))
-            both = pd.DataFrame({"q": test.qidx.to_numpy(), "a": scores, "b": other.predict(test[other.feature_name()])})
+            both = pd.DataFrame({"q": test.qidx.to_numpy(), "a": scores, "b": other.predict(test[other.feature_name()], num_threads=available_cpus())})
             g = both.groupby("q")
             scores = (((both.a - g.a.transform("mean")) / (g.a.transform("std") + 1e-9))
                       + ((both.b - g.b.transform("mean")) / (g.b.transform("std") + 1e-9))).to_numpy()
