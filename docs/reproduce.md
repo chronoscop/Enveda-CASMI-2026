@@ -90,11 +90,11 @@ generator's inputs stay those of the CV). Rule 1a: they are pool structures for 
 known; rule 1b: one that the generator yields for a molecule stays that molecule's generated row (with its edit evidence) and
 leaves its window candidates, the others are window candidates like any pool structure. The PubChem channel excludes them either way.
 
-### CASMI 2022 reference spectra (optional; candidate submissions only, branch `casmi22-lib`)
+### CASMI 2022 reference spectra (final B)
 
-An optional step, measured on the CV and the external set but not used by the final submissions. It adds the CASMI 2022 organizers'
+Used by final B (kernel version 36, submission 58668817; final A does not use it). It adds the CASMI 2022 organizers'
 Orbitrap reference spectra of the contest's 497 answer structures to the library and the answer structures to the candidate pool
-(sources and the open licence question of the answer table in [`data_sources.md`](data_sources.md)). The archive's SHA256 and its
+(sources and licences in [`data_sources.md`](data_sources.md)). The archive's SHA256 and its
 131 files' are checked; nothing is retrained.
 
 ```bash
@@ -427,7 +427,7 @@ The notebooks route every test molecule by its library similarity s* (s* ≥ 0.8
 COMMON="--gate 0.8 --pubchem-dataset <you>/casmi-pubchem-index --popularity-dataset <you>/casmi-pubchem-popularity \
 --popularity-split-dataset <you>/casmi-pubchem-popularity-split --accelerator NvidiaTeslaT4"
 python scripts/build_submission.py --bundle outputs/bundles/casmi-v3-v17v  --gated-low outputs/bundles/casmi-v3-s3t17c-ss $COMMON --out build_final_hot/kaggle_submission.ipynb
-python scripts/build_submission.py --bundle outputs/bundles/casmi-v3-v16sv --gated-low outputs/bundles/casmi-v3-x17c  $COMMON --out build_final_x1c/kaggle_submission.ipynb
+python scripts/build_submission.py --bundle outputs/bundles/casmi-v3-v16sv-c22 --gated-low outputs/bundles/casmi-v3-x17c-c22  $COMMON --out build_final_v27_c22/kaggle_submission.ipynb   # final B
 kaggle kernels push -p build_final_hot      # then: kaggle competitions submit <competition> -f submission.csv -k <kernel> -v <version> -m ...
 ```
 
@@ -492,8 +492,9 @@ the bundle's LightGBM groups or whose weights differ from `--group-weights`. The
 on 250,000 candidate rows: 0.4 s on an RTX 4090, 13 s on four CPU cores).
 
 Submission A is `casmi-v3-s3t17c-nn` alone (kernel version 34, 2026-11-19; before it `casmi-v3-s3t17c-ssf` alone, version 32).
-`casmi-v3-x17c-ssf` alone was submitted as B the same day (version 33), but the final B is the gated `casmi-v3-v16sv` / `casmi-v3-x17c`
-without the offset (version 27), kept as the cold, public-validated pick. Before, both were gated: A
+`casmi-v3-x17c-ssf` alone was submitted as B the same day (version 33). The final B is the gated `casmi-v3-v16sv-c22` / `casmi-v3-x17c-c22`
+without the offset (version 36, 2026-11-21, public 0.437): version 27 (`casmi-v3-v16sv` / `casmi-v3-x17c`, 0.436) plus the CASMI 2022
+reference spectra above. Before, both were gated: A
 `casmi-v3-v17v` / `casmi-v3-s3t17c-ss` (11-19), `casmi-v3-s3t17c` (11-18), `casmi-v3-s3t17` (until 11-18); B `casmi-v3-v16sv` /
 `casmi-v3-x17c` (`casmi-v3-x17` until 11-07). Submitted candidates with the catalog pool, not used as finals: B′ `casmi-v3-v16sv-ac` /
 `casmi-v3-x17c-ac`, A′ `casmi-v3-v17v-ac` / `casmi-v3-s3t17c-ac`.
