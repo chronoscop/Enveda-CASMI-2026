@@ -1,0 +1,24 @@
+{
+  "coconut_path": "data/external/coconut/coconut_csv_lite-10-2026.zip",
+  "workers": 0,
+  "chunk_size": 20000,
+  "ecfp_radius": 2,
+  "ecfp_bits": 2048,
+  "pool_mass_range": [
+    100.0,
+    1500.0
+  ],
+  "report_window_ppm": 10.0,
+  "library_above_precursor_da": 2.0,
+  "library_window_ppm": 10.0,
+  "self_search_queries": 2000,
+  "search": {
+    "tolerance_da": 0.02,
+    "precursor_removal_da": 1.6,
+    "centroid_da": 0.05,
+    "noise_threshold": 0.01,
+    "max_peaks": 0,
+    "entropy_weighting": true
+  },
+  "pubchem_dir": "data/external/pubchem_20261125"
+}
