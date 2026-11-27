@@ -139,19 +139,25 @@ python scripts/train_m2.py --m1-run $M1 ...same parameters... --final           
 Structure-to-spectrum models scored against the query spectra. Peak formulas first (library annotation by mass decomposition):
 
 ```bash
-python scripts/annotate_library.py --floor 0.01 --ppm 10.0 --abs 0.002                # -> $ANNOT [annot_full_20261010T012540Z]
+python scripts/annotate_library.py --floor 0.01 --ppm 10.0 --abs 0.002 --m1-run $M1  # -> $ANNOT [annot_full_20261010T012540Z]
+python scripts/build_pool_graphs.py --m1-run $M1      # graphs of every pool structure -> artifacts/pool_graphs/<pool key>.pkl (FragForward reads it)
 ```
+
+`--m1-run` names the run whose assets (library, pool) are used; the scripts' defaults are our runs (`m1_20261008T190411Z` for the
+annotation, `m1_20261011T042236Z` for the graphs), whose library and pool are the same assets. The forward models read the binned
+features' condition vectors through the config of an M2 run (`--m2-run`, default our final M2 run; any M2 run of the same library
+names the same features).
 
 Each model is trained per CV fold (`--fold 0..4`) for the CV features and once on all data (`--fold -1`) for the submission:
 
 ```bash
 # MLP on ECFP
-for f in 0 1 2 3 4 -1; do python scripts/train_forward.py --annot $ANNOT --m1-run $M1 --fold $f; done
+for f in 0 1 2 3 4 -1; do python scripts/train_forward.py --annot $ANNOT --m1-run $M1 --m2-run $M2F --fold $f; done
 # GNN (8 layers, width 512)
-for f in 0 1 2 3 4 -1; do python scripts/train_forward.py --annot $ANNOT --m1-run $M1 --fold $f --encoder gnn --dim 512 --gnn-layers 8; done
+for f in 0 1 2 3 4 -1; do python scripts/train_forward.py --annot $ANNOT --m1-run $M1 --m2-run $M2F --fold $f --encoder gnn --dim 512 --gnn-layers 8; done
 # FragForward: fragment-level forward model; the final model trains on all structures
-for f in 0 1 2 3 4; do python scripts/train_fragforward.py --annot $ANNOT --m1-run $M1 --fold $f; done
-python scripts/train_fragforward.py --annot $ANNOT --m1-run $M1 --fold -1 --all-structures
+for f in 0 1 2 3 4; do python scripts/train_fragforward.py --annot $ANNOT --m1-run $M1 --m2-run $M2F --fold $f; done
+python scripts/train_fragforward.py --annot $ANNOT --m1-run $M1 --m2-run $M2F --fold -1 --all-structures
 ```
 
 Ours: MLP folds `fwd_20261011T091325Z`…`T100125Z`, final `fwd_20261010T040025Z`; GNN folds `fwd_20261011T101809Z`…`T144037Z`,

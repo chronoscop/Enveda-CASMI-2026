@@ -125,6 +125,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--annot")
     parser.add_argument("--m1-run", default=M1_RUN, help="M1 run whose CV design (stage1.json dirs) defines the fold masks")
+    parser.add_argument("--m2-run", default=M2_RUN, help="M2 run whose config.json names the binned features (their cond.npy: the "
+                        "spectra's condition vectors); the default is the published final M2 run")
     parser.add_argument("--fold", type=int, default=0, help="CV fold whose structures are held out; -1 = final")
     parser.add_argument("--k", type=int, default=30000)
     parser.add_argument("--encoder", choices=("mlp", "gnn", "gnnfrag"), default="mlp", help="structure encoder: ECFP4 + MACCS bits or a graph network")
@@ -192,7 +194,7 @@ def main():
     print("Run directory:", out, flush=True)
     rank = args.rank_weight > 0
     dirs = {k: Path(v) for k, v in read_json(Path(args.m1_run) / "stage1.json")["dirs"].items()}
-    m2_config = read_json(Path(M2_RUN) / "config.json")
+    m2_config = read_json(Path(args.m2_run) / "config.json")
     if not args.resume:
         write_json_atomic(out / "config.json", {**vars(args), "binned_dir": m2_config["binned_dir"], **run_cv.git_state()})
     annot = Path(args.annot)

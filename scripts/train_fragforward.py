@@ -140,6 +140,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--annot")
     parser.add_argument("--m1-run", default=M1_RUN, help="M1 run whose CV design (stage1.json dirs) defines the fold masks")
+    parser.add_argument("--m2-run", default=M2_RUN, help="M2 run whose config.json names the binned features (their cond.npy: the "
+                        "spectra's condition vectors); the default is the published final M2 run")
     parser.add_argument("--fold", type=int, default=0, help="CV fold whose structures are held out; -1 = final")
     parser.add_argument("--dim", type=int, default=512, help="node / embedding width of the graph encoder")
     parser.add_argument("--gnn-layers", type=int, default=8)
@@ -171,7 +173,7 @@ def main():
     parser.add_argument("--workers", type=int, default=max(1, available_cpus() - 2), help="processes that enumerate the pieces")
     parser.add_argument("--resume", help="continue runs/ffwd_<UTC> from its last.pt (its saved settings)")
     parser.add_argument("--all-structures", action="store_true", help="with --fold -1: the dev rows train too (the final "
-                        "model on 100% of the structures); every epoch is saved as best.pt, so the last one ships")
+                        "model on 100%% of the structures); every epoch is saved as best.pt, so the last one ships")
     parser.add_argument("--init", help="isomer fine-tune: start from this run's best.pt, with its data and "
                         "model settings and fold")
     parser.add_argument("--listwise", type=float, default=0.0, help="weight of the listwise isomer loss: cross entropy of the softmax "
@@ -225,7 +227,7 @@ def main():
         out = paths.new_run_dir("ffwd")
     print("Run directory:", out, flush=True)
     dirs = {k: Path(v) for k, v in read_json(Path(args.m1_run) / "stage1.json")["dirs"].items()}
-    m2_config = read_json(Path(M2_RUN) / "config.json")
+    m2_config = read_json(Path(args.m2_run) / "config.json")
     if not args.resume:
         write_json_atomic(out / "config.json", {**vars(args), "encoder": "fragfwd", "binned_dir": m2_config["binned_dir"], **run_cv.git_state()})
     annot = Path(args.annot)

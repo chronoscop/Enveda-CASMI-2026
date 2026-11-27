@@ -76,7 +76,6 @@ kaggle.json
 /scripts/build_extra_queries.py
 /scripts/build_ion_prior.py
 /scripts/build_peak_targets.py
-/scripts/build_pool_graphs.py
 /scripts/build_pool_scaffolds.py
 /scripts/build_relatives.py
 /scripts/check_parent_equivalence.py

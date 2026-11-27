@@ -2,6 +2,7 @@
 """Formula annotations of every usable library spectrum: the training targets of the forward model (M-fwd).
 
     python scripts/annotate_library.py                     # all spectra (~10 min with 6 workers)
+    python scripts/annotate_library.py --m1-run runs/m1_<UTC>   # the assets of another M1 run (a rebuild from scratch)
 
 A spectrum is usable when its structure's formula (pool, official key) and its adduct parse, the adduct is a
 monomer (n = 1; dimer spectra are not in the hidden test and multiply the formula ambiguity) and the
@@ -82,11 +83,13 @@ def main():
     parser.add_argument("--chunk", type=int, default=2000)
     parser.add_argument("--workers", type=int, default=0)
     parser.add_argument("--limit", type=int, default=0, help="first N usable spectra (smoke test)")
+    parser.add_argument("--m1-run", default=M1_RUN, help="M1 run whose assets are annotated (stage1.json dirs: library, pool); "
+                        "the default is the run of the published annotation")
     args = parser.parse_args()
     started = time.monotonic()
     out = paths.new_run_dir("annot_full")
     print("Run directory:", out, flush=True)
-    dirs = {k: Path(v) for k, v in read_json(Path(M1_RUN) / "stage1.json")["dirs"].items()}
+    dirs = {k: Path(v) for k, v in read_json(Path(args.m1_run) / "stage1.json")["dirs"].items()}
     write_json_atomic(out / "config.json", {**vars(args), "library": str(dirs["library"]), "pool": str(dirs["pool"]),
                                             "families": FAMILIES, **run_cv.git_state()})
     meta = pd.read_parquet(dirs["library"] / "spectra.parquet",
