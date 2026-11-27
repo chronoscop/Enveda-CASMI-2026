@@ -15,6 +15,10 @@ World models (one Monte Carlo world = world parameters + one 276-molecule privat
   ext2  as ext with the NP side = v2 np_like + R2 AnalytiCon s* < 0.8 (316; AnalytiCon = the vendor of Enveda's NP standards,
         collision rate 5.3% against 16.5% in v2 np_like); its own random stream, so cv / ext stay FINAL-PAIR's draws.
 With the FINAL-PAIR prior ("FP") and the 17 original constructions first, cv and ext reproduce runs/probes/final_pair/analysis.json.
+
+Class-1 guards (2026-11-27, casmi.evaluation.guards): the honest main cell and the cv world model read class 1 through A enveda-180 only,
+so every verdict and every automatic choice among constructions (pair_table / medal_table 'best_guarded') also checks A_np^seen and A_x
+against the incumbent slot: guard_readings / guard_verdict, the seen ruler of M-1 (SeenRuler: runs/probes/m1/rank/{low,high}_f<k>.parquet).
 """
 import json
 import math
@@ -28,7 +32,9 @@ from scipy.special import ndtr
 ROOT = Path("/root/Enveda-CASMI-2026")
 for _p in ("scripts/probes/final_pair", "scripts/probes", "scripts/probes/dreams_ft", "scripts"):
     sys.path.insert(0, str(ROOT / _p))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))    # this checkout's package (casmi.evaluation.guards)
 import analyse as AN  # noqa: E402
+from casmi.evaluation import guards as G  # noqa: E402
 from late_tail import Yardstick  # noqa: E402
 from scenario_table import reciprocal  # noqa: E402
 import stage2a_read as S2A  # noqa: E402
@@ -160,6 +166,35 @@ class Data:
         self.mass = self.res["mass"].to_numpy(np.float64)            # neutral monoisotopic mass of the answer (CV results)
         self.lt350 = self.mass < MASS_CUT
         self.cons = list(STORED)
+        self.anp_seen = {}            # construction -> A_np^seen RR (all instances; NaN outside the 250 A_np instances)
+        self._seen = None
+
+    # -- class-1 guards: the seen ruler ------------------------------------------------------------------------------------
+    def seen_ruler(self):
+        """M-1's seen ruler (None when its rank files are not on disk)."""
+        if self._seen is None:
+            self._seen = SeenRuler(self.res) if SeenRuler.available() else False
+        return self._seen or None
+
+    def set_seen(self, name, weights=None, gated=False, ng=False, rr=None):
+        """Store construction name's A_np^seen RR: given (rr, by instance in self.qidx order) or computed from production-group weights."""
+        if rr is None:
+            sr = self.seen_ruler()
+            if sr is None or not set(weights) <= set(SEEN_MEMBERS):
+                return None
+            rr = sr.rr(weights, gated, ng).reindex(self.qidx).to_numpy(np.float64)
+        self.anp_seen[name] = np.asarray(rr, np.float64)
+        return self.anp_seen[name]
+
+    def seen_of(self, name):
+        """A_np^seen RR of a construction: stored, or computed for the stored production-group mixes (and their _ng forms); else None."""
+        if name in self.anp_seen:
+            return self.anp_seen[name]
+        base, ng = (name[:-3], True) if name.endswith("_ng") else (name, False)
+        if base in STORED_MIX:
+            w, gated = STORED_MIX[base]
+            return self.set_seen(name, w, gated, ng)
+        return None
 
     # -- new constructions (the hook) ---------------------------------------------------------------------------------------
     def add(self, name, cv_rank=None, cv_rr=None, strict_rr=None, ext_rr=None, ref="A"):
@@ -192,6 +227,108 @@ class Data:
     def ext_ok(self, c, rows):
         col = f"rr_{c}"
         return col in self.ext.columns and not np.isnan(self.ext.loc[rows, col].to_numpy(np.float64)).any()
+
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# class-1 guards
+M1_RANK = ROOT / "runs" / "probes" / "m1" / "rank"
+VETO_SCORES = ROOT / "runs" / "probes" / "ref_mismatch_t06" / "scores.parquet"
+SEEN_MEMBERS = {"H": "tree_M2_s{}", "HC": "tree_Chot_s{}", "NM": "net_M2_s{}", "NC": "net_C_s{}", "CC": "tree_Ccold_s{}"}
+HIGH_SEEN = ("v16s__3", "v16s__2", "v16s_s0")
+# the stored constructions that are weighted mixes of the production groups (cv_build.py: weights, gated)
+STORED_MIX = {"A": ({"H": .25, "HC": .25, "NM": .25, "NC": .25}, False), "B": ({"H": .5, "CC": .5}, True), "B_u": ({"H": .5, "CC": .5}, False),
+              "A_g": ({"H": .25, "HC": .25, "NM": .25, "NC": .25}, True),
+              "Mix_g": ({"H": .375, "HC": .125, "NM": .125, "NC": .125, "CC": .25}, True),
+              "Five": ({g: .2 for g in ("H", "HC", "NM", "NC", "CC")}, False), "A_cc": ({"H": .25, "CC": .25, "NM": .25, "NC": .25}, False),
+              "CC_g": ({"CC": 1.0}, True), "H": ({"H": 1.0}, False)}
+
+
+class SeenRuler:
+    """A_np^seen (M-1, runs/probes/m1/decisions_pre_results.md): the production groups' fold models on the rebuilt A_np rows (forward
+    models retrained with the np examples' other-lab spectra in training), stored as seen_<member> in rank/{low,high}_f<k>.parquet.
+    Constructions as M-1's readout_m1.py / R-ax0's seen.py: each group's seed mean -> within-query z -> weighted sum, veto -1e6; gated:
+    s* >= .8 -> the v16s seed mean on its own rows (no z) with the veto; ng: generated rows (source 2) left out of the ranking (their z
+    computed with them, as cv_build.py). RR@25 per A_np instance."""
+
+    @staticmethod
+    def available():
+        return all((M1_RANK / f"{b}_f{k}.parquet").is_file() for b in ("low", "high") for k in range(5)) and VETO_SCORES.is_file()
+
+    def __init__(self, res):
+        from blend_rankers import query_z
+        pen = pd.read_parquet(VETO_SCORES)
+        pen = pen[pen.neg_penalty < 0]
+        vk = pd.Index((pen.qidx.to_numpy(np.int64) << 26) | (pen.source.to_numpy(np.int64) << 24) | pen.id.to_numpy(np.int64))
+        cols_low = ["qidx", "qidx_base", "src", "id", "is_answer", "set"] + [f"seen_{p.format(s)}" for p in SEEN_MEMBERS.values() for s in range(3)]
+        cols_high = ["qidx", "qidx_base", "src", "id", "is_answer", "set"] + [f"seen_{m}" for m in HIGH_SEEN]
+        low = pd.concat([pd.read_parquet(M1_RANK / f"low_f{k}.parquet", columns=cols_low) for k in range(5)], ignore_index=True)
+        high = pd.concat([pd.read_parquet(M1_RANK / f"high_f{k}.parquet", columns=cols_high) for k in range(5)], ignore_index=True)
+        low, high = low[low.set == "A_np"].reset_index(drop=True), high[high.set == "A_np"].reset_index(drop=True)
+
+        def veto(f):
+            return vk.get_indexer((f.qidx_base.to_numpy(np.int64) << 26) | (f.src.to_numpy(np.int64) << 24) | f.id.to_numpy(np.int64)) >= 0
+        self.low, self.high = low, high
+        self.vlow, self.vhigh = veto(low), veto(high)
+        q = low.qidx.to_numpy()
+        self.z = {g: query_z(q, np.mean([low[f"seen_{p.format(s)}"].to_numpy(np.float64) for s in range(3)], axis=0))
+                  for g, p in SEEN_MEMBERS.items()}
+        self.hs = np.mean([high[f"seen_{m}"].to_numpy(np.float64) for m in HIGH_SEEN], axis=0)
+        self.s_star = res.set_index("qidx").s_star.reindex(pd.unique(q)).to_numpy(np.float64)
+        self.inst = pd.unique(q)
+
+    @staticmethod
+    def _ranks(frame, score, keep):
+        from seed_average import answer_ranks
+        f = pd.DataFrame({"qidx": frame.qidx.to_numpy(), "source": frame.src.to_numpy(), "id": frame.id.to_numpy(),
+                          "is_answer": frame.is_answer.to_numpy(bool)})
+        return answer_ranks(f[keep].reset_index(drop=True), score[keep])
+
+    def rr(self, weights, gated=False, ng=False):
+        """Series qidx -> A_np^seen RR@25 of the construction sum_g w_g z_g (production groups H, HC, NM, NC, CC)."""
+        score = sum(float(w) * self.z[g] for g, w in weights.items())
+        keep = (self.low.src.to_numpy() != 2) if ng else np.ones(len(self.low), bool)
+        r = self._ranks(self.low, np.where(self.vlow, score - 1e6, score), keep).reindex(self.inst).fillna(0).to_numpy()
+        if gated:
+            keep_h = (self.high.src.to_numpy() != 2) if ng else np.ones(len(self.high), bool)
+            rh = self._ranks(self.high, np.where(self.vhigh, self.hs - 1e6, self.hs), keep_h).reindex(self.inst).to_numpy()
+            r = np.where((self.s_star >= 0.8) & np.isfinite(rh.astype(float)), rh, r)
+        return pd.Series(reciprocal(r), index=self.inst)
+
+
+def guard_readings(data, x, base):
+    """x - base on the class-1 guards (95% component bootstrap of data.stick): A_np (stored rows), A_np^seen (None unless both sides have
+    seen-ruler RR) and A_x (view A_x; class 1 on the other instruments' spectra)."""
+    st = data.stick
+    if "A_x" not in st.masks:
+        st.masks["A_x"] = data.res.view.to_numpy() == "A_x"
+
+    def cell(vx, vb, view):
+        (px, bx), (pb, bb) = st.mean(vx, view, "raw"), st.mean(vb, view, "raw")
+        return tri(px - pb, bx - bb)
+    out = {"A_np": cell(data.rr[x], data.rr[base], "A_np"), "A_x": cell(data.rr[x], data.rr[base], "A_x"), "A_np^seen": None}
+    sx, sb = data.seen_of(x), data.seen_of(base)
+    m = st.masks["A_np"]
+    if sx is not None and sb is not None and np.isfinite(sx[m]).all() and np.isfinite(sb[m]).all():
+        out["A_np^seen"] = cell(np.nan_to_num(sx), np.nan_to_num(sb), "A_np")
+    return out
+
+
+def guard_verdict(data, x, base, spec=G.GuardSpec()):
+    """casmi.evaluation.guards verdict of construction x against the incumbent base (A_np^seen, or the stored-row A_np in its place, and A_x)."""
+    rec = G.evaluate(guard_readings(data, x, base), spec)
+    rec["against"] = base
+    return rec
+
+
+def switch_guards(data, cons=None, spec=G.GuardSpec()):
+    """{pair_table row key: guard ok} for every single-slot switch: 'A+X' (X replaces B) against B, 'X+B' (X replaces A) against A."""
+    out = {"A+B": True}
+    for c in (data.cons if cons is None else cons):
+        if c in ("A", "B"):
+            continue
+        out[f"A+{c}"] = guard_verdict(data, c, "B", spec)["ok"]
+        out[f"{c}+B"] = guard_verdict(data, c, "A", spec)["ok"]
+    return out
 
 
 # ---------------------------------------------------------------------------------------------------------------------------
@@ -294,9 +431,11 @@ def monte_carlo(data, prior, n=20000, seed=1, cons=None, mass_mode="all"):
 
 
 # ---------------------------------------------------------------------------------------------------------------------------
-def pair_table(R, cl, w=None, cur=("A", "B"), boot=200, seed=3):
+def pair_table(R, cl, w=None, cur=("A", "B"), boot=200, seed=3, allowed=None):
     """E[max(D_X, D_Y)] (relative to B alone) for the current pair and every single-slot switch; difference to the current pair with
-    a Monte Carlo interval (world bootstrap) and the 5-95% spread of the per-world difference."""
+    a Monte Carlo interval (world bootstrap) and the 5-95% spread of the per-world difference. allowed ({row key: bool}, e.g.
+    switch_guards): 'best_guarded' is the best among the allowed rows (a row missing from allowed is not allowed); 'best' stays the
+    unconstrained choice."""
     j = {c: i for i, c in enumerate(cl)}
     a = R[:, j["A"]]
     zero = np.zeros(len(R))
@@ -320,7 +459,13 @@ def pair_table(R, cl, w=None, cur=("A", "B"), boot=200, seed=3):
         rows[f"A+{c}"] = rec(np.maximum(a, R[:, j[c]]))       # c replaces B
         rows[f"{c}+B"] = rec(np.maximum(R[:, j[c]], zero))     # c replaces A
     best = max(rows, key=lambda k: rows[k]["E"])
-    return {"rows": rows, "best": best, "best_minus_current": rows[best]["E"] - rows["A+B"]["E"]}
+    out = {"rows": rows, "best": best, "best_minus_current": rows[best]["E"] - rows["A+B"]["E"]}
+    if allowed is not None:
+        ok = [k for k in rows if k == "A+B" or allowed.get(k, False)]
+        bg = max(ok, key=lambda k: rows[k]["E"])
+        out.update({"best_guarded": bg, "best_guarded_minus_current": rows[bg]["E"] - rows["A+B"]["E"],
+                    "guard_rejected": sorted(k for k in rows if k not in ok)})
+    return out
 
 
 def single_table(R, cl, w=None):
@@ -422,7 +567,7 @@ def medal_proxy(R, cl, worlds, S_lo, S_hi, proxy=None, pairs=("A+B",), seed=17, 
     return out
 
 
-def medal_table(R, cl, mu, sd, w=None, pairs=None):
+def medal_table(R, cl, mu, sd, w=None, pairs=None, allowed=None):
     """P(max(S_X, S_Y) > plateau) = E_t Phi((mu_t + max(D_X, D_Y)_t) / sd_t) for the current pair, every single-slot switch, B alone."""
     j = {c: i for i, c in enumerate(cl)}
     a = R[:, j["A"]]
@@ -434,7 +579,11 @@ def medal_table(R, cl, mu, sd, w=None, pairs=None):
         out[f"A+{c}"] = wmean(ndtr((mu + np.maximum(a, R[:, j[c]])) / sd), w)
         out[f"{c}+B"] = wmean(ndtr((mu + np.maximum(R[:, j[c]], zero)) / sd), w)
     best = max((k for k in out if k != "B"), key=out.get)
-    return {"P": out, "best": best, "best_minus_current": out[best] - out["A+B"]}
+    res = {"P": out, "best": best, "best_minus_current": out[best] - out["A+B"]}
+    if allowed is not None:
+        bg = max((k for k in out if k != "B" and (k == "A+B" or allowed.get(k, False))), key=out.get)
+        res.update({"best_guarded": bg, "best_guarded_minus_current": out[bg] - out["A+B"]})
+    return res
 
 
 # ---------------------------------------------------------------------------------------------------------------------------
