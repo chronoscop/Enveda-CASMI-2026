@@ -931,7 +931,9 @@ def step_report(args):
             icv = np.concatenate([sampler.draw(rng, "c1", n1, wn), sampler.draw(rng, "c2", n2c, wn), sampler.draw(rng, "c2pc", n2pc, wn),
                                   sampler.draw(rng, "c3", n3, wn)])
             jR = pool[rng.integers(0, len(pool), nR)] if nR else np.zeros(0, np.int64)
-            r_c, m_c = cv.stat(icv)
+            # the dark class-3 world (registration 6.4 (2)): class 3's statistic is the answer-removed R2 AnalytiCon molecules INSTEAD of
+            # the CV C_gen instances (whose dRR still counts); until 2026-11-27 08:30 AZ this appended them (class 3 twice), see section 14
+            r_c, m_c = cv.stat(icv[:n1 + n2c + n2pc] if dark else icv)
             r_list = [r_c[m_c], r2_r[jR][r2_m[jR]]]
             if dark:
                 j3 = ac[rng.integers(0, len(ac), n3)]
@@ -951,6 +953,16 @@ def step_report(args):
                 "mean_d|fire": float(D[fire].mean()) if fire.any() else None, "P(d<0|fire)": float(np.mean(NEG)) if NEG else None,
                 "public_veto_P(d_pub<=-.008|fire)": float(np.mean(np.asarray(PUB) <= -0.008)) if PUB else None,
                 "beta_hat_mean_p1_p99": [float(BH.mean()), float(np.quantile(BH, 0.01)), float(np.quantile(BH, 0.99))]}
+    if args.only == "dark":   # the corrected item (2) alone (registration section 14); report_64.json keeps the first run
+        for j, mix in enumerate(("S1", "S2", "S3")):
+            key = f"{mix} q=0, class 3 = dark R2-AC for the statistic (dCV on C_gen), rest dpm"
+            res["dark_class3_null"][key] = world(mix, "dpm", 0.0, ac, 4000, [1131, j], dark=True)
+            log("dark", key, {k: res["dark_class3_null"][key][k] for k in ("P(fire)", "mean_d", "mean_d|fire")})
+        res.pop("dose")
+        res["note"] = ("6.4 (2) recomputed with class 3 replaced (registration 6.4 (2)); the first run appended it (class 3 counted twice in the "
+                       "statistic) and its dark_class3_null in report_64.json is superseded by this file")
+        write_json(CHECK / "report_64_dark_fix.json", res)
+        return
     qs = (0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.75, 1.0)
     for i, q in enumerate(qs):
         for name, pool, mixes, nb in (("R2-AC all", ac, ("S2", "S1", "S3"), None), ("R2-AC in-pool", ac_in, ("S2",), None)):
@@ -1103,6 +1115,7 @@ def main():
     parser.add_argument("--out")
     parser.add_argument("--mode", choices=["probe", "apply"])
     parser.add_argument("--threads", type=int, default=20)
+    parser.add_argument("--only", choices=["dark"], help="report: only item (2), the dark class-3 null world (registration section 14)")
     args = parser.parse_args()
     {"constants": step_constants, "tb-cids": step_tb_cids, "r2": step_r2, "cv": step_cv, "ext": step_ext, "report": step_report,
      "r1-run": step_r1_run, "r1-compare": step_r1_compare}[args.step](args)
