@@ -328,7 +328,7 @@ def validate_submission(submission, test, top_k=25):
     return {"rows": int(len(submission)), "mean_guesses": round(float(counts.mean()), 2)}
 
 
-def probe_value(probe, ranked, ranked_keys, config, popularity_dir=None):
+def probe_value(probe, ranked, ranked_keys, config, popularity_dir=None, tbx_info=None):
     """The aggregate statistic of a leaderboard probe over the whole test (2026-10-17; an
     experiment, never a final submission): "class1_share" = share of molecules whose best library
     similarity is >= probe["sim"] (default 0.8); "world" = median PubChem deposit count of the top-1 candidate over molecules
@@ -336,7 +336,13 @@ def probe_value(probe, ranked, ranked_keys, config, popularity_dir=None):
     top-1 candidate is a generated structure (the class-3 probe, 2026-10-17); "pc_share" =
     share of molecules whose top-1 candidate comes from PubChem (the PubChem-only class-2 probe, 2026-10-18 00:25 UTC row);
     "ac_share" = share of the molecules with best library similarity < probe["sim"] (default 0.8) whose top-1 official key is in
-    probe["keys"] (COCONUT's 'AnalytiCon Discovery NPs' collection; the AnalytiCon probe, 2026-10-24 04:50 UTC row)."""
+    probe["keys"] (COCONUT's 'AnalytiCon Discovery NPs' collection; the AnalytiCon probe, 2026-10-24 04:50 UTC row);
+    "tbx_em_beta" = the TBx step's unclipped beta-hat over the whole batch (tbx_info: its record, ranker/tbx_em.py, run in
+    estimate-only mode; registration runs/probes/tbx_em/decisions.md section 4, read with normal_if "at_or_above" at the dead zone)."""
+    if probe["statistic"] == "tbx_em_beta":
+        if tbx_info is None:
+            raise ValueError("the tbx_em_beta probe needs the TBx step's record (a method-m3 bundle with a tbx_em block)")
+        return float(tbx_info["beta_hat"])
     s = ranked.top1_library_sim.to_numpy(np.float64)
     if probe["statistic"] == "class1_share":
         return float(np.mean(s >= probe.get("sim", 0.8)))
@@ -395,6 +401,8 @@ def write_candidate_dump(folder, features, dump, keys, smiles, molecule_ids, que
     frame["veto"] = np.asarray(dump["veto"], bool)
     if dump.get("unshifted") is not None:   # the bundle's source shift moved the generated rows: final = unshifted + o_gen * T there
         frame["unshifted"] = np.asarray(dump["unshifted"], np.float64)
+    if dump.get("pre_tbx") is not None:     # the bundle's TBx step ran: final = pre_tbx + beta on the rows it moved (beta 0: equal)
+        frame["pre_tbx"] = np.asarray(dump["pre_tbx"], np.float64)
     frame["final"] = np.asarray(dump["final"], np.float64)
     frame["rank"] = rank
     frame.to_parquet(folder / "candidates.parquet", index=False)
@@ -424,6 +432,8 @@ def write_candidate_dump(folder, features, dump, keys, smiles, molecule_ids, que
             "rows_by_source": {name: int((source == s).sum()) for s, name in enumerate(("pool", "pubchem", "generated"))}}
     if dump.get("source_shift") is not None:
         info["source_shift"] = dump["source_shift"]
+    if dump.get("tbx_em") is not None:
+        info["tbx_em"] = dump["tbx_em"]
     (folder / "dump.json").write_text(json.dumps(info, indent=1), encoding="utf-8")
     return info
 
@@ -536,6 +546,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     m3_lists, pc_diagnostics, gen_count = None, None, None
     c_info = None   # model C's summary (m2c bundles)
     shift_info = None   # the source shift's record of the batch (bundles with a source_shift block)
+    tbx_info = None     # the TBx step's record of the batch (bundles with a tbx_em block)
     if method == "m3":
         import lightgbm as lgb
         from ..ranker.inference import (add_pubchem, bundle_spectra, forward_candidate_scores, m3_orders, m3_tables, pubchem_inputs,
@@ -580,6 +591,21 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                 shift.s_star_below = None
         elif shift_block:
             print("Source shift: the bundle has one, this run leaves it out (source_shift=False)", flush=True)
+        tbx, tbx_block = None, config.get("tbx_em")
+        tbx_probe = bool(probe) and probe.get("statistic") == "tbx_em_beta"
+        if tbx_block:   # the exclusive-supplier prior shift (ranker/tbx_em.py; registration runs/probes/tbx_em/decisions.md)
+            if "pubchem" not in config:
+                raise ValueError("the TBx step is defined on the PubChem / generation path only")
+            from ..ranker.tbx_em import TbxEm
+            tbx = TbxEm.from_bundle(bundle, tbx_block, estimate_only=tbx_probe)   # the probe reads beta-hat and changes no score
+            if tbx_probe and float(probe["threshold"]) != tbx.dead_zone:
+                raise ValueError(f"the tbx_em_beta probe's threshold {probe['threshold']} is not the bundle's dead zone {tbx.dead_zone}")
+            if smoke and tbx.s_star_below is not None:   # as the source shift: the placeholder's molecules have s* = 1
+                print(f"TBx-EM: smoke run, every smoke molecule is in scope (the filter s* < {tbx.s_star_below} applies to full runs)",
+                      flush=True)
+                tbx.s_star_below = None
+        elif tbx_probe:
+            raise ValueError("the tbx_em_beta probe needs a bundle with a tbx_em block")
         # several rankers (seeds of one configuration) average their scores (checked on OOF scores)
         booster = [lgb.Booster(model_file=str(bundle / name)) for name in config["m3"].get("models", [config["m3"]["model"]])]
         if config["m3"].get("blend"):   # a second configuration's rankers, blended by within-query z-scores (ranker.inference.ranker_scores)
@@ -756,6 +782,8 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                                                         workers=threads or available_cpus(), device=compute_device())
                 c_info.update(c_report)
                 timings["c_scores_seconds"] = round(time.monotonic() - t_c, 1)
+            if tbx is not None:   # TBx flag of every extended id (pool, PubChem, generated), from the bundle's key table
+                tbx.set_keys(np.concatenate([pool.official_key.to_numpy(dtype=object)] + [e.official_key.to_numpy(dtype=object) for e in extra]))
             orders, m3_features = m3_orders(booster, config["m3"]["features"], queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp,
                                             forward, forward2, popularity, fragments,
                                             reference_candidate_evidence(tables[1], merged) if use_reference else None,
@@ -764,7 +792,11 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                                             ref_mismatch=config["m3"].get("ref_mismatch", 0.0),
                                             veto=config["m3"].get("posthoc_veto", 0.0), prior=prior, analyticon=analyticon, dump=dump,
                                             **({"m2_alt": c_scores, "alt_groups": alt_groups} if c_scores is not None else {}),
-                                            **({"source_shift": shift} if shift is not None else {}))
+                                            **({"source_shift": shift} if shift is not None else {}),
+                                            **({"tbx_em": tbx} if tbx is not None else {}))
+            if tbx is not None:   # the batch's TBx estimate (the run output and the manifest record it)
+                tbx_info = tbx.info
+                print("TBx-EM: " + json.dumps({k: (round(v, 6) if isinstance(v, float) else v) for k, v in tbx_info.items()}), flush=True)
             if shift is not None:   # the batch's estimate and offset (the run output and the manifest record them)
                 shift_info = shift.info
                 pi_hat = shift_info.get("pi_hat") or {}
@@ -845,8 +877,10 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     timings["ranking_seconds"] = round(time.monotonic() - t, 1)
     ranked = pd.DataFrame(records)
     if probe:   # leaderboard probe (experiment only): the normal lists when the statistic is on the "normal" side, else reversed
-        value = probe_value(probe, ranked, ranked_keys, config, popularity_dir)
-        normal = value > probe["threshold"] if probe.get("normal_if", "above") == "above" else value <= probe["threshold"]
+        value = probe_value(probe, ranked, ranked_keys, config, popularity_dir, tbx_info=tbx_info)
+        rule = probe.get("normal_if", "above")
+        normal = (value > probe["threshold"] if rule == "above" else value >= probe["threshold"] if rule == "at_or_above"
+                  else value <= probe["threshold"])
         if not normal:
             ranked["smiles"] = [";".join(s.split(";")[::-1]) for s in ranked.smiles]
         print(f"probe {probe['statistic']}: value {value:.4f}, threshold {probe['threshold']}, normal output {normal}", flush=True)
@@ -874,6 +908,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                              if gen_count is not None else None),
                **({"m2c": c_info} if c_info is not None else {}),
                **({"source_shift": shift_info} if shift_info is not None else {}),
+               **({"tbx_em": tbx_info} if tbx_info is not None else {}),
                "placeholder_check": placeholder_check(test, hashes, library, ranked_keys),
                "device": _device_summary(),
                "timings": {**timings, "total_seconds": round(time.monotonic() - started, 1)}}

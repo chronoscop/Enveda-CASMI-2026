@@ -28,6 +28,10 @@ made on the config's pool, and the checks that tie them to it compare with that 
 With --source-shift (scripts/train_source_shift.py), a low branch also ships the adaptive offset of generated candidates
 (casmi.ranker.source_shift; block source_shift): the five classifiers source_shift_fold<k>.txt, the temperature, the classifiers'
 training prior, the nominal reference and the offset formula (--source-shift-formula, default G1).
+With --tbx-em (scripts/build_tbx_keys.py) and --tbx-em-constants (scripts/check_tbx_em.py: pi0 and the dead zone from the CV), a
+PubChem-path bundle also ships the exclusive-supplier prior shift (casmi.ranker.tbx_em; block tbx_em; registration
+runs/probes/tbx_em/decisions.md): the key table tbx_keys.parquet and the frozen constants. scripts/derive_tbx_bundle.py adds the same
+block to an existing bundle (hard links to its files, which stay byte-identical).
 """
 import argparse
 from datetime import datetime, timezone
@@ -164,6 +168,46 @@ def export_source_shift(out, directory, formula, lam, hot_runs, blend_runs, blen
     return block
 
 
+def tbx_constants(value, dead_zone=None):
+    """--tbx-em-constants: a scripts/check_tbx_em.py constants folder (constants.json: pi0, dead_zone, the CV run that fixed them) or
+    a number (pi0; the dead zone then defaults to casmi.ranker.tbx_em.DEAD_ZONE). Returns (pi0, dead zone, record)."""
+    from casmi.ranker.tbx_em import DEAD_ZONE
+    path = Path(value)
+    if path.is_dir():
+        record = json.loads((path / "constants.json").read_text(encoding="utf-8"))
+        return float(record["pi0"]), float(dead_zone if dead_zone is not None else record["dead_zone"]), {"run": str(path), **record}
+    return float(value), float(DEAD_ZONE if dead_zone is None else dead_zone), {"value": float(value)}
+
+
+def export_tbx_em(out, keys_dir, pi0, dead_zone, constants_record=None, registration=None):
+    """Copy a scripts/build_tbx_keys.py key table (its tbx_keys.parquet) into the bundle and return the tbx_em block
+    (casmi.ranker.tbx_em: the exclusive-supplier prior shift; registration runs/probes/tbx_em/decisions.md). The constants a, beta_max,
+    s* threshold and the EM settings are the module's frozen ones; pi0 and the dead zone come from the CV (scripts/check_tbx_em.py)."""
+    import pandas as pd
+    from casmi.ranker.tbx_em import A, BETA_MAX, EM_ITERS, EM_TOL, PI_CLIP, S_STAR_BELOW, file_sha256
+    out, keys_dir = Path(out), Path(keys_dir)
+    manifest = json.loads((keys_dir / "manifest.json").read_text(encoding="utf-8"))
+    if manifest.get("status") != "complete" or file_sha256(keys_dir / "tbx_keys.parquet") != manifest["files"]["tbx_keys.parquet"]:
+        raise SystemExit(f"{keys_dir} is not a finished scripts/build_tbx_keys.py table (or its tbx_keys.parquet changed)")
+    if not (0.0 < pi0 < 1.0) or dead_zone <= 0.0:
+        raise SystemExit(f"tbx_em constants out of range: pi0 {pi0}, dead zone {dead_zone}")
+    shutil.copyfile(keys_dir / "tbx_keys.parquet", out / "tbx_keys.parquet")
+    n_keys = int(len(pd.read_parquet(out / "tbx_keys.parquet")))
+    if n_keys != int(manifest["counts"]["tbx_keys"]):
+        raise SystemExit(f"{keys_dir}: tbx_keys.parquet has {n_keys} keys, its manifest {manifest['counts']['tbx_keys']}")
+    block = {"keys": "tbx_keys.parquet", "sha256": {"tbx_keys.parquet": file_sha256(out / "tbx_keys.parquet")}, "n_keys": n_keys,
+             "a": A, "pi0": float(pi0), "dead_zone": float(dead_zone), "beta_max": BETA_MAX, "s_star_below": S_STAR_BELOW,
+             "em": {"iters": EM_ITERS, "tol": EM_TOL, "clip": list(PI_CLIP)},
+             "population": "molecules with s* < s_star_below (missing counts as below), at least one live row and a known top-1 row",
+             "rows": "live (not vetoed) pool and PubChem-only rows whose official key is in the table, of molecules with s* < s_star_below",
+             "key_table": {"dir": str(keys_dir), "key": manifest["key"], "inputs": manifest["inputs"], "counts": manifest["counts"],
+                           "script": manifest["script"], "git_commit": manifest["git_commit"]},
+             "constants": constants_record or {}}
+    if registration:
+        block["registration"] = {"file": str(registration), "sha256": file_sha256(registration)}
+    return block
+
+
 def target_temperature(value, hot_runs, blend_runs, weights):
     """--source-shift-target-temperature: a number, or a scripts/fit_target_temperature.py run (its T.json's T_all); the run's first two
     groups must be the bundle's tree groups (the estimator's score) and its group weights the bundle's. Returns (T', run or None)."""
@@ -239,7 +283,16 @@ def main():
                         "offset's unit there; the estimator keeps reading the tree groups' blend): a number or a scripts/fit_target_temperature.py run")
     parser.add_argument("--source-shift-batch-below", type=float, help="only the molecules with s* below this enter the batch and are shifted "
                         "(a low bundle that ranks every molecule, no gate); default: every molecule the branch ranks")
+    parser.add_argument("--tbx-em", help="a scripts/build_tbx_keys.py key table (artifacts/tbx_keys/<key>): the exclusive-supplier prior "
+                        "shift (casmi.ranker.tbx_em, block tbx_em; registration runs/probes/tbx_em/decisions.md), on the PubChem path")
+    parser.add_argument("--tbx-em-constants", help="with --tbx-em: a scripts/check_tbx_em.py constants folder (pi0 and the dead zone from "
+                        "the CV) or pi0 as a number")
+    parser.add_argument("--tbx-em-dead-zone", type=float, help="with --tbx-em: override the constants' dead zone (default: theirs)")
+    parser.add_argument("--tbx-em-registration", default=str(paths.runs_dir() / "probes" / "tbx_em" / "decisions.md"),
+                        help="the registration whose SHA256 the block records (skipped when the file is not there)")
     args = parser.parse_args()
+    if args.tbx_em and not args.tbx_em_constants:
+        parser.error("--tbx-em needs --tbx-em-constants (pi0 from the CV)")
     if args.c_model and not args.m3_run:
         parser.error("--c-model needs --m3-run (model C feeds ranker groups)")
     cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
@@ -511,6 +564,12 @@ def main():
               "git_commit": commit, "git_dirty": dirty, "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     config.update(m1)
     config.update(catalog_block)
+    if args.tbx_em:   # the exclusive-supplier prior shift (block tbx_em): defined on the PubChem / generation path of method m3
+        if config.get("method") != "m3" or "pubchem" not in config:
+            raise SystemExit("--tbx-em is defined for a method-m3 bundle with the PubChem channel")
+        pi0, dead_zone, record = tbx_constants(args.tbx_em_constants, args.tbx_em_dead_zone)
+        registration = Path(args.tbx_em_registration) if args.tbx_em_registration and Path(args.tbx_em_registration).is_file() else None
+        config["tbx_em"] = export_tbx_em(out, args.tbx_em, pi0, dead_zone, record, registration)
     (out / BUNDLE_MARKER).write_text(json.dumps(config, indent=2), encoding="utf-8")
     slug = args.slug or out.name.replace("_", "-").lower()
     (out / "dataset-metadata.json").write_text(json.dumps(

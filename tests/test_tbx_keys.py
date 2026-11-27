@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 
 import pandas as pd
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from build_popularity_split import source_category  # noqa: E402
@@ -56,3 +57,40 @@ def test_aggregate_counts_distinct_sources_per_key():
     out, _ = aggregate([1, 1, 2, 3], [tm, tm, bb, tm], cid_key, names)
     out = out.set_index("key")
     assert out.vend_bio.to_dict() == {"K": 2, "L": 1} and bool(out.loc["K", "biorbyt"]) and not bool(out.loc["L", "biorbyt"])
+
+
+def test_derive_adds_the_block_and_links_the_base(tmp_path):
+    import json
+    import os
+    from derive_tbx_bundle import derive
+    from casmi.ranker.tbx_em import TbxEm, file_sha256
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "casmi_bundle.json").write_text(json.dumps({"method": "m3", "pubchem": {"index_key": "x"}, "m3": {}}))
+    (base / "pool.parquet").write_bytes(b"pool bytes")
+    (base / "m3_model.txt").write_text("tree")
+    (base / "dataset-metadata.json").write_text(json.dumps({"id": "someone/base"}))
+    keys = tmp_path / "keys"
+    keys.mkdir()
+    pd.DataFrame({"key": ["AAAAAAAAAAAAAA", "BBBBBBBBBBBBBB"]}).to_parquet(keys / "tbx_keys.parquet", index=False)
+    (keys / "manifest.json").write_text(json.dumps({"status": "complete", "key": "k1", "inputs": {}, "counts": {"tbx_keys": 2},
+                                                    "files": {"tbx_keys.parquet": file_sha256(keys / "tbx_keys.parquet")},
+                                                    "script": "scripts/build_tbx_keys.py", "git_commit": "abc"}))
+    constants = tmp_path / "constants"
+    constants.mkdir()
+    (constants / "constants.json").write_text(json.dumps({"pi0": 0.021, "dead_zone": 0.95}))
+    registration = tmp_path / "decisions.md"
+    registration.write_text("registration")
+    out = tmp_path / "out"
+    config = derive(base, out, keys, constants, registration=registration, slug="casmi-test-tbx")
+    for name in ("pool.parquet", "m3_model.txt"):
+        assert os.stat(out / name).st_ino == os.stat(base / name).st_ino        # hard links: the base files themselves
+    block = json.loads((out / "casmi_bundle.json").read_text())["tbx_em"]
+    assert block == config["tbx_em"] and block["pi0"] == 0.021 and block["dead_zone"] == 0.95 and block["n_keys"] == 2
+    assert block["registration"]["sha256"] == file_sha256(registration)
+    assert json.loads((out / "dataset-metadata.json").read_text())["id"].endswith("/casmi-test-tbx")
+    est = TbxEm.from_bundle(out, block)
+    assert est.pi0 == 0.021 and est.dead_zone == 0.95 and len(est.keys) == 2
+    assert json.loads((base / "casmi_bundle.json").read_text()).get("tbx_em") is None   # the base bundle is untouched
+    with pytest.raises(SystemExit):                                                  # an output folder that is not empty
+        derive(base, out, keys, constants)
