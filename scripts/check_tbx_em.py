@@ -662,20 +662,23 @@ def step_r2(args):
     if res["module_vs_lists_ranks_equal"][0] != len(mols):
         raise SystemExit(f"the module's order and Lists.ranks disagree: {res['module_vs_lists_ranks_equal']}")
     d = cache(beta) - cache.base
-    # the CID block (R5): min TargetMol / Biorbyt CID of each answer key
-    tbc = pd.read_parquet(CHECK / "tb_cids.parquet")
-    mtb = tbc.groupby("key").cid.min()
-    mins = mtb.reindex(mols.official_key).to_numpy(np.float64)
-    blk = (mins >= CID_BLOCK[0]) & (mins <= CID_BLOCK[1])
+    # the CID block (R5): the registered set is the judge's 131 answers (j5_r2_block_split.parquet, blk); recomputed from the TargetMol /
+    # Biorbyt CIDs of the key table's snapshot as a check: min TB CID in the range, and any TB CID in the range (reported, not used)
     judge = pd.read_parquet(JUDGE_BLOCKS).set_index("molecule_id")
-    jb = judge.blk.reindex(mols.molecule_id[ac]).to_numpy(bool)
-    res["cid_block"] = {"range": list(CID_BLOCK), "analyticon_in_block": int(blk[ac].sum()), "equal_to_judge_j5": bool(np.array_equal(blk[ac], jb)),
-                        "judge_count": int(jb.sum())}
-    if not res["cid_block"]["equal_to_judge_j5"]:
-        raise SystemExit(f"the CID block differs from the judge's j5 split: {res['cid_block']}")
+    blk = judge.blk.reindex(mols.molecule_id).fillna(False).to_numpy(bool) & ac
+    tbc = pd.read_parquet(CHECK / "tb_cids.parquet")
+    mins = tbc.groupby("key").cid.min().reindex(mols.official_key).to_numpy(np.float64)
+    blk_min = ac & (mins >= CID_BLOCK[0]) & (mins <= CID_BLOCK[1])
+    blk_any = ac & mols.official_key.isin(set(tbc.key[(tbc.cid >= CID_BLOCK[0]) & (tbc.cid <= CID_BLOCK[1])])).to_numpy()
+    res["cid_block"] = {"range": list(CID_BLOCK), "registered_set (judge j5)": int(blk.sum()), "recomputed_min_tb_cid": int(blk_min.sum()),
+                        "recomputed_any_tb_cid": int(blk_any.sum()),
+                        "min_vs_judge_differ": mols.molecule_id[blk_min != blk].tolist(), "any_vs_judge_differ": mols.molecule_id[blk_any != blk].tolist()}
+    if int(blk.sum()) != 131:
+        raise SystemExit(f"the registered CID-block set is not 131 answers: {res['cid_block']}")
     ac230 = ac & ~blk
     rng = np.random.default_rng(20261127)
-    groups = {"AnalytiCon 361": ac, "AnalytiCon without the CID block (R5)": ac230, "eMolecules": ~ac, "all 392": np.ones(len(mols), bool)}
+    groups = {"AnalytiCon 361": ac, "AnalytiCon without the CID block (R5)": ac230, "eMolecules": ~ac, "all 392": np.ones(len(mols), bool),
+              "sensitivity: without min-TB-CID block": ac & ~blk_min, "sensitivity: without any-TB-CID block": ac & ~blk_any}
     res["point"] = {g: {"n": int(msk.sum()), "dMRR": float(d[msk].mean()), "good_bad": [int((d[msk] > 0).sum()), int((d[msk] < 0).sum())]}
                     for g, msk in groups.items()}
     res["S_split_AnalytiCon (R7)"] = {"in S": [int((ac & m).sum()), float(d[ac & m].sum() / ac.sum())],
