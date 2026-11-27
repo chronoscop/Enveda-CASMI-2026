@@ -124,15 +124,20 @@ def extract_inputs(folder):
     for name, fname in EXTRACT_FILES.items():
         record = manifest["extracts"][fname]
         path = folder / fname
-        if path.stat().st_size != record["bytes"] or file_sha256(path) != record["sha256"]:
-            raise SystemExit(f"{path} differs from its extract manifest")
+        if path.is_file():   # the gzip file as written
+            if path.stat().st_size != record["bytes"] or file_sha256(path) != record["sha256"]:
+                raise SystemExit(f"{path} differs from its extract manifest")
+        else:                # the Kaggle dataset: Kaggle unpacks .gz files on upload (same name without .gz); its content is checked
+            path = folder / fname.removesuffix(".gz")
+            if not path.is_file() or file_sha256(path) != record["content_sha256"]:
+                raise SystemExit(f"{folder}: neither {fname} nor its unpacked content with SHA256 {record['content_sha256'][:16]}…")
         original = manifest["originals"][name]
         if original["sha256"] != EXPECTED[name]["sha256"] or original["bytes"] != EXPECTED[name]["bytes"]:
             raise SystemExit(f"{folder}: the extract's {name} is not the 2026-11-25 snapshot's")
         files[name] = path
         inputs[name] = {"path": str(path), "bytes": original["bytes"], "sha256": original["sha256"], "verified": True,
-                        "matches_expected": True, "via_extract": {"dir": str(folder), "file": fname, "sha256": record["sha256"],
-                                                                  "lines": record["lines"]}}
+                        "matches_expected": True, "via_extract": {"dir": str(folder), "file": path.name, "sha256": record["sha256"],
+                                                                  "content_sha256": record["content_sha256"], "lines": record["lines"]}}
     if manifest["vend_bio_sources"] != vend_bio_sources():
         raise SystemExit(f"{folder}: extracted for another vend_bio source list")
     return files, inputs
@@ -165,7 +170,7 @@ def build(sid_map, cid_inchikey, out, vend_bio_max=2, work=None, log=print):
     names_file = work / "vend_bio_names.txt"
     names_file.write_text("".join(n + "\n" for n in names), encoding="utf-8")
     # SID-Map: SID, source name, registry id, CID. Rows with a CID and a vend_bio source -> CID, source index (0-based, names order)
-    awk = (f"zcat {sid_map} | mawk -F'\\t' 'NR==FNR {{id[$0]=FNR-1; next}} ($4 != \"\") && ($2 in id) {{print $4 \"\\t\" id[$2]}}' "
+    awk = (f"zcat -f {sid_map} | mawk -F'\\t' 'NR==FNR {{id[$0]=FNR-1; next}} ($4 != \"\") && ($2 in id) {{print $4 \"\\t\" id[$2]}}' "
            f"{names_file} -")
     cids, srcs = [], []
     for chunk in read_pipe(awk, ["cid", "src"], {"cid": np.int64, "src": np.int64}):
@@ -178,7 +183,7 @@ def build(sid_map, cid_inchikey, out, vend_bio_max=2, work=None, log=print):
     wanted = np.unique(cid)
     cid_file = work / "cids.txt"
     np.savetxt(cid_file, wanted, fmt="%d")
-    awk = (f"zcat {cid_inchikey} | mawk -F'\\t' 'NR==FNR {{w[$1]=1; next}} ($1 in w) {{print $1 \"\\t\" substr($3,1,14)}}' "
+    awk = (f"zcat -f {cid_inchikey} | mawk -F'\\t' 'NR==FNR {{w[$1]=1; next}} ($1 in w) {{print $1 \"\\t\" substr($3,1,14)}}' "
            f"{cid_file} -")
     cid_key = pd.concat(list(read_pipe(awk, ["cid", "key"], {"cid": np.int64, "key": str})) or
                         [pd.DataFrame({"cid": np.zeros(0, np.int64), "key": np.zeros(0, object)})], ignore_index=True)

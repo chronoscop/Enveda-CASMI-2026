@@ -14,6 +14,8 @@ extract keeps every line scripts/build_tbx_keys.py reads, byte for byte:
     python scripts/build_tbx_keys.py --from-extract outputs/pubchem_snapshot_20261125_tbx --out <dir>   # the same key table
 
 The originals are checked against build_tbx_keys.EXPECTED (SHA256 and bytes) first; gzip -n keeps the extracts free of names and dates.
+Kaggle unpacks .gz files on upload: the dataset holds SID-Map.vend_bio and CID-InChI-Key.vend_bio, whose SHA256 is the manifest's
+content_sha256; build_tbx_keys.py --from-extract reads either form.
 """
 import argparse
 import hashlib
