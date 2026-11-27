@@ -512,6 +512,43 @@ reference spectra above. Before, both were gated: A
 `casmi-v3-x17c` (`casmi-v3-x17` until 11-07). Submitted candidates with the catalog pool, not used as finals: B′ `casmi-v3-v16sv-ac` /
 `casmi-v3-x17c-ac`, A′ `casmi-v3-v17v-ac` / `casmi-v3-s3t17c-ac`.
 
+### TBx-EM: the exclusive-supplier prior shift on final A (2026-11-27; registration `runs/probes/tbx_em/decisions.md`)
+
+A world-conditional step that the CV cannot see by construction (registration section 1): candidates whose structure PubChem knows only
+through TargetMol / Biorbyt deposits (at most two bio-standard vendors; `casmi.ranker.tbx_em`, key table from `scripts/build_tbx_keys.py`),
+a label-free prior-shift EM over the test batch, and a dead zone that leaves final A bit for bit unchanged unless the batch reads far
+above the CV world. It runs after the source shift, on the molecules with s* < 0.8. The constants a = 1.5, β ≤ 2, the |S| floor 100 and
+the EM settings are the module's; π0 and the dead zone come from the CV once (`constants.json`, frozen in registration section 12).
+
+```bash
+# the key table from the 2026-11-25 PubChem snapshot (SID-Map, CID-InChI-Key; SHA256 checked), counts against the earlier tables
+python scripts/build_tbx_keys.py --meta data/external/pubchem_meta_20261125 --compare-vendor3 runs/probes/ac_vendor_work \
+  --compare-split artifacts/pubchem_popularity/c1d1429c293bbf9a,artifacts/pubchem_popularity_split/9e71507dfb34b1e4
+#   -> artifacts/tbx_keys/ab7a5fb197432b0d (tbx_keys.parquet: 24,893 keys, SHA256 7dd6ca0d…)
+# the constants, once (write-once; checks: the base construction = rank_A on 93,348 instances, the vectorised statistic = the module,
+# the source shift's nominal batches reproduced) -> runs/probes/tbx_em/constants.json (pi0 0.025467, dead zone 0.90)
+python scripts/check_tbx_em.py constants
+# the registered readings (c) R2, (a) CV batches, (b) external set v2, and 6.4 -> runs/probes/tbx_em/check/*.json
+python scripts/check_tbx_em.py tb-cids --meta data/external/pubchem_meta_20261125
+python scripts/check_tbx_em.py r2 && python scripts/check_tbx_em.py cv && python scripts/check_tbx_em.py ext && python scripts/check_tbx_em.py report
+# the bundle: final A's 38 files as hard links (SHA256 checked) + tbx_keys.parquet + block tbx_em (constants checked against the module)
+python scripts/derive_tbx_bundle.py outputs/bundles/casmi-v3-s3t17c-nn outputs/bundles/casmi-v3-s3t17c-nn-tbx \
+  --keys artifacts/tbx_keys/ab7a5fb197432b0d --constants runs/probes/tbx_em/constants.json --slug casmi-v3-s3t17c-nn-tbx
+# R1: the submission path on the R2 exam (probe and apply) and on external othernp (probe), GPU under the shared lock
+flock /tmp/casmi_gpu.lock python scripts/check_tbx_em.py r1-run --mode probe --bundle outputs/bundles/casmi-v3-s3t17c-nn-tbx \
+  --data runs/probes/casmi22_exam/data/all --out runs/probes/tbx_em/r1/r2_probe --threads 12      # ... --mode apply, and v2_othernp
+python scripts/check_tbx_em.py r1-compare
+# the notebooks (version 34's arguments with the derived bundle): the probe (estimate-only; normal output = final A's lists when
+# beta-hat >= the dead zone, else every list reversed) and A + TBx-EM
+python scripts/build_submission.py --bundle outputs/bundles/casmi-v3-s3t17c-nn-tbx $COMMON \
+  --probe '{"statistic": "tbx_em_beta", "threshold": 0.9, "normal_if": "at_or_above"}' --out build_final_tbx_probe/kaggle_submission.ipynb
+python scripts/build_submission.py --bundle outputs/bundles/casmi-v3-s3t17c-nn-tbx $COMMON --out build_final_tbx_apply/kaggle_submission.ipynb
+```
+
+(`$COMMON` without `--gate`, plus `--docker-image` of version 34.) Without a `tbx_em` block no code of the step runs, and in estimate-only
+mode the scores are returned untouched; `export_bundle.py --tbx-em <keys> --tbx-em-constants runs/probes/tbx_em/constants.json` writes the
+same block in a full export.
+
 ## 11. Checks
 
 ```bash
@@ -591,3 +628,14 @@ inputs `runs/repro_x17c`), with the commands of sections 9–10 (2026-11-20, RTX
 | export (`export_bundle.py`, the command of section 10) | 31 of 38 files byte-identical to the shipped bundle; the six networks differ (retrained), `casmi_bundle.json` only in records (time, commit, run paths, the networks' SHA256) |
 | notebook (`build_submission.py`, version 34's arguments and `--docker-image`) | `kaggle_submission.ipynb` and `kernel-metadata.json` byte-identical to `build_final_hot_nn` |
 | submission path on 200 molecules of external set v2 (`predict.py`, GPU, 14 threads): rebuilt bundle against the shipped one; the shipped one run twice as the noise floor | MRR@25 0.6858 for all three runs; top candidate equal for 200 of 200 molecules in each pair; no answer changed rank; lists not identical for 28 of 200 molecules (shipped twice: 27), first difference at position 2–25 (median 15): the GPU path's run-to-run differences, as large between two runs of the shipped bundle; π̂ within run-to-run noise, o_gen −3 in all three |
+
+TBx-EM (registration `runs/probes/tbx_em/decisions.md`, sections 6, 11, 12; outputs `runs/probes/tbx_em/check/`), 2026-11-27:
+
+| item | result |
+|---|---|
+| key table (`build_tbx_keys.py`, 2026-11-25 snapshot) | 107,889 TB keys (the 10-24 table 108,106: 107,186 in both), 24,893 TBx keys; on COCONUT's AnalytiCon list 1,269 TBx (1,267 with the 10-16 vend_bio) |
+| constants (`check_tbx_em.py constants`, once) | base construction = `cv_ranks.parquet:rank_A` on 93,348 / 93,348; vectorised statistic = the module on 2,000 instances × 3 offsets (largest r difference 2e-15, no membership difference); the source shift's nominal π̂ reproduced (2e-16); π0 0.0254666 (band .017–.040); dead zone 0.90 (largest β̂ p99.9 over P and S × six cells 0.790) |
+| (c) R2 exam, one batch of 392 (`r2`) | dump ranks and stored RR reproduced 392 / 392; \|S\| 306, β̂ 2.54 → β 2.0, 762 rows moved in 277 molecules; AnalytiCon 361 +0.0789 (molecule bootstrap +0.055..+0.103, scaffold +0.055..+0.103); without the 131-answer CID block (n 230) +0.0478 (+0.020..+0.078 / +0.020..+0.076); eMolecules 31 −0.032 (2 molecules) |
+| (a) CV 400-batches (`cv`) | 0 fires in 8,000 batches in each of the 12 cells (P and S × S1 / S2 / S3 × dm / dpm; Clopper–Pearson upper 0.046%), mean Δ 0; R3's extra cells ≤ 6 fires (upper ≤ 0.16%); forced β 0.90 / 1.25 (o = 0): −0.0002..−0.0011 / −0.0013..−0.0022 |
+| (b) external set v2 (`ext`) | dump ranks reproduced 800 / 800; no batch fires under the three definitions (β̂ e180 −6.78, np_like −0.68, other −0.53; all −1.51; runs e180 −6.78, otherlight −0.37, othernp −1.13), Δ 0 with [0, 0] intervals |
+| 6.4 (`report`, convention S) | probe P(fire) in S2 (class 2 replaced by R2-AnalytiCon with probability q): q 0.1 / 0.2 / 0.3 / 0.4 / 0.5 → 2% / 34% / 77% / 98% / 99.9% (in-pool 2% / 26% / 74% / 97% / 99.7%; S3 0% / 0.2% / 2% / 9% / 22%); mean ΔMRR q 0.2 / 0.3 / 0.5 / 1 → +0.002 / +0.007 / +0.016 / +0.039; P(Δ < 0 \| fire) 4% at q 0.2, ≤ 1% from 0.3; public veto P(d ≤ −0.008 \| fire) ≤ 3%; dark class-3 null world P(fire) 1.1% / 1.2% / 3.4% (S1 / S2 / S3), mean Δ ≥ −0.00004 |
