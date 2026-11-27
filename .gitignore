@@ -77,6 +77,9 @@ kaggle.json
 !/scripts/probes/ac_prior.py
 !/scripts/probes/ac_prior_gen.py
 !/scripts/probes/ac_prior_runs.py
+# who deposited the AnalytiCon collection in PubChem (2026-10-16 / 10-24): the record behind the TBx flag's supplier choice
+!/scripts/probes/ac_vendor.py
+!/scripts/probes/vendor_prior.py
 !/scripts/probes/analyticon_view.py
 !/scripts/probes/arm_verdict.py
 !/scripts/probes/blend_rankers.py
