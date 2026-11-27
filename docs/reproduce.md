@@ -521,17 +521,34 @@ above the CV world. It runs after the source shift, on the molecules with s* < 0
 the EM settings are the module's; π0 and the dead zone come from the CV once (`constants.json`, frozen in registration section 12).
 
 ```bash
-# the key table from the 2026-11-25 PubChem snapshot (SID-Map, CID-InChI-Key; SHA256 checked), counts against the earlier tables
+# the key table from the 2026-11-25 PubChem snapshot (SID-Map, CID-InChI-Key; SHA256 and bytes checked against the values pinned in the
+# script), counts against the earlier tables (a comparison whose input is missing is skipped with a note)
 python scripts/build_tbx_keys.py --meta data/external/pubchem_meta_20261125 --compare-vendor3 runs/probes/ac_vendor_work \
   --compare-split artifacts/pubchem_popularity/c1d1429c293bbf9a,artifacts/pubchem_popularity_split/9e71507dfb34b1e4
 #   -> artifacts/tbx_keys/ab7a5fb197432b0d (tbx_keys.parquet: 24,893 keys, SHA256 7dd6ca0d…)
-# the constants, once (write-once; checks: the base construction = rank_A on 93,348 instances, the vectorised statistic = the module,
-# the source shift's nominal batches reproduced) -> runs/probes/tbx_em/constants.json (pi0 0.025467, dead zone 0.90)
+# PubChem replaced both files on 2026-11-27 (download_pubchem.sh now fetches a later release, which build_tbx_keys.py refuses unless
+# --other-snapshot, under another key). The lines the table reads were kept off-machine once, on 2026-11-27:
+python scripts/extract_tbx_snapshot.py --meta data/external/pubchem_meta_20261125 --out outputs/pubchem_snapshot_20261125_tbx
+#   -> the private Kaggle dataset chronoscop/casmi-pubchem-snapshot-20261125-tbx (manifest.json: the originals' and the extracts' SHA256)
+# from a fresh clone: the dataset (Kaggle stores the two extracts unpacked; download the files one by one), then the same table
+D=data/external/pubchem_snapshot_20261125_tbx
+for f in SID-Map.vend_bio CID-InChI-Key.vend_bio manifest.json; do
+  .venv-kaggle-tools/bin/kaggle datasets download chronoscop/casmi-pubchem-snapshot-20261125-tbx -f $f -p $D
+done
+python scripts/build_tbx_keys.py --from-extract $D     # -> artifacts/tbx_keys/ab7a5fb197432b0d, its three files byte-identical
+# the constants, once (write-once; checks: the base construction = $FOUR's rank_m3 on 93,348 instances, the vectorised statistic = the
+# module, the source shift's nominal batches reproduced) -> runs/probes/tbx_em/constants.json (pi0 0.025467, dead zone 0.90). The four
+# groups default to the products of sections 8-10 ($HOT_0..2, $HOTC_s, $NN/<T>_s<k> = runs/probes/nn_retest/nets, $VETO, $FOUR =
+# runs/probes/nn_retest/blend/four); elsewhere: --hot, --hot-c, --nets-m2, --nets-c, --veto, --ref-ranks <results.parquet>:<column>
+# (or none: no base check). A check run writes to another file: --out <file>
 python scripts/check_tbx_em.py constants
 # the registered readings (c) R2, (a) CV batches, (b) external set v2, and 6.4 -> runs/probes/tbx_em/check/*.json
 python scripts/check_tbx_em.py tb-cids --meta data/external/pubchem_meta_20261125
 python scripts/check_tbx_em.py r2 && python scripts/check_tbx_em.py cv && python scripts/check_tbx_em.py ext && python scripts/check_tbx_em.py report
-# the bundle: final A's 38 files as hard links (SHA256 checked) + tbx_keys.parquet + block tbx_em (constants checked against the module)
+# (6.4 item 2 rerun after the dark-world fix, registration section 14 -> check/report_64_dark_fix.json)
+python scripts/check_tbx_em.py report --only dark
+# the bundle: final A's 38 files copied (SHA256 checked; each written under a temporary name, then renamed) + tbx_keys.parquet
+# + block tbx_em (constants checked against the module)
 python scripts/derive_tbx_bundle.py outputs/bundles/casmi-v3-s3t17c-nn outputs/bundles/casmi-v3-s3t17c-nn-tbx \
   --keys artifacts/tbx_keys/ab7a5fb197432b0d --constants runs/probes/tbx_em/constants.json --slug casmi-v3-s3t17c-nn-tbx
 # R1: the submission path on the R2 exam (probe and apply) and on external othernp (probe), GPU under the shared lock
@@ -548,6 +565,19 @@ python scripts/build_submission.py --bundle outputs/bundles/casmi-v3-s3t17c-nn-t
 (`$COMMON` without `--gate`, plus `--docker-image` of version 34.) Without a `tbx_em` block no code of the step runs, and in estimate-only
 mode the scores are returned untouched; `export_bundle.py --tbx-em <keys> --tbx-em-constants runs/probes/tbx_em/constants.json` writes the
 same block in a full export.
+
+What a fresh clone can and cannot redo. The key table, the bundle and the notebooks need only the extract dataset, final A's bundle
+(section 10) and the products of sections 6-10. The constants, the registered readings and R1 (`constants`, `tb-cids`, `r2`, `cv`, `ext`,
+`report`, `r1-run`, `r1-compare`) also read local probe products that no command of this file makes, kept on this machine and in its
+backups (the readings above are this machine's):
+
+| reading | local input |
+|---|---|
+| constants, `cv`, `report` | the source shift's training run `runs/source_shift_20261119T070851Z` (`probs.parquet`, `priors.json`, `reference.json`, `queries.parquet`, `nominal_batches.npz`; section 10's command makes another with byte-identical classifiers and equal T, priors and reference, `--shift <run>`; its `probs.parquet` not compared); the PubChem channel's `runs/pcx_20261014T172314Z/structures.parquet` (`--pcx`); the CV arrays cached in `runs/probes/tbx_em/check/cv_cache` (rebuilt when missing or made from other inputs) |
+| constants as frozen (2026-11-27) | the probe pseudo runs `runs/probes/hot_c/runs/C_s<k>` and `runs/probes/nn_retest/runs/net_<T>_s<k>` (`oof.parquet`, the same scores row for row as the canonical runs) and `runs/probes/final_pair/cv_ranks.parquet:rank_A` as the base check (= `$FOUR`'s rank_m3 on all 93,348 instances); `constants.json` records them |
+| (c) `r2`, R1 | the R2 exam: final A's archived run with its candidate dump `runs/probes/casmi22_exam/runs/A` (R1's archive layer compares with it), the labels `runs/probes/casmi22_exam/rr.parquet` and the data `runs/probes/casmi22_exam/data/all`; the judge's CID-block split `runs/probes/xdisc1127/judge/j5_r2_block_split.parquet` |
+| `tb-cids` (the CID-block sensitivity rows of (c)) | the full 2026-11-25 `SID-Map.gz` (its SHA256 is checked; the extract holds the TargetMol / Biorbyt lines, but the step does not read it) |
+| (b) `ext` | the external set v2 dumps `runs/z1_deploy_checks/r4/{e180,otherlight,othernp}` and labels `runs/probes/ext_v2/subs/labels.parquet` |
 
 ## 11. Checks
 
@@ -638,6 +668,6 @@ TBx-EM (registration `runs/probes/tbx_em/decisions.md`, sections 6, 11, 12; outp
 | (c) R2 exam, one batch of 392 (`r2`) | dump ranks and stored RR reproduced 392 / 392; \|S\| 306, β̂ 2.54 → β 2.0, 762 rows moved in 277 molecules; AnalytiCon 361 +0.0789 (molecule bootstrap +0.055..+0.103, scaffold +0.055..+0.103); without the 131-answer CID block (n 230) +0.0478 (+0.020..+0.078 / +0.020..+0.076); eMolecules 31 −0.032 (2 molecules) |
 | (a) CV 400-batches (`cv`) | 0 fires in 8,000 batches in each of the 12 cells (P and S × S1 / S2 / S3 × dm / dpm; Clopper–Pearson upper 0.046%), mean Δ 0; R3's extra cells ≤ 6 fires (upper ≤ 0.16%); forced β 0.90 / 1.25 (o = 0): −0.0002..−0.0011 / −0.0013..−0.0022 |
 | (b) external set v2 (`ext`) | dump ranks reproduced 800 / 800; no batch fires under the three definitions (β̂ e180 −6.78, np_like −0.68, other −0.53; all −1.51; runs e180 −6.78, otherlight −0.37, othernp −1.13), Δ 0 with [0, 0] intervals |
-| 6.4 (`report`, convention S) | probe P(fire) in S2 (class 2 replaced by R2-AnalytiCon with probability q): q 0.1 / 0.2 / 0.3 / 0.4 / 0.5 → 2% / 34% / 77% / 98% / 99.9% (in-pool 2% / 26% / 74% / 97% / 99.7%; S3 0% / 0.2% / 2% / 9% / 22%); mean ΔMRR q 0.2 / 0.3 / 0.5 / 1 → +0.002 / +0.007 / +0.016 / +0.039; P(Δ < 0 \| fire) 4% at q 0.2, ≤ 1% from 0.3; public veto P(d ≤ −0.008 \| fire) ≤ 3%; dark class-3 null world P(fire) 1.1% / 1.2% / 3.4% (S1 / S2 / S3), mean Δ ≥ −0.00004 |
+| 6.4 (`report`, convention S) | probe P(fire) in S2 (class 2 replaced by R2-AnalytiCon with probability q): q 0.1 / 0.2 / 0.3 / 0.4 / 0.5 → 2% / 34% / 77% / 98% / 99.9% (in-pool 2% / 26% / 74% / 97% / 99.7%; S3 0% / 0.2% / 2% / 9% / 22%); mean ΔMRR q 0.2 / 0.3 / 0.5 / 1 → +0.002 / +0.007 / +0.016 / +0.039; P(Δ < 0 \| fire) 4% at q 0.2, ≤ 1% from 0.3; public veto P(d ≤ −0.008 \| fire) ≤ 3%; dark class-3 null world (class 3 replaced by the answer-removed R2 AnalytiCon molecules; corrected before the probe was read, registration section 14, `report --only dark`, 4,000 batches per cell): P(fire) 8.7% (7.9–9.6%) / 9.9% (9.0–10.9%) / 51.1% (49.5–52.6%) (S1 / S2 / S3), mean Δ −0.00008 / −0.00004 / −0.0007, given a fire −0.0009 / −0.0004 / −0.0014 with P(Δ < 0 \| fire) 0.67 / 0.58 / 0.78 and the public veto 6.0% / 5.8% / 5.4% (the first run appended class 3 instead of replacing it: 1.1% / 1.2% / 3.4%, superseded) |
 | R1 (`r1-run` × 3 under the GPU lock, 12 threads; `r1-compare`, registration section 13) | wiring, every run bit for bit against the module on its own dump (β̂, \|S\|, the moved rows, final scores, ranks; estimate-only: `pre_tbx` = `final`): R2 probe β̂ 2.5349 (reads normal), R2 apply β̂ 2.5354 with 762 rows moved in 277 molecules, othernp probe β̂ −1.131 with \|S\| 127 (reads reversed); archive layer, the probe-mode R2 run against the archived final A run: top-1 391 / 392, ΔMRR +0.0005 (lists identical 301 / 392: the GPU path's run-to-run noise and the thread count) |
 | Kaggle (2026-11-27; dataset `chronoscop/casmi-v3-s3t17c-nn-tbx`, kernel `chronoscop/casmi26-v3-submission`) | version 49 = the probe (`build_final_tbx_probe`): 20-molecule smoke on the placeholder validated (Tesla T4, 845 s), TBx-EM estimate-only with \|S\| 20 < 100 → β̂ 0, the probe reads reversed as expected; version 50 = A + TBx-EM (`build_final_tbx_apply`): smoke validated (935 s), β̂ 0 (\|S\| 20), nothing moved. The two Kaggle runs' smoke lists agree on the top candidate for 20 / 20 molecules and in full for 16 / 20 (run-to-run noise on Kaggle too) |
