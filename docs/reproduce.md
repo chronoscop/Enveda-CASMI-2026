@@ -321,6 +321,13 @@ Ours: wide fingerprints computed 2026-11-05 (not kept; regenerated, section 11);
 `m3_20261025T083525Z`, `T113450Z`, `T135415Z`). Per-file SHA256 and inputs: [`lineage/bundles/casmi-v3-x17c.json`](lineage/bundles/casmi-v3-x17c.json)
 (`lineage`).
 
+These shipped model C files and final B's cold C rankers were made by probe code before the commands above existed: the final model by
+`scripts/probes/c_cold/train_c_final.py` (bits: `wide_select_final.py`), the fold models by `scripts/probes/m2_arms/train_c.py` (fingerprints
+`wide_fp.py`, selections `wide_select.py`, logits and tables `score.py`, ranker inputs `dump.sh`), the cold C rankers by
+`scripts/probes/c_cold/prod_rank.py` with the weights of `prod_weights.py`. That code is kept in the repository as the record of what made them
+(the versions on disk at the time; fold 0's training code was edited after that run started and the fingerprint script after the pool's fingerprints were made, so those two versions are not preserved); the scripts of this section are
+its tracked port, checked against it in section 11. File by file: the probe-code note in [`lineage/README.md`](lineage/README.md).
+
 Since 2026-11-18, final A's low bundle `casmi-v3-s3t17c` has the same kind of second group: three rankers of the r17 hot configuration
 (section 8: rank_xendcg, the hot weights without the popularity factor, X3; `--config hot` reads them from the hot runs and checks the
 weights against those train_m3 wrote into the base dumps) on the same C inputs:
