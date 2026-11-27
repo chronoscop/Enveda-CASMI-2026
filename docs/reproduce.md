@@ -659,6 +659,104 @@ inputs `runs/repro_x17c`), with the commands of sections 9–10 (2026-11-20, RTX
 | notebook (`build_submission.py`, version 34's arguments and `--docker-image`) | `kaggle_submission.ipynb` and `kernel-metadata.json` byte-identical to `build_final_hot_nn` |
 | submission path on 200 molecules of external set v2 (`predict.py`, GPU, 14 threads): rebuilt bundle against the shipped one; the shipped one run twice as the noise floor | MRR@25 0.6858 for all three runs; top candidate equal for 200 of 200 molecules in each pair; no answer changed rank; lists not identical for 28 of 200 molecules (shipped twice: 27), first difference at position 2–25 (median 15): the GPU path's run-to-run differences, as large between two runs of the shipped bundle; π̂ within run-to-run noise, o_gen −3 in all three |
 
+The upstream steps and models of sections 2–5 rebuilt from a clean clone of c152d59 (2026-11-26/27, RTX 4090, the venv of section 0; data
+and the published assets linked read-only; chains `runs/repro_up/chain2.sh`, `chain3.sh` (GPU steps under `flock /tmp/casmi_gpu.lock`),
+`cpu_side.sh`, `cpu_side2.sh`; every reading in `runs/repro_up/cmp/*.json`, written by `runs/repro_up/compare.py`). The deterministic steps:
+
+| item | result |
+|---|---|
+| the assets sections 3–5 read: library and its search view, CV design, binned features (`build_assets.py library`, `cv`, `binned`) | the same content file by file (npy arrays, parquet tables, manifests apart from time, key and code digest) under new keys (library `58c9db4e…`, view `cebb3cdc…`, CV `5391335c…`, binned `418e903b…`; ours `b9625c65…`, `96dc83a2…`, `b61da58a…`, `394d5b4a…`): code digests in the specs moved, so the current code rebuilds instead of reusing and `run_cv.py m1` needs `--assets-from` to use our assets |
+| M1 (`run_cv.py m1 --assets-from runs/m1_20261011T042236Z`, 12 numba threads where we used 8; `score_m1.py` top300, `answer_density.py`, `answer_popularity.py`) | `queries`, `candidates`, `analogs`, `score_top300/results`, `answer_density`, `answer_popularity` byte-identical |
+| peak-formula annotation (`annotate_library.py`; ours ran from an uncommitted tree) | `spectra.parquet`, `peaks.npz`, `ann.npz` byte-identical |
+| pool graphs (`build_pool_graphs.py`) | `artifacts/pool_graphs/5af2c82e445b5e69.pkl` byte-identical (SHA256 `3d25d130…`) |
+| FragForward's piece cache (`chem.fragments.fragment_sets`, support v1) | 5,000 sampled library structures equal to the cached arrays of `5af2c82e445b5e69_c78c42e4….npz` |
+| NP-likeness table of final B's high-branch rankers (an input their configs do not record) | the table they read on 10-17 (`np_scores_before_a1.parquet`) is the first 10,928,140 rows of the current one exactly; 3,000 sampled pool keys recomputed equal |
+| model C's wide fingerprints (the probe `scripts/probes/m2_arms/wide_fp.py`, section 9) | its fingerprint function = `casmi.chem.wide_fp` = the port's stored pool array (`runs/widefp_20261118T025503Z`) on 3,000 of 3,000 sampled pool structures |
+| cold weights of final B's C rankers (the probe `scripts/probes/c_cold/prod_weights.py`) | `weights_prod.parquet` byte-identical (SHA256 `31ccdd2e…`) |
+
+The retrained models, with the parameters of the shipped runs (`--final --folds ""` for M2's final: the final job seeds itself, so the five
+folds trained before it in `m2_20261009T031250Z` do not change it; FragForward folds 1–4 `--workers 8`, as theirs). Training rows and dev rows
+equal the shipped runs' in every case, and the MLP / GNN vocabularies are byte-identical (all twelve runs); no model is bit for bit: M2 is seeded but CUDA
+sums differ between GPU models, and the forward models train unseeded, as ours did (a new default seed per process), with CUDA random
+numbers that depend on the GPU model (FragForward's dev isomers: 24,292 dev-only structures against 24,325 in the final model's run). M2,
+on each job's own nested dev split (both models scored now on the same spectra; the shipped models' recomputed dev MRR equals their
+records, the final's within 0.0003) and, for a fold, M2 alone on that fold's M1 candidates (the shipped scores as stored); 95% intervals
+from 2,000 component bootstraps:
+
+| M2 | dev MRR@25 retrained / shipped (difference, 95% interval) | best epoch | logit correlation, median | same top candidate (dev) | CV MRR@25 retrained / shipped (difference, 95% interval; queries) | same top (CV) |
+|---|---|---|---|---|---|---|
+| final | 0.5020 / 0.5005 (+0.0015, −0.0062..+0.0094) | 19 / 17 | 0.906 | 64% | — | — |
+| fold 0 | 0.5095 / 0.5175 (−0.0080, −0.0163..+0.0000) | 18 / 18 | 0.907 | 64% | 0.4669 / 0.4723 (−0.0054, −0.0114..+0.0004; 5,901) | 66% |
+| fold 1 | 0.5182 / 0.5144 (+0.0038, −0.0041..+0.0117) | 17 / 17 | 0.904 | 65% | 0.4592 / 0.4582 (+0.0010, −0.0045..+0.0065; 5,895) | 66% |
+| fold 2 | 0.5046 / 0.5083 (−0.0036, −0.0117..+0.0039) | 19 / 18 | 0.906 | 65% | 0.4677 / 0.4654 (+0.0023, −0.0032..+0.0080; 5,894) | 66% |
+| fold 3 | 0.5146 / 0.5168 (−0.0022, −0.0101..+0.0058) | 15 / 17 | 0.904 | 64% | 0.4621 / 0.4612 (+0.0009, −0.0045..+0.0065; 5,892) | 66% |
+| fold 4 | 0.5158 / 0.5098 (+0.0059, −0.0022..+0.0142) | 19 / 15 | 0.903 | 65% | 0.4676 / 0.4650 (+0.0026, −0.0031..+0.0082; 5,891) | 66% |
+
+Within each spectrum's candidate window the two models' scores correlate at a median 0.98 (CV 0.985). The forward models: the dev rows of
+the run at its selected epoch (the FragForward final trains on its dev rows too); `forward_cv.py` of both models on the same 500 sampled CV
+queries of the fold (the finals on fold 0's, which they trained on), pool and PubChem candidates (152,000 to 154,000 rows); the shipped fold
+models rerun through today's `forward_cv.py` against the stored CV features `fwdcv_20261020T132042Z{,_2,_3}` on the same rows (at least
+99.997% within 0.001):
+
+| forward model | dev at the selected epoch, retrained / shipped | log-likelihood correlation, median | same top candidate | answer MRR@25 by the forward score alone, retrained / shipped (difference, 95% interval) | shipped model rerun against the stored CV features, largest \|Δll\| |
+|---|---|---|---|---|---|
+| MLP final | NLL 3.766 / 3.776, cosine 0.490 / 0.485 | 0.943 | 79% | 0.4252 / 0.4275 (−0.0023, −0.0098..+0.0051) | — |
+| MLP fold 0 | NLL 3.689 / 3.707, cosine 0.494 / 0.496 | 0.937 | 50% | 0.2767 / 0.2675 (+0.0092, −0.0032..+0.0214) | 0.001 |
+| MLP fold 1 | NLL 3.704 / 3.698, cosine 0.492 / 0.495 | 0.936 | 51% | 0.2852 / 0.2758 (+0.0094, −0.0008..+0.0199) | 0.01 |
+| MLP fold 2 | NLL 3.730 / 3.723, cosine 0.488 / 0.486 | 0.940 | 45% | 0.2633 / 0.2551 (+0.0082, −0.0033..+0.0199) | 0.05 |
+| MLP fold 3 | NLL 3.681 / 3.682, cosine 0.487 / 0.491 | 0.934 | 49% | 0.2538 / 0.2599 (−0.0061, −0.0165..+0.0046) | 0.002 |
+| MLP fold 4 | NLL 3.716 / 3.719, cosine 0.489 / 0.485 | 0.934 | 45% | 0.2479 / 0.2471 (+0.0008, −0.0102..+0.0129) | 2e-05 |
+| GNN final | NLL 3.730 / 3.751, cosine 0.483 / 0.480 | 0.945 | 39% | 0.5645 / 0.5395 (+0.0250, −0.0004..+0.0502) | — |
+| GNN fold 0 | NLL 3.669 / 3.664, cosine 0.489 / 0.492 | 0.939 | 34% | 0.3659 / 0.3644 (+0.0016, −0.0231..+0.0255) | 0.0008 |
+| GNN fold 1 | NLL 3.682 / 3.696, cosine 0.492 / 0.490 | 0.945 | 40% | 0.3885 / 0.3872 (+0.0012, −0.0249..+0.0268) | 0.0004 |
+| GNN fold 2 | NLL 3.700 / 3.706, cosine 0.480 / 0.482 | 0.954 | 39% | 0.3531 / 0.3377 (+0.0154, −0.0078..+0.0393) | 2e-05 |
+| GNN fold 3 | NLL 3.643 / 3.641, cosine 0.485 / 0.486 | 0.951 | 34% | 0.3475 / 0.3389 (+0.0086, −0.0142..+0.0301) | 0.01 |
+| GNN fold 4 | NLL 3.691 / 3.671, cosine 0.485 / 0.488 | 0.945 | 36% | 0.3461 / 0.3338 (+0.0123, −0.0117..+0.0384) | 0.007 |
+| FragForward final | NLL 3.036 / 3.035, isomer MRR 0.838 / 0.834 | 0.909 | 41% | 0.4609 / 0.4662 (−0.0054, −0.0308..+0.0176) | — |
+| FragForward fold 0 | NLL 3.250 / 3.236, isomer MRR 0.817 / 0.819 | 0.912 | 35% | 0.3945 / 0.3846 (+0.0099, −0.0153..+0.0346) | 0.0007 |
+| FragForward fold 1 | NLL 3.249 / 3.254, isomer MRR 0.810 / 0.810 | 0.916 | 41% | 0.3975 / 0.4057 (−0.0082, −0.0308..+0.0163) | 0.0006 |
+| FragForward fold 2 | NLL 3.233 / 3.250, isomer MRR 0.814 / 0.814 | 0.917 | 33% | 0.3783 / 0.3683 (+0.0100, −0.0132..+0.0329) | 0.0004 |
+| FragForward fold 3 | NLL 3.234 / 3.237, isomer MRR 0.824 / 0.821 | 0.908 | 39% | 0.3631 / 0.3712 (−0.0081, −0.0307..+0.0147) | 0.0002 |
+| FragForward fold 4 | NLL 3.203 / 3.224, isomer MRR 0.813 / 0.818 | 0.897 | 31% | 0.3515 / 0.3458 (+0.0057, −0.0185..+0.0280) | 0.0002 |
+
+The submission path on the 200-molecule external sample (`data/ext_sample200`, rebuilt byte-identical by `runs/probes/repro_a/make_sample.py`;
+one batch; `predict.py`, GPU, 14 threads), final A's bundle with the four retrained finals copied in (`m2_final.pt`, `forward_best.pt`,
+`forward2_best.pt`, `forward3_best.pt`, their vocabularies and configs; every other file a hard link to the shipped bundle):
+
+| pair | MRR@25 | same top candidate | answers' RR changed (better / worse) | identical lists (first difference, median position) |
+|---|---|---|---|---|
+| retrained finals − shipped bundle (both on c152d59) | 0.6807 / 0.6858 (−0.0051, molecule bootstrap −0.0319..+0.0220) | 160 / 200 | 40 (20 / 20) | 0 / 200 (3) |
+| shipped (c152d59) − shipped (7d8ca90, 2026-11-20) | 0.6858 / 0.6858 | 200 / 200 | 0 | 168 / 200 (16) |
+| shipped − shipped, the two 7d8ca90 runs (the run-to-run floor) | 0.6858 / 0.6858 | 200 / 200 | 0 | 173 / 200 (14) |
+
+π̂ (pool / PubChem-only / generated / not listed): retrained 0.0725 / 0.4112 / 0.0000 / 0.5164, shipped 0.0797 / 0.4403 / 0.0065 / 0.4735
+(0.0799 / 0.4402 / 0.0065 / 0.4734 and 0.0804 / 0.4401 / 0.0064 / 0.4731 on 7d8ca90); o_gen −3 in all four (clipped; raw −7.20 retrained,
+−3.10 shipped). A rebuild from scratch reproduces the quality of the upstream models and of the submission within these intervals, not
+their outputs: the four retrained finals move the top candidate of 40 of 200 molecules and every list from about position 3, while
+reruns of one bundle first differ at a median position of 14 to 16 and never in an answer's rank.
+
+Reproducibility gaps found by this rebuild and the audit of every input the two finals' training chains read:
+
+- fixed in 4e2691e: `scripts/build_pool_graphs.py`, untracked since 2026-10-25 although FragForward reads its output, is tracked again
+  (the 9752a58 version that wrote our pickle; section 5 builds it); `annotate_library.py` read its assets through a run name written into
+  the script and `train_forward.py` / `train_fragforward.py` the binned features' conditions through another (`--m1-run`, `--m2-run`,
+  defaults unchanged; the section 5 commands pass them); `train_fragforward.py --help` failed on a bare `%`.
+- recorded in 031476f: the probe code that made model C (final and fold models) and final B's cold C rankers ran git-ignored, so those runs
+  record a clean a3c94a6; it is kept in the repository as the record of what made them (section 9, the probe-code note in
+  [`lineage/README.md`](lineage/README.md)).
+- fixed in 1c90d70: `run_cv.git_state` lists and digests every loaded `.py` under `scripts/` or `src/` that git does not track,
+  git-ignored included.
+- recorded only: asset keys moved by code digests (the content does not, above); of the dirty trees, M2's fold run `m2_20261011T051116Z`
+  matches commit 63e0b4b exactly (its recorded digest), while no later commit reproduces the digests of the FragForward runs or the
+  annotation (the annotation is settled by its byte-identical rebuild, FragForward by the retrain above); the inputs
+  `runs/probes/parent_rank_scores_full.parquet` and `parent_feasibility_full.parquet` of the parent ranker `prank_20261015T042015Z` are no
+  longer on disk and its record names no inputs (the section 6 probes rebuild them); the lineage README's producing-script column is
+  guessed from run names (`gen_20261020T034716Z` is `prune_generated.py`'s; the probe-made runs above carry their ports' names); the PubChem
+  downloads behind the index and popularity tables are no longer on disk (snapshots of 2026-10-08 and 2026-10-16, `data_sources.md`); the
+  ledgers in `data_contracts/` come from the Kaggle-era audit, not kept in the repository; the notebook checks the SHA256 of model C, the
+  networks, prerank and the PubChem files, not of `m2_final.pt`, `forward*_best.pt` or `np_model.pkl`; pyflakes reports two unused imports
+  in the record files of 031476f (kept byte-identical).
+
 TBx-EM (registration `runs/probes/tbx_em/decisions.md`, sections 6, 11, 12; outputs `runs/probes/tbx_em/check/`), 2026-11-27:
 
 | item | result |
