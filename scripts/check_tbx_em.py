@@ -27,7 +27,6 @@ import json
 import math
 import os
 from pathlib import Path
-import subprocess
 import sys
 import time
 
@@ -36,6 +35,7 @@ import pandas as pd
 import pyarrow.parquet as pq
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "probes"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from blend_rankers import query_z  # noqa: E402   (tracked: the submission's within-query z)
 from casmi import paths  # noqa: E402
 from casmi.ranker.source_shift import DEFAULT_CLIP, em as shift_em, offsets as shift_offsets  # noqa: E402
@@ -47,12 +47,19 @@ OUT = RUNS / "probes" / "tbx_em"
 CHECK = OUT / "check"
 CONSTANTS = OUT / "constants.json"
 KEYS_DIR = ART / "tbx_keys" / "ab7a5fb197432b0d"
+# The four groups of final A's CV construction: the products of docs/reproduce.md sections 8-10 ($HOT, $HOTC: train_c_rankers.py
+# --config hot, oof_f<k>.npy; the networks' fold runs: oof_f<k>.npy), the veto set ($VETO) and the stored four-group construction ($FOUR,
+# results.parquet rank_m3), each overridable (--hot, --hot-c, --nets-m2, --nets-c, --veto, --ref-ranks), as are the source shift's
+# training run (--shift; section 10's train_source_shift.py output) and the PubChem channel's run (--pcx; section 6's $PCK, its
+# structures.parquet maps the CV's PubChem candidates to official keys). The constants of 2026-11-27 were
+# computed from the probe pseudo runs runs/probes/hot_c/runs/C_s<k> and runs/probes/nn_retest/runs/net_<T>_s<k> (their oof.parquet holds
+# the same scores row for row) against runs/probes/final_pair/cv_ranks.parquet:rank_A (= $FOUR's rank_m3 on all 93,348 instances).
 HOT = [RUNS / r for r in ("m3_20261025T063530Z", "m3_20261025T092355Z", "m3_20261025T130019Z")]
-HOT_C = [RUNS / "probes" / "hot_c" / "runs" / f"C_s{s}" for s in range(3)]
-NET_M2 = [RUNS / "probes" / "nn_retest" / "runs" / f"net_M2_s{s}" for s in range(3)]
-NET_C = [RUNS / "probes" / "nn_retest" / "runs" / f"net_C_s{s}" for s in range(3)]
+HOT_C = [RUNS / "probes" / "hot_c" / f"hot_C_s{s}" for s in range(3)]
+NET_M2 = [RUNS / "probes" / "nn_retest" / "nets" / f"M2_s{s}" for s in range(3)]
+NET_C = [RUNS / "probes" / "nn_retest" / "nets" / f"C_s{s}" for s in range(3)]
 VETO = RUNS / "probes" / "ref_mismatch_t06"
-REF_RANKS = RUNS / "probes" / "final_pair" / "cv_ranks.parquet"          # final A's CV construction (column rank_A)
+REF_RANKS = (RUNS / "probes" / "nn_retest" / "blend" / "four" / "results.parquet", "rank_m3")   # None: no base check
 POOL = ART / "pool" / "5af2c82e445b5e69" / "pool.parquet"
 PC_STRUCTURES = RUNS / "pcx_20261014T172314Z" / "structures.parquet"
 SHIFT = RUNS / "source_shift_20261119T070851Z"
@@ -85,11 +92,17 @@ def sha256(path, chunk=1 << 24):
     return h.hexdigest()
 
 
+def check_checkout():
+    """The casmi package must come from this script's checkout (the recorded code state is that checkout's)."""
+    here = Path(__file__).resolve().parents[1]
+    if paths.repo_root().resolve() != here:
+        raise SystemExit(f"casmi is imported from {paths.repo_root()}, this script lives in {here}: run with PYTHONPATH={here / 'src'}")
+
+
 def git_state():
-    root = paths.repo_root()
-    commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, cwd=root).stdout.strip()
-    dirty = bool(subprocess.run(["git", "status", "--porcelain", "--", "src", "scripts"], capture_output=True, text=True, cwd=root).stdout.strip())
-    return {"git_commit": commit, "git_dirty": dirty, "casmi": str(Path(sys.modules["casmi"].__file__).resolve())}
+    """run_cv.git_state (commit, dirty flag, digest of uncommitted and untracked code that ran) and the casmi package's location."""
+    from run_cv import git_state as state
+    return {**state(), "casmi": str(Path(sys.modules["casmi"].__file__).resolve())}
 
 
 def write_json(path, obj):
@@ -248,7 +261,8 @@ class CV:
 
     def __init__(self, keys, cache=True):
         folder = CHECK / "cv_cache"
-        meta = {"keys_sha256": sha256(KEYS_DIR / "tbx_keys.parquet"), "runs": [str(p) for p in HOT + HOT_C + NET_M2 + NET_C], "a": A}
+        meta = {"keys_sha256": sha256(KEYS_DIR / "tbx_keys.parquet"), "runs": [str(p) for p in HOT + HOT_C + NET_M2 + NET_C], "a": A,
+                "veto": str(VETO), "pool": str(POOL), "pc_structures": str(PC_STRUCTURES)}
         if cache and (folder / "meta.json").is_file() and json.loads((folder / "meta.json").read_text()) == meta:
             log("CV: cached arrays", folder)
             z = {p.stem: np.load(p, mmap_mode="r") for p in folder.glob("*.npy")}
@@ -504,8 +518,9 @@ def null_summary(out, fired=None, seed=0):
 # ====================================================================================================================== steps
 def step_constants(args):
     """R4 / R3: pi0 (global and per fold) by the registered rule and the dead-zone guard (P and S, the larger); written once."""
-    if CONSTANTS.exists():
-        raise SystemExit(f"{CONSTANTS} exists: the constants are computed once (R4)")
+    target = Path(args.out) if args.out else CONSTANTS
+    if target.exists():
+        raise SystemExit(f"{target} exists: the constants are computed once (R4); a check run writes elsewhere (--out)")
     git = git_state()
     if git["git_dirty"]:
         raise SystemExit("uncommitted changes under src/ or scripts/: commit first (constants.json records the commit)")
@@ -513,12 +528,17 @@ def step_constants(args):
     cv = CV(keys)
     checks = {}
     # 6.0: the base construction against the stored one; the vectorised statistic against the module on sampled instances
-    ref = pd.read_parquet(REF_RANKS, columns=["qidx", "rank_A"])
-    if not np.array_equal(ref.qidx.to_numpy(), cv.res.qidx.to_numpy()):
-        raise SystemExit("cv_ranks.parquet is not in the instances' order")
-    checks["base_rank_equal_rank_A"] = [int((cv.rank0 == ref.rank_A.to_numpy()).sum()), cv.Q]
-    if checks["base_rank_equal_rank_A"][0] != cv.Q:
-        raise SystemExit(f"base construction differs from rank_A: {checks['base_rank_equal_rank_A']}")
+    if REF_RANKS is not None:
+        ref_path, ref_col = REF_RANKS
+        ref = pd.read_parquet(ref_path, columns=["qidx", ref_col])
+        if not np.array_equal(ref.qidx.to_numpy(), cv.res.qidx.to_numpy()):
+            raise SystemExit(f"{ref_path} is not in the instances' order")
+        checks["base_rank_equal_stored_construction"] = {"file": str(ref_path), "column": ref_col,
+                                                         "equal": [int((cv.rank0 == ref[ref_col].to_numpy()).sum()), cv.Q]}
+        if checks["base_rank_equal_stored_construction"]["equal"][0] != cv.Q:
+            raise SystemExit(f"base construction differs from the stored one: {checks['base_rank_equal_stored_construction']}")
+    else:
+        checks["base_rank_equal_stored_construction"] = None
     rng = np.random.default_rng(6)
     sample = np.sort(rng.choice(np.flatnonzero(cv.low), 2000, replace=False))
     worst_r, bad_r, mism = 0.0, 0, 0
@@ -569,19 +589,21 @@ def step_constants(args):
                                      "batches_per_cell": N_BATCHES, "seed": [20261127, "P=1/S=0", "cell index"]},
                  "a": A, "beta_max": BETA_MAX, "s_star_below": S_STAR_BELOW, "min_members": MIN_MEMBERS, "em": {"iters": EM_ITERS, "tol": EM_TOL},
                  "checks": checks, "key_table": kinfo,
-                 "inputs_sha256": {"tbx_keys.parquet": kinfo["tbx_keys_sha256"], "cv_ranks.parquet": sha256(REF_RANKS),
+                 "inputs_sha256": {"tbx_keys.parquet": kinfo["tbx_keys_sha256"],
+                                   "reference_ranks": sha256(REF_RANKS[0]) if REF_RANKS is not None else None,
                                    "source_shift/probs.parquet": sha256(SHIFT / "probs.parquet"),
                                    "source_shift/priors.json": sha256(SHIFT / "priors.json"),
                                    "source_shift/reference.json": sha256(SHIFT / "reference.json"),
                                    "ref_mismatch_t06/scores.parquet": sha256(VETO / "scores.parquet")},
-                 "score_runs": [str(p) for p in HOT + HOT_C + NET_M2 + NET_C], "T_prime": T_PRIME, **git,
-                 "registration_sha256_at_freeze": sha256(OUT / "decisions.md"),
+                 "score_runs": [str(p) for p in HOT + HOT_C + NET_M2 + NET_C], "veto": str(VETO), "source_shift_run": str(SHIFT),
+                 "pc_structures": str(PC_STRUCTURES), "T_prime": T_PRIME, **git,
+                 "registration_sha256_at_freeze": sha256(OUT / "decisions.md") if (OUT / "decisions.md").is_file() else None,
                  "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     if dz > 1.0 + 1e-9:
         write_json(CHECK / "constants_stopped.json", {"reason": "the guard asks for a dead zone above 1.00 (R3)", **constants})
         raise SystemExit(f"the dead-zone guard asks for {dz:.2f} > 1.00: stop (counts as the one return to design, R3)")
-    write_json(CONSTANTS, constants)
-    log("constants written", CONSTANTS, "sha256", sha256(CONSTANTS))
+    write_json(target, constants)
+    log("constants written", target, "sha256", sha256(target))
 
 
 def step_tb_cids(args):
@@ -1057,7 +1079,8 @@ def step_r1_compare(args):
     pi0, dz = float(c0["pi0"]), float(c0["dead_zone"])
     r1 = OUT / "r1"
     lab = pd.read_parquet(R2_LABELS).set_index("molecule_id")
-    res = {"constants_sha256": sha256(CONSTANTS), "registration_sha256": sha256(OUT / "decisions.md"), **git_state()}
+    res = {"constants_sha256": sha256(CONSTANTS), "registration_sha256": sha256(OUT / "decisions.md") if (OUT / "decisions.md").is_file() else None,
+           **git_state()}
 
     def mrr_and_ranks(d):
         rk = answer_ranks(d, lab.official_key).reindex(lab.index).fillna(0).to_numpy()
@@ -1112,11 +1135,33 @@ def main():
     parser.add_argument("--meta", default=str(paths.repo_root() / "data" / "external" / "pubchem_meta_20261125"))
     parser.add_argument("--bundle")
     parser.add_argument("--data")
-    parser.add_argument("--out")
+    parser.add_argument("--out", help="r1-run: the run folder; constants: the constants file (default runs/probes/tbx_em/constants.json)")
     parser.add_argument("--mode", choices=["probe", "apply"])
     parser.add_argument("--threads", type=int, default=20)
     parser.add_argument("--only", choices=["dark"], help="report: only item (2), the dark class-3 null world (registration section 14)")
+    parser.add_argument("--hot", help="the hot tree runs, comma separated (default: the three r17 hot runs, $HOT)")
+    parser.add_argument("--hot-c", help="the hot-C rankers ($HOTC, train_c_rankers.py --config hot; default runs/probes/hot_c/hot_C_s0..2)")
+    parser.add_argument("--nets-m2", help="the M2-table networks' fold runs (default runs/probes/nn_retest/nets/M2_s0..2)")
+    parser.add_argument("--nets-c", help="the C-table networks' fold runs (default runs/probes/nn_retest/nets/C_s0..2)")
+    parser.add_argument("--veto", help="the CV veto set (default runs/probes/ref_mismatch_t06)")
+    parser.add_argument("--ref-ranks", help="<results.parquet>:<column> of the stored four-group construction to check the base against "
+                        "(default $FOUR = runs/probes/nn_retest/blend/four/results.parquet:rank_m3), or none")
+    parser.add_argument("--shift", help="the source shift's training run (train_source_shift.py --out; default "
+                        "runs/source_shift_20261119T070851Z)")
+    parser.add_argument("--pcx", help="the PubChem channel's run with structures.parquet ($PCK; default runs/pcx_20261014T172314Z)")
     args = parser.parse_args()
+    check_checkout()
+    global HOT, HOT_C, NET_M2, NET_C, VETO, REF_RANKS, SHIFT, PC_STRUCTURES
+    runs = lambda v: [Path(r) for r in v.split(",")]   # noqa: E731
+    HOT = runs(args.hot) if args.hot else HOT
+    HOT_C = runs(args.hot_c) if args.hot_c else HOT_C
+    NET_M2 = runs(args.nets_m2) if args.nets_m2 else NET_M2
+    NET_C = runs(args.nets_c) if args.nets_c else NET_C
+    VETO = Path(args.veto) if args.veto else VETO
+    if args.ref_ranks:
+        REF_RANKS = None if args.ref_ranks == "none" else (Path(args.ref_ranks.rsplit(":", 1)[0]), args.ref_ranks.rsplit(":", 1)[1])
+    SHIFT = Path(args.shift) if args.shift else SHIFT
+    PC_STRUCTURES = Path(args.pcx) / "structures.parquet" if args.pcx else PC_STRUCTURES
     {"constants": step_constants, "tb-cids": step_tb_cids, "r2": step_r2, "cv": step_cv, "ext": step_ext, "report": step_report,
      "r1-run": step_r1_run, "r1-compare": step_r1_compare}[args.step](args)
 

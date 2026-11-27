@@ -59,7 +59,7 @@ def test_aggregate_counts_distinct_sources_per_key():
     assert out.vend_bio.to_dict() == {"K": 2, "L": 1} and bool(out.loc["K", "biorbyt"]) and not bool(out.loc["L", "biorbyt"])
 
 
-def test_derive_adds_the_block_and_links_the_base(tmp_path):
+def test_derive_adds_the_block_and_copies_the_base(tmp_path):
     import json
     import os
     from derive_tbx_bundle import derive
@@ -83,8 +83,10 @@ def test_derive_adds_the_block_and_links_the_base(tmp_path):
     registration.write_text("registration")
     out = tmp_path / "out"
     config = derive(base, out, keys, constants, registration=registration, slug="casmi-test-tbx")
-    for name in ("pool.parquet", "m3_model.txt"):
-        assert os.stat(out / name).st_ino == os.stat(base / name).st_ino        # hard links: the base files themselves
+    for name in ("pool.parquet", "m3_model.txt"):                                 # copies: equal bytes, not the base's inode
+        assert (out / name).read_bytes() == (base / name).read_bytes() and os.stat(out / name).st_ino != os.stat(base / name).st_ino
+    assert not list(out.glob(".*.tmp"))
+    assert config["derived_from"]["git_commit"] and "git_dirty" in config["derived_from"]
     block = json.loads((out / "casmi_bundle.json").read_text())["tbx_em"]
     assert block == config["tbx_em"] and block["pi0"] == 0.021 and block["dead_zone"] == 0.95 and block["n_keys"] == 2
     assert block["registration"]["sha256"] == file_sha256(registration)
@@ -124,3 +126,49 @@ def test_derive_refuses_a_dead_zone_below_the_registered_one(tmp_path):
     (tmp_path / "constants.json").write_text(json.dumps({"pi0": 0.025, "dead_zone": 0.85}))
     with pytest.raises(AssertionError):
         derive(base, tmp_path / "out", keys, tmp_path / "constants.json")
+
+
+def test_inputs_pinned_and_pipefail(tmp_path):
+    """F5: the 2026-11-25 snapshot's SHA256 / bytes are pinned; a wrong file is refused; a failing zcat raises (pipefail)."""
+    from build_tbx_keys import EXPECTED, read_pipe, snapshot_inputs
+    assert EXPECTED["SID-Map.gz"]["sha256"].startswith("782c2293") and EXPECTED["CID-InChI-Key.gz"]["bytes"] == 7391310120
+    _gz(tmp_path / "SID-Map.gz", [(1, "TargetMol", "T1", 10)])
+    _gz(tmp_path / "CID-InChI-Key.gz", [(10, "InChI=1S/x", "AAAAAAAAAAAAAA-XXXXXXXXXX-N")])
+    with pytest.raises(SystemExit):                                              # not the pinned snapshot
+        snapshot_inputs(tmp_path)
+    files, inputs = snapshot_inputs(tmp_path, other_snapshot=True)               # another snapshot: keyed by its own SHA256
+    assert inputs["SID-Map.gz"]["verified"] and not inputs["SID-Map.gz"]["matches_expected"]
+    with pytest.raises(SystemExit):                                              # --no-verify on another snapshot without a sidecar
+        snapshot_inputs(tmp_path, verify=False, other_snapshot=True)
+    (tmp_path / "broken.gz").write_bytes((tmp_path / "SID-Map.gz").read_bytes()[:20])
+    with pytest.raises(SystemExit):
+        list(read_pipe(f"zcat {tmp_path / 'broken.gz'} | cat", ["a"], {"a": str}))
+
+
+def test_build_from_an_extract_folder(tmp_path):
+    """F2: --from-extract reads the gzip extract or Kaggle's unpacked form and keys the table on the originals' SHA256."""
+    import json
+    from build_tbx_keys import EXPECTED, EXTRACT_FILES, extract_inputs, file_sha256, vend_bio_sources
+    import gzip as gz
+    folder = tmp_path / "extract"
+    folder.mkdir()
+    _gz(folder / EXTRACT_FILES["SID-Map.gz"], [(1, "TargetMol", "T1", 10)])
+    _gz(folder / EXTRACT_FILES["CID-InChI-Key.gz"], [(10, "InChI=1S/x", "AAAAAAAAAAAAAA-XXXXXXXXXX-N")])
+    extracts = {}
+    for name, fname in EXTRACT_FILES.items():
+        content = gz.decompress((folder / fname).read_bytes())
+        extracts[fname] = {"lines": content.count(b"\n"), "bytes": (folder / fname).stat().st_size, "sha256": file_sha256(folder / fname),
+                           "content_sha256": __import__("hashlib").sha256(content).hexdigest()}
+    manifest = {"originals": {k: {"sha256": v["sha256"], "bytes": v["bytes"]} for k, v in EXPECTED.items()}, "extracts": extracts,
+                "vend_bio_sources": vend_bio_sources()}
+    (folder / "manifest.json").write_text(json.dumps(manifest))
+    files, inputs = extract_inputs(folder)
+    assert inputs["SID-Map.gz"]["sha256"] == EXPECTED["SID-Map.gz"]["sha256"] and files["SID-Map.gz"].name.endswith(".gz")
+    for fname in EXTRACT_FILES.values():                                         # the Kaggle form: unpacked, no .gz
+        (folder / fname.removesuffix(".gz")).write_bytes(gz.decompress((folder / fname).read_bytes()))
+        (folder / fname).unlink()
+    files, inputs = extract_inputs(folder)
+    assert not files["CID-InChI-Key.gz"].name.endswith(".gz") and inputs["CID-InChI-Key.gz"]["via_extract"]["file"] == "CID-InChI-Key.vend_bio"
+    (folder / "SID-Map.vend_bio").write_bytes(b"tampered\n")
+    with pytest.raises(SystemExit):
+        extract_inputs(folder)

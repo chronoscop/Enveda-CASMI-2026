@@ -209,7 +209,8 @@ def export_tbx_em(out, keys_dir, pi0, dead_zone, constants_record=None, registra
              "population": "molecules with s* < s_star_below (missing counts as below), at least one live row and a known top-1 row",
              "rows": "live (not vetoed) pool and PubChem-only rows whose official key is in the table, of molecules with s* < s_star_below",
              "key_table": {"dir": str(keys_dir), "key": manifest["key"], "inputs": manifest["inputs"], "counts": manifest["counts"],
-                           "script": manifest["script"], "git_commit": manifest["git_commit"]},
+                           "script": manifest["script"], "git_commit": manifest["git_commit"], "git_dirty": manifest.get("git_dirty"),
+                           "git_diff_sha256": manifest.get("git_diff_sha256")},
              "constants": constants_record or {}}
     if registration:
         block["registration"] = {"file": str(registration), "sha256": file_sha256(registration)}
@@ -324,6 +325,8 @@ def main():
         pool_key = manifest["key"]
         base_pool = base_ecfp = base_maccs = None
     out = Path(args.bundle_dir)
+    if out.exists() and any(out.iterdir()):   # a bundle folder may hold hard links into another bundle: never write into one in place
+        raise SystemExit(f"{out} is not empty: export into a new folder (remove the old one first)")
     out.mkdir(parents=True, exist_ok=True)
     pool = pd.read_parquet(p_dir / "pool.parquet", columns=["official_key", "output_smiles", "exact_mass", "formula", "heavy_atoms"])
     pool.to_parquet(out / "pool.parquet", index=False)
