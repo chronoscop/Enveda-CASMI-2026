@@ -83,14 +83,36 @@ def official_check(results, pool, structures_dir, n=200, workers=8, seed=0, rank
 
 
 def git_state():
-    """Commit, dirty flag and a digest of uncommitted changes, so a run maps to its exact code."""
+    """Commit, dirty flag and a digest of uncommitted changes, so a run maps to its exact code.
+
+    Code this process loaded from the repository's scripts/ or src/ without git tracking it is listed by name
+    (git_untracked_code) and enters the digest, git-ignored files included: the probes that trained the shipped
+    model C (2026-11-05) were git-ignored, so the untracked-files listing missed them and their runs were recorded
+    as clean (docs/reproduce.md section 9)."""
     import hashlib
-    run = lambda *cmd: subprocess.run(["git", *cmd], capture_output=True, text=True, cwd=paths.repo_root()).stdout
+    import sys
+    root = paths.repo_root()
+    run = lambda *cmd: subprocess.run(["git", *cmd], capture_output=True, text=True, cwd=root).stdout
     diff = run("diff", "HEAD")
-    for name in run("ls-files", "--others", "--exclude-standard").split():  # untracked files: name and content
-        diff += name + "\0" + (paths.repo_root() / name).read_text(encoding="utf-8", errors="replace")
+    untracked = run("ls-files", "--others", "--exclude-standard").split()
+    for name in untracked:  # untracked files: name and content
+        diff += name + "\0" + (root / name).read_text(encoding="utf-8", errors="replace")
+    tracked = set(run("ls-files").split())
+    loaded = set()
+    for file in [sys.argv[0], *(getattr(module, "__file__", None) for module in list(sys.modules.values()))]:
+        if not file or not str(file).endswith(".py"):
+            continue
+        path = Path(file).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            continue
+        name = path.relative_to(root).as_posix()
+        if name.startswith(("scripts/", "src/")) and name not in tracked:  # not .venv/ (third-party code)
+            loaded.add(name)
+    for name in sorted(loaded - set(untracked)):  # git-ignored code that ran: name and content
+        diff += name + "\0" + (root / name).read_text(encoding="utf-8", errors="replace")
     return {"git_commit": run("rev-parse", "HEAD").strip(), "git_dirty": bool(diff.strip()),
-            "git_diff_sha256": hashlib.sha256(diff.encode()).hexdigest()[:16] if diff.strip() else None}
+            "git_diff_sha256": hashlib.sha256(diff.encode()).hexdigest()[:16] if diff.strip() else None,
+            "git_untracked_code": sorted(loaded) or None}
 
 
 def select_queries(dirs, folds, max_b_other, sample=0):
