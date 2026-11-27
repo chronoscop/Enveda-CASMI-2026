@@ -435,8 +435,9 @@ class Shift:
         p = p[~p.removed.to_numpy(bool)]
         self.G = np.full((cv.Q, 4), np.nan)
         self.G[pd.Index(qt.qidx.to_numpy()).get_indexer(p.qidx.to_numpy())] = p[["g0", "g1", "g2", "g3"]].to_numpy(np.float64)
-        if np.isnan(self.G[cv.low]).any():
-            raise SystemExit("low-branch instances without an out-of-fold classifier output")
+        used = cv.low & (cv.cls["c1"] | cv.cls["c2"] | cv.cls["c2pc"] | cv.cls["c3"])   # A_x instances never enter a batch
+        if np.isnan(self.G[used]).any():
+            raise SystemExit("low-branch batch instances without an out-of-fold classifier output")
         pri = json.loads((SHIFT / "priors.json").read_text())
         self.priors = np.array([pri[str(k)] for k in range(5)])
         ref = json.loads((SHIFT / "reference.json").read_text())
