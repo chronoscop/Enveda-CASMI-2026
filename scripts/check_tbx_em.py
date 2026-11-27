@@ -987,39 +987,107 @@ def step_r1_run(args):
                                                      "minutes": round((time.monotonic() - started) / 60, 1), **git_state()})
 
 
+def module_on_dump(dump_dir, keys, pi0, dz, column="final"):
+    """The module's TBx step on a candidate dump's score column (the run's own scores): (record, adjusted scores, 1-based positions in
+    the notebook's order), rows in the dump's order."""
+    c = pd.read_parquet(Path(dump_dir) / "candidate_dump" / "candidates.parquet",
+                        columns=["qidx", "pool_id", "source", "official_key", "mass_ppm", "veto", column])
+    q = pd.read_parquet(Path(dump_dir) / "candidate_dump" / "queries.parquet", columns=["qidx", "s_star"])
+    flags = keys.get_indexer(c.official_key.to_numpy(object)) >= 0
+    est = TbxEm(keys, pi0, dead_zone=dz)
+    new, info = est.apply(c.qidx.to_numpy(), c.source.to_numpy(), c[column].to_numpy(), q, c.veto.to_numpy(bool), c.mass_ppm.to_numpy(),
+                          c.pool_id.to_numpy(), flags)
+    order = order_rows(c.qidx.to_numpy(), new, c.mass_ppm.to_numpy(), c.pool_id.to_numpy())
+    qs = c.qidx.to_numpy()[order]
+    first = np.flatnonzero(np.r_[True, qs[1:] != qs[:-1]])
+    pos = np.empty(len(c), np.int64)
+    pos[order] = np.arange(len(order)) - np.repeat(first, np.diff(np.r_[first, len(order)])) + 1
+    return info, np.asarray(new, np.float64), pos
+
+
+def answer_ranks(dump_dir, answer_key):
+    c = pd.read_parquet(Path(dump_dir) / "candidate_dump" / "candidates.parquet", columns=["molecule_id", "official_key", "rank"])
+    hit = c.official_key.to_numpy(object) == answer_key.reindex(c.molecule_id).to_numpy(object)
+    return c[hit].groupby("molecule_id")["rank"].min()
+
+
+def list_agreement(sub_a, sub_b):
+    a = pd.read_csv(sub_a).set_index("molecule_id").smiles
+    b = pd.read_csv(sub_b).set_index("molecule_id").smiles.reindex(a.index)
+    top = lambda x: x.str.split(";").str[0]   # noqa: E731
+    return {"molecules": int(len(a)), "lists_identical": int((a == b).sum()), "top1_identical": int((top(a) == top(b)).sum())}
+
+
 def step_r1_compare(args):
-    """R1: the probe-mode R2 run reads 'normal' and equals the archived final A R2 run (submission.csv byte for byte, dump scores);
-    the apply-mode R2 run's beta-hat, moved rows and ranks equal the module on the archived dump (check/r2_apply_expected.parquet and
-    check/r2_c.json); the probe-mode othernp run reads 'reversed'."""
+    """R1. Wiring (bitwise): each run's TBx record and, in apply mode, its moved scores and ranks equal the module applied to the same
+    run's own pre-step scores. Against the archived final A runs (the GPU path's run-to-run noise applies, docs/reproduce.md section 11):
+    the probe-mode R2 lists, the apply-mode R2 beta-hat / moved rows / ranks against the module on the archived dump (check/r2_c.json,
+    check/r2_apply_expected.parquet). The probe-mode R2 run must read 'normal' and the othernp run 'reversed'."""
+    c0, _ = load_constants()
+    keys, _ = tbx_keys()
+    pi0, dz = float(c0["pi0"]), float(c0["dead_zone"])
     r1 = OUT / "r1"
+    lab = pd.read_parquet(R2_LABELS).set_index("molecule_id")
     res = {}
-    man = json.loads((r1 / "r2_probe" / "submission_manifest.json").read_text())
-    t = man["tbx_em"]
-    res["r2_probe"] = {"beta_hat": t["beta_hat"], "fired": t["fired"], "n": t["n"], "mode": t["mode"],
-                       "normal": bool(t["beta_hat"] >= t["dead_zone"]),
-                       "submission_bytes_equal_archived_A": (r1 / "r2_probe" / "submission.csv").read_bytes() == (R2_DUMP / "submission.csv").read_bytes()}
-    a = pd.read_parquet(R2_DUMP / "candidate_dump" / "candidates.parquet", columns=["qidx", "pool_id", "final", "rank"])
-    b = pd.read_parquet(r1 / "r2_probe" / "candidate_dump" / "candidates.parquet", columns=["qidx", "pool_id", "final", "rank"])
-    res["r2_probe"]["dump_rows_equal"] = bool(len(a) == len(b) and np.array_equal(a.pool_id.to_numpy(), b.pool_id.to_numpy()))
-    res["r2_probe"]["dump_final_bitwise_equal"] = bool(res["r2_probe"]["dump_rows_equal"] and np.array_equal(a.final.to_numpy(), b.final.to_numpy()))
-    res["r2_probe"]["dump_rank_equal"] = bool(res["r2_probe"]["dump_rows_equal"] and np.array_equal(a["rank"].to_numpy(), b["rank"].to_numpy()))
-    exp = pd.read_parquet(CHECK / "r2_apply_expected.parquet")
+    # ---- R2, probe mode
+    d = r1 / "r2_probe"
+    t = json.loads((d / "submission_manifest.json").read_text())["tbx_em"]
+    info, _, _ = module_on_dump(d, keys, pi0, dz)
+    rk_new, rk_old = answer_ranks(d, lab.official_key), answer_ranks(R2_DUMP, lab.official_key)
+    both = rk_old.index.union(rk_new.index)
+    rn, ro = rk_new.reindex(both).fillna(0).to_numpy(), rk_old.reindex(both).fillna(0).to_numpy()
+    a = pd.read_parquet(R2_DUMP / "candidate_dump" / "candidates.parquet", columns=["qidx", "pool_id", "final"])
+    b = pd.read_parquet(d / "candidate_dump" / "candidates.parquet", columns=["qidx", "pool_id", "final"])
+    same_rows = bool(len(a) == len(b) and np.array_equal(a.pool_id.to_numpy(), b.pool_id.to_numpy()) and np.array_equal(a.qidx.to_numpy(), b.qidx.to_numpy()))
+    res["r2_probe"] = {"mode": t["mode"], "n": t["n"], "beta_hat": t["beta_hat"], "normal": bool(t["beta_hat"] >= t["dead_zone"]),
+                       "wiring: module on the run's own dump, beta_hat equal": info["beta_hat"] == t["beta_hat"] and info["n"] == t["n"],
+                       "vs archived A: submission.csv byte-identical": (d / "submission.csv").read_bytes() == (R2_DUMP / "submission.csv").read_bytes(),
+                       "vs archived A: lists": list_agreement(d / "submission.csv", R2_DUMP / "submission.csv"),
+                       "vs archived A: answer ranks equal": [int((rn == ro).sum()), int(len(both))],
+                       "vs archived A: MRR new / archived": [float(rr_of(rn).sum() / len(lab)), float(rr_of(ro).sum() / len(lab))],
+                       "vs archived A: candidate rows identical": same_rows,
+                       "vs archived A: final max abs diff": float(np.abs(a.final.to_numpy() - b.final.to_numpy()).max()) if same_rows else None,
+                       "vs archived A: beta_hat (module on the archived dump)": json.loads((CHECK / "r2_c.json").read_text())["module_on_dump"]["beta_hat"]}
+    # ---- R2, apply mode
+    d = r1 / "r2_apply"
+    t = json.loads((d / "submission_manifest.json").read_text())["tbx_em"]
+    info, new, pos = module_on_dump(d, keys, pi0, dz, column="pre_tbx")
+    cd = pd.read_parquet(d / "candidate_dump" / "candidates.parquet", columns=["qidx", "pool_id", "final", "rank", "pre_tbx"])
     mod = json.loads((CHECK / "r2_c.json").read_text())["module_on_dump"]
-    man = json.loads((r1 / "r2_apply" / "submission_manifest.json").read_text())
-    t = man["tbx_em"]
-    c = pd.read_parquet(r1 / "r2_apply" / "candidate_dump" / "candidates.parquet", columns=["qidx", "pool_id", "final", "rank", "pre_tbx"])
-    same_rows = bool(len(c) == len(exp) and np.array_equal(c.pool_id.to_numpy(), exp.pool_id.to_numpy()) and np.array_equal(c.qidx.to_numpy(), exp.qidx.to_numpy()))
-    res["r2_apply"] = {"beta_hat_equal": t["beta_hat"] == mod["beta_hat"], "beta_hat": t["beta_hat"], "module_beta_hat": mod["beta_hat"],
-                       "beta_equal": t["beta"] == mod["beta"], "rows_boosted_equal": t["rows_boosted"] == mod["rows_boosted"],
-                       "rows_boosted": t["rows_boosted"], "pre_tbx_equals_archived_final": bool(same_rows and np.array_equal(c.pre_tbx.to_numpy(), a.final.to_numpy())),
-                       "ranks_equal": bool(same_rows and np.array_equal(c["rank"].to_numpy(), exp.rank_apply.to_numpy())),
-                       "final_equal": bool(same_rows and np.array_equal(c.final.to_numpy(), exp.final_apply.to_numpy()))}
-    man = json.loads((r1 / "othernp_probe" / "submission_manifest.json").read_text())
-    t = man["tbx_em"]
-    res["othernp_probe"] = {"beta_hat": t["beta_hat"], "beta_em": t.get("beta_em"), "n": t["n"], "below_min_members": t.get("below_min_members"),
-                            "reversed": bool(t["beta_hat"] < t["dead_zone"])}
-    res["pass R1"] = bool(res["r2_probe"]["normal"] and res["r2_probe"]["submission_bytes_equal_archived_A"] and res["r2_apply"]["beta_hat_equal"]
-                          and res["r2_apply"]["rows_boosted_equal"] and res["r2_apply"]["ranks_equal"] and res["othernp_probe"]["reversed"])
+    exp = pd.read_parquet(CHECK / "r2_apply_expected.parquet")
+    same_rows = bool(len(cd) == len(exp) and np.array_equal(cd.pool_id.to_numpy(), exp.pool_id.to_numpy()) and np.array_equal(cd.qidx.to_numpy(), exp.qidx.to_numpy()))
+    rk_apply = answer_ranks(d, lab.official_key).reindex(both).fillna(0).to_numpy()
+    exp_r = exp.assign(key=pd.read_parquet(R2_DUMP / "candidate_dump" / "candidates.parquet", columns=["official_key"]).official_key.to_numpy(object))
+    exp_r = exp_r[exp_r.key.to_numpy(object) == lab.official_key.reindex(exp_r.molecule_id).to_numpy(object)].groupby("molecule_id").rank_apply.min()
+    re_ = exp_r.reindex(both).fillna(0).to_numpy()
+    res["r2_apply"] = {"mode": t["mode"], "n": t["n"], "beta_hat": t["beta_hat"], "beta": t["beta"], "rows_boosted": t["rows_boosted"],
+                       "wiring: beta_hat / beta / rows equal to the module on the run's own pre_tbx": [info["beta_hat"] == t["beta_hat"],
+                                                                                                       info["beta"] == t["beta"],
+                                                                                                       info["rows_boosted"] == t["rows_boosted"]],
+                       "wiring: final scores bitwise equal": bool(np.array_equal(new, cd.final.to_numpy())),
+                       "wiring: ranks equal": bool(np.array_equal(pos, cd["rank"].to_numpy())),
+                       "vs archived dump module: beta_hat new / archived": [t["beta_hat"], mod["beta_hat"]],
+                       "vs archived dump module: beta equal": t["beta"] == mod["beta"],
+                       "vs archived dump module: rows boosted new / archived": [t["rows_boosted"], mod["rows_boosted"]],
+                       "vs archived dump module: candidate rows identical": same_rows,
+                       "vs archived dump module: all ranks equal": bool(same_rows and np.array_equal(cd["rank"].to_numpy(), exp.rank_apply.to_numpy())),
+                       "vs archived dump module: answer ranks equal": [int((rk_apply == re_).sum()), int(len(both))],
+                       "MRR apply run / module on archived dump": [float(rr_of(rk_apply).sum() / len(lab)), float(rr_of(re_).sum() / len(lab))]}
+    # ---- external othernp, probe mode
+    d = r1 / "othernp_probe"
+    t = json.loads((d / "submission_manifest.json").read_text())["tbx_em"]
+    info, _, _ = module_on_dump(d, keys, pi0, dz)
+    res["othernp_probe"] = {"mode": t["mode"], "n": t["n"], "beta_em": t["beta_em"], "beta_hat": t["beta_hat"], "below_min_members": t["below_min_members"],
+                            "reversed": bool(t["beta_hat"] < t["dead_zone"]),
+                            "wiring: module on the run's own dump, beta_hat equal": info["beta_hat"] == t["beta_hat"] and info["n"] == t["n"],
+                            "archived othernp batch beta_hat (ext_b.json)": json.loads((CHECK / "ext_b.json").read_text())["definitions"]["(iii) runs"]["batches"]["othernp"]["beta_hat"]}
+    p = res["r2_probe"]
+    res["pass R1 (registration wording)"] = bool(p["normal"] and p["vs archived A: submission.csv byte-identical"]
+                                                 and res["r2_apply"]["vs archived dump module: all ranks equal"] and res["othernp_probe"]["reversed"])
+    res["pass R1 (wiring and readings)"] = bool(p["normal"] and p["wiring: module on the run's own dump, beta_hat equal"]
+                                                and all(res["r2_apply"]["wiring: beta_hat / beta / rows equal to the module on the run's own pre_tbx"])
+                                                and res["r2_apply"]["wiring: final scores bitwise equal"] and res["r2_apply"]["wiring: ranks equal"]
+                                                and res["othernp_probe"]["reversed"] and res["othernp_probe"]["wiring: module on the run's own dump, beta_hat equal"])
     write_json(CHECK / "r1.json", res)
     log(json.dumps(res, indent=1, default=float))
 
