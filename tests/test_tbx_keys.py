@@ -94,3 +94,33 @@ def test_derive_adds_the_block_and_links_the_base(tmp_path):
     assert json.loads((base / "casmi_bundle.json").read_text()).get("tbx_em") is None   # the base bundle is untouched
     with pytest.raises(SystemExit):                                                  # an output folder that is not empty
         derive(base, out, keys, constants)
+
+
+def test_constants_override_only_raises_the_dead_zone(tmp_path):
+    import json
+    from export_bundle import tbx_constants
+    from casmi.ranker.tbx_em import file_sha256
+    (tmp_path / "constants.json").write_text(json.dumps({"pi0": 0.025, "dead_zone": 0.95}))
+    pi0, dz, record = tbx_constants(tmp_path)
+    assert (pi0, dz) == (0.025, 0.95) and record["sha256"] == file_sha256(tmp_path / "constants.json")
+    assert tbx_constants(tmp_path / "constants.json", 1.0)[1] == 1.0
+    with pytest.raises(SystemExit):                                              # R9: an override may not lower the frozen dead zone
+        tbx_constants(tmp_path, 0.92)
+
+
+def test_derive_refuses_a_dead_zone_below_the_registered_one(tmp_path):
+    import json
+    from derive_tbx_bundle import derive
+    from casmi.ranker.tbx_em import file_sha256
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "casmi_bundle.json").write_text(json.dumps({"method": "m3", "pubchem": {"index_key": "x"}}))
+    keys = tmp_path / "keys"
+    keys.mkdir()
+    pd.DataFrame({"key": ["AAAAAAAAAAAAAA"]}).to_parquet(keys / "tbx_keys.parquet", index=False)
+    (keys / "manifest.json").write_text(json.dumps({"status": "complete", "key": "k", "inputs": {}, "counts": {"tbx_keys": 1},
+                                                    "files": {"tbx_keys.parquet": file_sha256(keys / "tbx_keys.parquet")},
+                                                    "script": "scripts/build_tbx_keys.py", "git_commit": "abc"}))
+    (tmp_path / "constants.json").write_text(json.dumps({"pi0": 0.025, "dead_zone": 0.85}))
+    with pytest.raises(AssertionError):
+        derive(base, tmp_path / "out", keys, tmp_path / "constants.json")

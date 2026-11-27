@@ -9,8 +9,8 @@ import pytest
 
 from casmi.ranker.inference import m3_orders
 from casmi.ranker.source_shift import candidate_source
-from casmi.ranker.tbx_em import (A, BETA_MAX, DEAD_ZONE, TbxEm, em_prior_shift, file_sha256, gated_beta, order_rows,
-                                 query_statistics)
+from casmi.ranker.tbx_em import (A, BETA_MAX, DEAD_ZONE, EM_ITERS, EM_TOL, MIN_MEMBERS, PI_CLIP, S_STAR_BELOW, TbxEm, em_prior_shift,
+                                 file_sha256, gated_beta, order_rows, query_statistics)
 
 
 # ------------------------------------------------------------------------------------------------------------------------------ EM
@@ -120,7 +120,7 @@ def _batch(seed=0, n_q=60, per=12, tbx_answers=True):
 
 def test_apply_below_the_dead_zone_returns_the_same_array():
     qidx, source, score, flags, queries, mass, pid = _batch(tbx_answers=False)
-    est = TbxEm(["X"], pi0=0.3)                                                 # pi0 far above the batch's TBx mass: beta-hat < 0
+    est = TbxEm(["X"], pi0=0.3, min_members=1)                                               # pi0 far above the batch's TBx mass: beta-hat < 0
     out, info = est.apply(qidx, source, score, queries, None, mass, pid, flags)
     assert out is score and not info["fired"] and info["beta"] == 0.0 and info["beta_hat"] < DEAD_ZONE
     assert info["rows_boosted"] == 0 and info["mode"] == "apply"
@@ -133,7 +133,7 @@ def test_apply_moves_only_live_known_tbx_rows_in_scope():
     veto[[5, 17]] = True
     score = np.where(veto, score - 1e6, score)
     flags[veto] = True
-    est = TbxEm(["X"], pi0=0.0232)
+    est = TbxEm(["X"], pi0=0.0232, min_members=1)
     out, info = est.apply(qidx, source, score, queries, veto, mass, pid, flags)
     assert info["fired"] and info["beta"] == min(info["beta_hat"], BETA_MAX) and info["beta_hat"] >= DEAD_ZONE
     moved = out != score
@@ -152,14 +152,14 @@ def test_statistic_population_leaves_generated_top1_molecules_out_but_moves_them
         source[q * per + 1] = 2
         score[q * per + 1] = score[q * per] + 1.0
         flags[q * per + 1] = False
-    est = TbxEm(["X"], pi0=0.0232)
+    est = TbxEm(["X"], pi0=0.0232, min_members=1)
     out, info = est.apply(qidx, source, score, queries, None, mass, pid, flags)
     order = order_rows(qidx, score, mass, pid)
     heads = order[np.flatnonzero(np.r_[True, qidx[order][1:] != qidx[order][:-1]])]
     top1_generated = set(qidx[heads][source[heads] == 2])
     assert set(gen_first) <= top1_generated and info["n"] == len(queries) - len(top1_generated)
     assert info["fired"] and all((out[qidx == q] != score[qidx == q]).any() for q in gen_first)
-    alone = TbxEm(["X"], pi0=0.0232)                                            # the same estimate without those molecules
+    alone = TbxEm(["X"], pi0=0.0232, min_members=1)                                            # the same estimate without those molecules
     keep = ~np.isin(qidx, list(top1_generated))
     _, info2 = alone.apply(qidx[keep], source[keep], score[keep], queries[~queries.qidx.isin(top1_generated)], None, mass[keep],
                            pid[keep], flags[keep])
@@ -168,17 +168,47 @@ def test_statistic_population_leaves_generated_top1_molecules_out_but_moves_them
 
 def test_estimate_only_changes_nothing():
     qidx, source, score, flags, queries, mass, pid = _batch(seed=3)
-    fired = TbxEm(["X"], pi0=0.0232)
+    fired = TbxEm(["X"], pi0=0.0232, min_members=1)
     _, info_a = fired.apply(qidx, source, score, queries, None, mass, pid, flags)
-    probe = TbxEm(["X"], pi0=0.0232, estimate_only=True)
+    probe = TbxEm(["X"], pi0=0.0232, estimate_only=True, min_members=1)
     out, info = probe.apply(qidx, source, score, queries, None, mass, pid, flags)
     assert out is score and info["mode"] == "estimate_only" and info["fired"] and info["rows_boosted"] == 0
     assert info["beta_hat"] == info_a["beta_hat"] and info["pi_hat"] == info_a["pi_hat"]
 
 
+def test_fewer_than_min_members_reads_zero():
+    """R8: with |S| below MIN_MEMBERS the step neither fires nor moves anything; the EM's own value is still recorded."""
+    qidx, source, score, flags, queries, mass, pid = _batch(seed=5, n_q=MIN_MEMBERS - 1)
+    est = TbxEm(["X"], pi0=0.0232)
+    out, info = est.apply(qidx, source, score, queries, None, mass, pid, flags)
+    assert MIN_MEMBERS == 100 and info["below_min_members"] and info["beta_hat"] == 0.0 and not info["fired"] and out is score
+    assert info["beta_em"] >= DEAD_ZONE                                       # it would have fired without the floor
+    qidx, source, score, flags, queries, mass, pid = _batch(seed=5, n_q=MIN_MEMBERS + 20)
+    out, info = TbxEm(["X"], pi0=0.0232).apply(qidx, source, score, queries, None, mass, pid, flags)
+    if info["n"] >= MIN_MEMBERS:
+        assert not info["below_min_members"] and info["beta_hat"] == info["beta_em"] and info["fired"]
+
+
+def _block(**changes):
+    block = {"keys": "tbx_keys.parquet", "sha256": {}, "n_keys": 0, "a": A, "pi0": 0.025, "dead_zone": DEAD_ZONE, "beta_max": BETA_MAX,
+             "s_star_below": S_STAR_BELOW, "em": {"iters": EM_ITERS, "tol": EM_TOL, "clip": list(PI_CLIP)}, "min_members": MIN_MEMBERS}
+    block.update(changes)
+    return block
+
+
+def test_block_constants_must_be_the_modules():
+    """R9: a block whose frozen constants differ from the module's, or whose dead zone is below the registered one, is refused."""
+    TbxEm.check_block(_block())
+    TbxEm.check_block(_block(dead_zone=0.95))                                    # a higher dead zone is allowed
+    for bad in (dict(a=2.0), dict(beta_max=3.0), dict(s_star_below=0.7), dict(em={"iters": 50, "tol": EM_TOL}),
+                dict(em={"iters": EM_ITERS, "tol": 1e-3}), dict(dead_zone=0.75), dict(min_members=10), dict(pi0=0.0)):
+        with pytest.raises(AssertionError):
+            TbxEm.check_block(_block(**bad))
+
+
 def test_the_top1_count_and_the_order():
     qidx, source, score, flags, queries, mass, pid = _batch(seed=4)
-    est = TbxEm(["X"], pi0=0.0232)
+    est = TbxEm(["X"], pi0=0.0232, min_members=1)
     out, info = est.apply(qidx, source, score, queries, None, mass, pid, flags)
     a, b = order_rows(qidx, score, mass, pid), order_rows(qidx, out, mass, pid)
     heads = np.flatnonzero(np.r_[True, qidx[a][1:] != qidx[a][:-1]])
@@ -244,7 +274,7 @@ def test_m3_orders_with_the_tbx_step():
     ext_keys = np.array([f"K{i:013d}" for i in range(len(pool))], dtype=object)
     best_known = pd.DataFrame({"q": f.qidx.to_numpy(), "s": np.where(src != 2, final, -np.inf), "pid": f.pool_id.to_numpy()}) \
         .sort_values(["q", "s"], ascending=[True, False]).groupby("q").head(1).pid.to_numpy()
-    est = TbxEm(ext_keys[best_known].tolist(), pi0=0.0232).set_keys(ext_keys)
+    est = TbxEm(ext_keys[best_known].tolist(), pi0=0.0232, min_members=1).set_keys(ext_keys)
     dump = {}
     moved, f2 = m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, dump=dump, tbx_em=est)
     pd.testing.assert_frame_equal(f, f2, check_exact=True)
@@ -259,6 +289,6 @@ def test_m3_orders_with_the_tbx_step():
     for q, a, b in zip(queries.qidx, plain, moved):
         if q in high:
             assert np.array_equal(a, b)                                          # the high branch is untouched
-    probe = TbxEm(ext_keys[best_known].tolist(), pi0=0.0232, estimate_only=True).set_keys(ext_keys)
+    probe = TbxEm(ext_keys[best_known].tolist(), pi0=0.0232, estimate_only=True, min_members=1).set_keys(ext_keys)
     same, _ = m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, tbx_em=probe)
     assert all(np.array_equal(x, y) for x, y in zip(plain, same)) and probe.info["beta_hat"] == est.info["beta_hat"]

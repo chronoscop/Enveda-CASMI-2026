@@ -169,14 +169,22 @@ def export_source_shift(out, directory, formula, lam, hot_runs, blend_runs, blen
 
 
 def tbx_constants(value, dead_zone=None):
-    """--tbx-em-constants: a scripts/check_tbx_em.py constants folder (constants.json: pi0, dead_zone, the CV run that fixed them) or
-    a number (pi0; the dead zone then defaults to casmi.ranker.tbx_em.DEAD_ZONE). Returns (pi0, dead zone, record)."""
-    from casmi.ranker.tbx_em import DEAD_ZONE
+    """--tbx-em-constants: a scripts/check_tbx_em.py constants file or its folder (constants.json: pi0, dead_zone, what fixed them), or
+    a number (pi0, for tests; the dead zone then defaults to casmi.ranker.tbx_em.DEAD_ZONE). An override dead_zone may only raise the
+    constants' one (R9). Returns (pi0, dead zone, record with the file's SHA256)."""
+    from casmi.ranker.tbx_em import DEAD_ZONE, file_sha256
     path = Path(value)
     if path.is_dir():
-        record = json.loads((path / "constants.json").read_text(encoding="utf-8"))
-        return float(record["pi0"]), float(dead_zone if dead_zone is not None else record["dead_zone"]), {"run": str(path), **record}
-    return float(value), float(DEAD_ZONE if dead_zone is None else dead_zone), {"value": float(value)}
+        path = path / "constants.json"
+    if path.is_file():
+        record = json.loads(path.read_text(encoding="utf-8"))
+        base = float(record["dead_zone"])
+        if dead_zone is not None and float(dead_zone) < base:
+            raise SystemExit(f"--dead-zone {dead_zone} below the frozen {base}: only a higher dead zone may override it")
+        dz = base if dead_zone is None else float(dead_zone)
+        return float(record["pi0"]), dz, {"file": str(path), "sha256": file_sha256(path), "pi0": record["pi0"], "dead_zone": base}
+    dz = float(DEAD_ZONE if dead_zone is None else dead_zone)
+    return float(value), dz, {"value": float(value)}
 
 
 def export_tbx_em(out, keys_dir, pi0, dead_zone, constants_record=None, registration=None):
@@ -184,7 +192,7 @@ def export_tbx_em(out, keys_dir, pi0, dead_zone, constants_record=None, registra
     (casmi.ranker.tbx_em: the exclusive-supplier prior shift; registration runs/probes/tbx_em/decisions.md). The constants a, beta_max,
     s* threshold and the EM settings are the module's frozen ones; pi0 and the dead zone come from the CV (scripts/check_tbx_em.py)."""
     import pandas as pd
-    from casmi.ranker.tbx_em import A, BETA_MAX, EM_ITERS, EM_TOL, PI_CLIP, S_STAR_BELOW, file_sha256
+    from casmi.ranker.tbx_em import A, BETA_MAX, EM_ITERS, EM_TOL, MIN_MEMBERS, PI_CLIP, S_STAR_BELOW, TbxEm, file_sha256
     out, keys_dir = Path(out), Path(keys_dir)
     manifest = json.loads((keys_dir / "manifest.json").read_text(encoding="utf-8"))
     if manifest.get("status") != "complete" or file_sha256(keys_dir / "tbx_keys.parquet") != manifest["files"]["tbx_keys.parquet"]:
@@ -197,7 +205,7 @@ def export_tbx_em(out, keys_dir, pi0, dead_zone, constants_record=None, registra
         raise SystemExit(f"{keys_dir}: tbx_keys.parquet has {n_keys} keys, its manifest {manifest['counts']['tbx_keys']}")
     block = {"keys": "tbx_keys.parquet", "sha256": {"tbx_keys.parquet": file_sha256(out / "tbx_keys.parquet")}, "n_keys": n_keys,
              "a": A, "pi0": float(pi0), "dead_zone": float(dead_zone), "beta_max": BETA_MAX, "s_star_below": S_STAR_BELOW,
-             "em": {"iters": EM_ITERS, "tol": EM_TOL, "clip": list(PI_CLIP)},
+             "em": {"iters": EM_ITERS, "tol": EM_TOL, "clip": list(PI_CLIP)}, "min_members": MIN_MEMBERS,
              "population": "molecules with s* < s_star_below (missing counts as below), at least one live row and a known top-1 row",
              "rows": "live (not vetoed) pool and PubChem-only rows whose official key is in the table, of molecules with s* < s_star_below",
              "key_table": {"dir": str(keys_dir), "key": manifest["key"], "inputs": manifest["inputs"], "counts": manifest["counts"],
@@ -205,6 +213,7 @@ def export_tbx_em(out, keys_dir, pi0, dead_zone, constants_record=None, registra
              "constants": constants_record or {}}
     if registration:
         block["registration"] = {"file": str(registration), "sha256": file_sha256(registration)}
+    TbxEm.check_block(block)   # R9: the module's constants, dead zone >= the registered one
     return block
 
 

@@ -15,9 +15,12 @@ TargetMol or Biorbyt and by at most two bio-standard vendors in all). If a test 
      (computed once on the CV, shipped); ln w = logit(pi-hat) - logit(pi0); beta-hat = ln w / a.
   4. beta = min(beta-hat, beta_max) if beta-hat >= dead_zone else 0 (exactly no change below the dead zone); s' = s + beta on the
      live known TBx rows of the molecules below s_star_below; generated and vetoed rows and the other molecules are untouched.
+  With fewer than MIN_MEMBERS molecules in S, beta-hat is 0 (registration section 11, R8: the dead zone is calibrated on batches of
+  |S| ~ 200-300; the EM's own value is still recorded as beta_em).
 
 estimate_only (the leaderboard probe) runs 1-3 and records beta-hat without changing a score. Nothing here feeds back into the source
-shift (it runs after it). A bundle without the tbx_em block never reaches this module.
+shift (it runs after it). A bundle without the tbx_em block never reaches this module; a block whose frozen constants differ from this
+module's is refused (R9).
 """
 from __future__ import annotations
 
@@ -30,6 +33,7 @@ import pandas as pd
 
 A, DEAD_ZONE, BETA_MAX, S_STAR_BELOW = 1.5, 0.9, 2.0, 0.8
 EM_ITERS, EM_TOL, PI_CLIP = 500, 1e-7, (1e-6, 1.0 - 1e-6)
+MIN_MEMBERS = 100             # |S| below this: beta-hat 0 (R8)
 KNOWN_SOURCES = (0, 1)        # pool, PubChem-only (casmi.ranker.source_shift.candidate_source); 2 = generated
 VETO_BELOW = -1e5             # vetoed rows sit 1e6 below the others (m3_orders)
 
@@ -108,7 +112,7 @@ class TbxEm:
     the whole step for one batch (m3_orders calls it after the source shift); its record of the batch is kept in .info."""
 
     def __init__(self, keys, pi0, a=A, dead_zone=DEAD_ZONE, beta_max=BETA_MAX, s_star_below=S_STAR_BELOW, em_iters=EM_ITERS,
-                 em_tol=EM_TOL, estimate_only=False):
+                 em_tol=EM_TOL, estimate_only=False, min_members=MIN_MEMBERS):
         if not (0.0 < float(pi0) < 1.0):
             raise ValueError(f"pi0 must lie in (0, 1), got {pi0}")
         self.keys = pd.Index(pd.unique(np.asarray(list(keys), dtype=object)))
@@ -117,21 +121,40 @@ class TbxEm:
         self.s_star_below = None if s_star_below is None else float(s_star_below)
         self.em_iters, self.em_tol = int(em_iters), float(em_tol)
         self.estimate_only = bool(estimate_only)
+        self.min_members = int(min_members)
         self.ext_flags = None
         self.info = None
 
+    @staticmethod
+    def check_block(block):
+        """R9: the block's frozen constants are this module's (a, beta_max, the s* threshold, the EM settings, |S| floor) and its dead
+        zone is at least DEAD_ZONE; anything else is refused (they would otherwise only agree through default arguments)."""
+        em = block.get("em", {})
+        expected = {"a": (block.get("a"), A), "beta_max": (block.get("beta_max"), BETA_MAX), "s_star_below": (block.get("s_star_below"), S_STAR_BELOW),
+                    "em.iters": (em.get("iters"), EM_ITERS), "em.tol": (em.get("tol"), EM_TOL),
+                    "em.clip": (list(em.get("clip", PI_CLIP)), list(PI_CLIP)), "min_members": (block.get("min_members", MIN_MEMBERS), MIN_MEMBERS)}
+        bad = {k: v for k, (v, want) in expected.items() if v is None or v != want}
+        if bad:
+            raise AssertionError(f"tbx_em block constants differ from casmi.ranker.tbx_em's: {bad}")
+        if not float(block["dead_zone"]) >= DEAD_ZONE:
+            raise AssertionError(f"tbx_em dead zone {block['dead_zone']} is below the registered {DEAD_ZONE}")
+        if not (0.0 < float(block["pi0"]) < 1.0):
+            raise AssertionError(f"tbx_em pi0 {block['pi0']} outside (0, 1)")
+
     @classmethod
     def from_bundle(cls, bundle, block, estimate_only=False):
-        """The bundle's tbx_em block (scripts/export_bundle.py --tbx-em): the key file is checked against its recorded SHA256."""
+        """The bundle's tbx_em block (scripts/export_bundle.py --tbx-em): the key file is checked against its recorded SHA256 and the
+        constants against the module's (check_block)."""
+        cls.check_block(block)
         path = Path(bundle) / block["keys"]
         if file_sha256(path) != block["sha256"][block["keys"]]:
             raise AssertionError(f"{block['keys']} differs from the bundle's record")
         keys = pd.read_parquet(path).key
         if len(keys) != int(block["n_keys"]):
             raise AssertionError(f"{block['keys']} has {len(keys)} keys, the bundle records {block['n_keys']}")
-        em = block.get("em", {})
-        return cls(keys.tolist(), block["pi0"], block["a"], block["dead_zone"], block["beta_max"], block.get("s_star_below"),
-                   em.get("iters", EM_ITERS), em.get("tol", EM_TOL), estimate_only)
+        em = block["em"]
+        return cls(keys.tolist(), block["pi0"], block["a"], block["dead_zone"], block["beta_max"], block["s_star_below"],
+                   em["iters"], em["tol"], estimate_only, block.get("min_members", MIN_MEMBERS))
 
     def flags_for(self, official_keys):
         """TBx flag of each official key."""
@@ -158,9 +181,11 @@ class TbxEm:
         """EM over the statistic population of a query_statistics table already restricted to the queries in scope."""
         members = stats[(stats.n_live > 0) & stats.top1_known]
         pi_hat, ln_w, steps = em_prior_shift(members.r.to_numpy(), self.pi0, self.em_iters, self.em_tol)
-        beta_hat = ln_w / self.a
+        beta_em = ln_w / self.a
+        small = len(members) < self.min_members        # R8: too few members for the calibrated dead zone -> beta-hat 0
         return {"n": int(len(members)), "mean_r": float(members.r.mean()) if len(members) else 0.0, "pi_hat": pi_hat, "ln_w": ln_w,
-                "beta_hat": beta_hat, "em_steps": int(steps), "T_x": float(members.top1_tbx.mean()) if len(members) else 0.0}
+                "beta_em": beta_em, "beta_hat": 0.0 if small else beta_em, "below_min_members": bool(small), "min_members": self.min_members,
+                "em_steps": int(steps), "T_x": float(members.top1_tbx.mean()) if len(members) else 0.0}
 
     def apply(self, qidx, source, score, queries, veto=None, mass_ppm=None, pool_id=None, flags=None):
         """Estimate beta over the batch and add it to the live known TBx rows of the molecules in scope: (scores aligned with the
