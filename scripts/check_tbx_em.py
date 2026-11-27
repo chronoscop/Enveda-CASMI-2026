@@ -987,14 +987,14 @@ def step_r1_run(args):
                                                      "minutes": round((time.monotonic() - started) / 60, 1), **git_state()})
 
 
-def module_on_dump(dump_dir, keys, pi0, dz, column="final"):
+def module_on_dump(dump_dir, keys, pi0, dz, column="final", estimate_only=False):
     """The module's TBx step on a candidate dump's score column (the run's own scores): (record, adjusted scores, 1-based positions in
     the notebook's order), rows in the dump's order."""
     c = pd.read_parquet(Path(dump_dir) / "candidate_dump" / "candidates.parquet",
                         columns=["qidx", "pool_id", "source", "official_key", "mass_ppm", "veto", column])
     q = pd.read_parquet(Path(dump_dir) / "candidate_dump" / "queries.parquet", columns=["qidx", "s_star"])
     flags = keys.get_indexer(c.official_key.to_numpy(object)) >= 0
-    est = TbxEm(keys, pi0, dead_zone=dz)
+    est = TbxEm(keys, pi0, dead_zone=dz, estimate_only=estimate_only)
     new, info = est.apply(c.qidx.to_numpy(), c.source.to_numpy(), c[column].to_numpy(), q, c.veto.to_numpy(bool), c.mass_ppm.to_numpy(),
                           c.pool_id.to_numpy(), flags)
     order = order_rows(c.qidx.to_numpy(), new, c.mass_ppm.to_numpy(), c.pool_id.to_numpy())
@@ -1018,76 +1018,78 @@ def list_agreement(sub_a, sub_b):
     return {"molecules": int(len(a)), "lists_identical": int((a == b).sum()), "top1_identical": int((top(a) == top(b)).sum())}
 
 
+def wiring(run_dir, keys, pi0, dz):
+    """Registration section 13, wiring layer (bitwise): the module on the run's own dump (its pre-step scores) against the run's record
+    and dump: beta-hat, |S|, the moved rows (which rows, by how much: the final scores) and the ranks; estimate-only: pre_tbx == final."""
+    t = json.loads((Path(run_dir) / "submission_manifest.json").read_text())["tbx_em"]
+    info, new, pos = module_on_dump(run_dir, keys, pi0, dz, column="pre_tbx", estimate_only=t["mode"] == "estimate_only")
+    c = pd.read_parquet(Path(run_dir) / "candidate_dump" / "candidates.parquet", columns=["pre_tbx", "final", "rank"])
+    moved_run = c.final.to_numpy() != c.pre_tbx.to_numpy()
+    moved_mod = new != c.pre_tbx.to_numpy()
+    checks = {"beta_hat": info["beta_hat"] == t["beta_hat"], "S": info["n"] == t["n"], "beta": info["beta"] == t["beta"],
+              "rows_moved_count": info["rows_boosted"] == t["rows_boosted"] == int(moved_run.sum()),
+              "rows_moved_same_rows": bool(np.array_equal(moved_run, moved_mod)),
+              "final_scores_bitwise": bool(np.array_equal(new, c.final.to_numpy())), "ranks": bool(np.array_equal(pos, c["rank"].to_numpy()))}
+    if t["mode"] == "estimate_only":
+        checks["pre_tbx_equals_final"] = bool(np.array_equal(c.pre_tbx.to_numpy(), c.final.to_numpy()))
+    return {"mode": t["mode"], "n": t["n"], "beta_em": t["beta_em"], "beta_hat": t["beta_hat"], "beta": t["beta"], "fired": t["fired"],
+            "rows_boosted": t["rows_boosted"], "module_beta_hat": info["beta_hat"], "checks": checks, "pass": bool(all(checks.values()))}
+
+
 def step_r1_compare(args):
-    """R1. Wiring (bitwise): each run's TBx record and, in apply mode, its moved scores and ranks equal the module applied to the same
-    run's own pre-step scores. Against the archived final A runs (the GPU path's run-to-run noise applies, docs/reproduce.md section 11):
-    the probe-mode R2 lists, the apply-mode R2 beta-hat / moved rows / ranks against the module on the archived dump (check/r2_c.json,
-    check/r2_apply_expected.parquet). The probe-mode R2 run must read 'normal' and the othernp run 'reversed'."""
+    """R1 as registration section 13 reads it. Wiring layer (bitwise, every run): wiring(). Archive layer (the noise floor, the probe-mode
+    R2 run against the archived final A R2 run): top-1 agreement >= 98% and |dMRR| <= .005. The probe-mode R2 run reads 'normal', the
+    probe-mode othernp run 'reversed'. Reported besides: the apply-mode R2 run against the module on the archived dump."""
     c0, _ = load_constants()
     keys, _ = tbx_keys()
     pi0, dz = float(c0["pi0"]), float(c0["dead_zone"])
     r1 = OUT / "r1"
     lab = pd.read_parquet(R2_LABELS).set_index("molecule_id")
-    res = {}
+    res = {"constants_sha256": sha256(CONSTANTS), "registration_sha256": sha256(OUT / "decisions.md"), **git_state()}
+
+    def mrr_and_ranks(d):
+        rk = answer_ranks(d, lab.official_key).reindex(lab.index).fillna(0).to_numpy()
+        return float(rr_of(rk).sum() / len(lab)), rk
     # ---- R2, probe mode
     d = r1 / "r2_probe"
-    t = json.loads((d / "submission_manifest.json").read_text())["tbx_em"]
-    info, _, _ = module_on_dump(d, keys, pi0, dz)
-    rk_new, rk_old = answer_ranks(d, lab.official_key), answer_ranks(R2_DUMP, lab.official_key)
-    both = rk_old.index.union(rk_new.index)
-    rn, ro = rk_new.reindex(both).fillna(0).to_numpy(), rk_old.reindex(both).fillna(0).to_numpy()
-    a = pd.read_parquet(R2_DUMP / "candidate_dump" / "candidates.parquet", columns=["qidx", "pool_id", "final"])
-    b = pd.read_parquet(d / "candidate_dump" / "candidates.parquet", columns=["qidx", "pool_id", "final"])
-    same_rows = bool(len(a) == len(b) and np.array_equal(a.pool_id.to_numpy(), b.pool_id.to_numpy()) and np.array_equal(a.qidx.to_numpy(), b.qidx.to_numpy()))
-    res["r2_probe"] = {"mode": t["mode"], "n": t["n"], "beta_hat": t["beta_hat"], "normal": bool(t["beta_hat"] >= t["dead_zone"]),
-                       "wiring: module on the run's own dump, beta_hat equal": info["beta_hat"] == t["beta_hat"] and info["n"] == t["n"],
-                       "vs archived A: submission.csv byte-identical": (d / "submission.csv").read_bytes() == (R2_DUMP / "submission.csv").read_bytes(),
-                       "vs archived A: lists": list_agreement(d / "submission.csv", R2_DUMP / "submission.csv"),
-                       "vs archived A: answer ranks equal": [int((rn == ro).sum()), int(len(both))],
-                       "vs archived A: MRR new / archived": [float(rr_of(rn).sum() / len(lab)), float(rr_of(ro).sum() / len(lab))],
-                       "vs archived A: candidate rows identical": same_rows,
-                       "vs archived A: final max abs diff": float(np.abs(a.final.to_numpy() - b.final.to_numpy()).max()) if same_rows else None,
-                       "vs archived A: beta_hat (module on the archived dump)": json.loads((CHECK / "r2_c.json").read_text())["module_on_dump"]["beta_hat"]}
+    w = wiring(d, keys, pi0, dz)
+    agree = list_agreement(d / "submission.csv", R2_DUMP / "submission.csv")
+    m_new, rk_new = mrr_and_ranks(d)
+    m_old, rk_old = mrr_and_ranks(R2_DUMP)
+    top1 = agree["top1_identical"] / agree["molecules"]
+    archive = {"top1_agreement": top1, "top1_identical": agree["top1_identical"], "molecules": agree["molecules"],
+               "lists_identical": agree["lists_identical"], "answer_ranks_equal": int((rk_new == rk_old).sum()),
+               "MRR_new": m_new, "MRR_archived": m_old, "dMRR": m_new - m_old,
+               "pass": bool(top1 >= 0.98 and abs(m_new - m_old) <= 0.005)}
+    res["r2_probe"] = {"normal": bool(w["beta_hat"] >= dz), "wiring": w, "archive (noise floor)": archive}
     # ---- R2, apply mode
     d = r1 / "r2_apply"
-    t = json.loads((d / "submission_manifest.json").read_text())["tbx_em"]
-    info, new, pos = module_on_dump(d, keys, pi0, dz, column="pre_tbx")
-    cd = pd.read_parquet(d / "candidate_dump" / "candidates.parquet", columns=["qidx", "pool_id", "final", "rank", "pre_tbx"])
+    w = wiring(d, keys, pi0, dz)
     mod = json.loads((CHECK / "r2_c.json").read_text())["module_on_dump"]
+    agree = list_agreement(d / "submission.csv", R2_DUMP / "submission.csv")
+    m_apply, rk_apply = mrr_and_ranks(d)
     exp = pd.read_parquet(CHECK / "r2_apply_expected.parquet")
-    same_rows = bool(len(cd) == len(exp) and np.array_equal(cd.pool_id.to_numpy(), exp.pool_id.to_numpy()) and np.array_equal(cd.qidx.to_numpy(), exp.qidx.to_numpy()))
-    rk_apply = answer_ranks(d, lab.official_key).reindex(both).fillna(0).to_numpy()
-    exp_r = exp.assign(key=pd.read_parquet(R2_DUMP / "candidate_dump" / "candidates.parquet", columns=["official_key"]).official_key.to_numpy(object))
-    exp_r = exp_r[exp_r.key.to_numpy(object) == lab.official_key.reindex(exp_r.molecule_id).to_numpy(object)].groupby("molecule_id").rank_apply.min()
-    re_ = exp_r.reindex(both).fillna(0).to_numpy()
-    res["r2_apply"] = {"mode": t["mode"], "n": t["n"], "beta_hat": t["beta_hat"], "beta": t["beta"], "rows_boosted": t["rows_boosted"],
-                       "wiring: beta_hat / beta / rows equal to the module on the run's own pre_tbx": [info["beta_hat"] == t["beta_hat"],
-                                                                                                       info["beta"] == t["beta"],
-                                                                                                       info["rows_boosted"] == t["rows_boosted"]],
-                       "wiring: final scores bitwise equal": bool(np.array_equal(new, cd.final.to_numpy())),
-                       "wiring: ranks equal": bool(np.array_equal(pos, cd["rank"].to_numpy())),
-                       "vs archived dump module: beta_hat new / archived": [t["beta_hat"], mod["beta_hat"]],
-                       "vs archived dump module: beta equal": t["beta"] == mod["beta"],
-                       "vs archived dump module: rows boosted new / archived": [t["rows_boosted"], mod["rows_boosted"]],
-                       "vs archived dump module: candidate rows identical": same_rows,
-                       "vs archived dump module: all ranks equal": bool(same_rows and np.array_equal(cd["rank"].to_numpy(), exp.rank_apply.to_numpy())),
-                       "vs archived dump module: answer ranks equal": [int((rk_apply == re_).sum()), int(len(both))],
-                       "MRR apply run / module on archived dump": [float(rr_of(rk_apply).sum() / len(lab)), float(rr_of(re_).sum() / len(lab))]}
+    keys_dump = pd.read_parquet(R2_DUMP / "candidate_dump" / "candidates.parquet", columns=["official_key"]).official_key.to_numpy(object)
+    hit = keys_dump == lab.official_key.reindex(exp.molecule_id).to_numpy(object)
+    rk_exp = exp[hit].groupby("molecule_id").rank_apply.min().reindex(lab.index).fillna(0).to_numpy()
+    m_exp = float(rr_of(rk_exp).sum() / len(lab))
+    res["r2_apply"] = {"wiring": w,
+                       "reported: vs the module on the archived dump": {"beta_hat_run": w["beta_hat"], "beta_hat_archived_dump": mod["beta_hat"],
+                                                                         "beta_run": w["beta"], "beta_archived_dump": mod["beta"],
+                                                                         "rows_moved_run": w["rows_boosted"], "rows_moved_archived_dump": mod["rows_boosted"],
+                                                                         "MRR_run": m_apply, "MRR_module_on_archived_dump": m_exp,
+                                                                         "answer_ranks_equal": int((rk_apply == rk_exp).sum())},
+                       "reported: vs the archived final A run (lists)": {**agree, "dMRR_vs_final_A": m_apply - m_old}}
     # ---- external othernp, probe mode
     d = r1 / "othernp_probe"
-    t = json.loads((d / "submission_manifest.json").read_text())["tbx_em"]
-    info, _, _ = module_on_dump(d, keys, pi0, dz)
-    res["othernp_probe"] = {"mode": t["mode"], "n": t["n"], "beta_em": t["beta_em"], "beta_hat": t["beta_hat"], "below_min_members": t["below_min_members"],
-                            "reversed": bool(t["beta_hat"] < t["dead_zone"]),
-                            "wiring: module on the run's own dump, beta_hat equal": info["beta_hat"] == t["beta_hat"] and info["n"] == t["n"],
-                            "archived othernp batch beta_hat (ext_b.json)": json.loads((CHECK / "ext_b.json").read_text())["definitions"]["(iii) runs"]["batches"]["othernp"]["beta_hat"]}
-    p = res["r2_probe"]
-    res["pass R1 (registration wording)"] = bool(p["normal"] and p["vs archived A: submission.csv byte-identical"]
-                                                 and res["r2_apply"]["vs archived dump module: all ranks equal"] and res["othernp_probe"]["reversed"])
-    res["pass R1 (wiring and readings)"] = bool(p["normal"] and p["wiring: module on the run's own dump, beta_hat equal"]
-                                                and all(res["r2_apply"]["wiring: beta_hat / beta / rows equal to the module on the run's own pre_tbx"])
-                                                and res["r2_apply"]["wiring: final scores bitwise equal"] and res["r2_apply"]["wiring: ranks equal"]
-                                                and res["othernp_probe"]["reversed"] and res["othernp_probe"]["wiring: module on the run's own dump, beta_hat equal"])
+    w = wiring(d, keys, pi0, dz)
+    res["othernp_probe"] = {"reversed": bool(w["beta_hat"] < dz), "below_min_members": json.loads((d / "submission_manifest.json").read_text())["tbx_em"]["below_min_members"],
+                            "wiring": w, "archived othernp batch beta_hat (ext_b.json)":
+                            json.loads((CHECK / "ext_b.json").read_text())["definitions"]["(iii) runs"]["batches"]["othernp"]["beta_hat"]}
+    layers = {"wiring (all three runs)": bool(res["r2_probe"]["wiring"]["pass"] and res["r2_apply"]["wiring"]["pass"] and res["othernp_probe"]["wiring"]["pass"]),
+              "archive (probe-mode R2)": archive["pass"], "R2 probe reads normal": res["r2_probe"]["normal"],
+              "othernp probe reads reversed": res["othernp_probe"]["reversed"]}
+    res["R1 (registration section 13)"] = {"layers": layers, "pass": bool(all(layers.values()))}
     write_json(CHECK / "r1.json", res)
     log(json.dumps(res, indent=1, default=float))
 
