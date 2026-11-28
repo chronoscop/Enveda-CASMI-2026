@@ -49,13 +49,19 @@ def widen(cell, sigma):
 
 
 def main():
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--ranks", default=str(C.OUT / "ranks.parquet"))
+    ap.add_argument("--build", default=str(C.OUT / "build.json"))
+    ap.add_argument("--out", default=str(C.OUT / "step1.json"))
+    args = ap.parse_args()
     t0 = time.time()
     dec = (C.OUT / "decisions.md").read_bytes()
     sha = hashlib.sha256(dec).hexdigest()
     if sha not in (C.OUT / "decisions.sha256").read_text():
         raise SystemExit("decisions.md differs from its recorded sha256")
-    rk = pd.read_parquet(C.OUT / "ranks.parquet")
-    build = json.loads((C.OUT / "build.json").read_text())
+    rk = pd.read_parquet(args.ranks)
+    build = json.loads(Path(args.build).read_text())
     data = F.Data(reps=2000, guards=True)
     if not np.array_equal(rk.qidx.to_numpy(), data.qidx):
         raise SystemExit("ranks rows differ from the CV rows")
@@ -104,6 +110,14 @@ def main():
         cells = F.cv_cells(data, f"{fin}_new", base)
         rec["cells"] = {k: [round(v, 4) for v in c] for k, c in cells.items()}
         rec["honest_main_seed"] = widen(cells["honest_main"], SIGMA)
+        views = {}
+        for v in (F.E180, "A_np", "A_x", "B", "B_pc", "E_pc", "C_gen", "E_gen", "C_strict"):
+            vx, vb = (sx, sb) if v == "C_strict" else (x, b)
+            views[v] = {"n": int(st.masks[v].sum()), "base_raw": round(float(st.mean(vb, v, "raw")[0]), 4)}
+            for w in ("raw", "dm", "dpm"):
+                if st.has_weight(v, w):
+                    views[v][w] = tri(*d(v, w, vx, vb))
+        rec["views"] = views
         lay = {}
         for v in ("B", "B_pc", "C_gen", "C_strict", "B+B_pc"):
             for L in LAYERS:
@@ -137,7 +151,7 @@ def main():
         print(f"== final {fin} (base {base}):", json.dumps(crit), flush=True)
         print("   honest main", rec["honest_main_seed"], "main", rec["cells"]["main"], flush=True)
     out["minutes"] = round((time.time() - t0) / 60, 1)
-    (C.OUT / "step1.json").write_text(json.dumps(out, indent=1, default=float))
+    Path(args.out).write_text(json.dumps(out, indent=1, default=float))
 
 
 if __name__ == "__main__":
