@@ -164,15 +164,20 @@ def main():
             kill_tree(running[name]["proc"].pid)
             log(f"total_rss {rss_total:.1f} GB > {ctl['kill_gb']} GB: killed the youngest run {name}")
         while queue and len(running) < ctl["max_lanes"]:
-            name, batch, arm = queue[0]
             used = sum(r["threads"] for r in running.values())
             free_slots = ctl["max_lanes"] - len(running)
             threads = min(ctl["max_threads"], (ctl["cpus"] - used) // free_slots)
             exp_gpu = {b: max(seen_gpu.get(b, 0.0), ctl["gpu_prior_gb"]) for b in MOLECULES}
-            mem_need = sum(PRIOR_RSS_GB[r["batch"]] for r in running.values()) + PRIOR_RSS_GB[batch] + 2.0
-            gpu_need = sum(exp_gpu[r["batch"]] for r in running.values()) + exp_gpu[batch]
-            if threads < 8 or mem_need > ctl["mem_budget_gb"] or gpu_need > ctl["gpu_budget_gb"]:
+            pick = None
+            for i, (name, batch, arm) in enumerate(queue):   # the first queued run that fits (longest batches first)
+                mem_need = sum(PRIOR_RSS_GB[r["batch"]] for r in running.values()) + PRIOR_RSS_GB[batch] + 2.0
+                gpu_need = sum(exp_gpu[r["batch"]] for r in running.values()) + exp_gpu[batch]
+                if mem_need <= ctl["mem_budget_gb"] and gpu_need <= ctl["gpu_budget_gb"]:
+                    pick = i
+                    break
+            if threads < 8 or pick is None:
                 break
+            name, batch, arm = queue[pick]
             for stale in (P / "ext" / name, P / "ext" / f"{name}_work"):   # a requeued run starts clean; its partial folders are kept aside
                 if stale.exists() and tries.get(name):
                     stale.rename(stale.with_name(f"{stale.name}_try{tries[name]}"))
@@ -182,7 +187,7 @@ def main():
                    "--threads", str(threads)] + (["--dump"] if arm == "off" else ["--alias", ALIAS, "--arms"])
             proc = subprocess.Popen(cmd, cwd=str(ROOT), env=env, stdout=open(P / f"logs/run_{name}.log", "a"), stderr=subprocess.STDOUT)
             running[name] = {"proc": proc, "batch": batch, "arm": arm, "threads": threads, "t0": time.monotonic(), "uss_peak": 0.0, "gpu_peak": 0.0}
-            queue.pop(0)
+            queue.pop(pick)
             log(f"{name} launched ({threads} threads; planned RSS {mem_need:.0f} GB, GPU {gpu_need:.0f} GB; running {sorted(running)})")
         elapsed = (time.monotonic() - started) / 60
         mol_done = sum(d["molecules"] for d in done)
