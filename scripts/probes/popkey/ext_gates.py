@@ -17,8 +17,8 @@ before any on-arm reciprocal rank is read. Inputs, per batch b (v2 e180 / otherl
      |delta o_gen| of that pair is > .25 stops; reported with it: the independent pair (on run - off run) and the off run's and the stored
      run's (runs/z1_deploy_checks/r4, casmi22_exam) raw o_gen
   5. the off run against the stored final A (runs/probes/final_pair/ext_rr.parquet rank_A): answer-rank differences next to the same
-     run's off arm against the off run (the re-run floor of this code), more than twice the floor and more than 5 stops; and (6.8) the
-     direction per batch: |mean RR(off run) - mean RR(stored)| <= max(2 x |mean RR(same-run off) - mean RR(off run)|, .002)
+     run's off arm against the off run (the re-run floor of this code), more than twice the floor and more than 5 in a batch stops; and
+     (6.8) the direction per batch: |mean RR(off run) - mean RR(stored)| <= max(2 x |mean RR(same-run off) - mean RR(off run)|, .002)
 
     python -I scripts/probes/popkey/ext_gates.py [--batches e180,otherlight,othernp,r2] [--tag s68]
 Writes runs/probes/popkey/ext/raised_<tag>.parquet, raised_<tag>.json, then ext_gates_<tag>.json; exit code 1 when a gate stops.
@@ -184,10 +184,10 @@ def main():
                     "direction_bound": round(max(2 * floor_mean, 0.002), 4)}
         if abs(direction) > max(2 * floor_mean, 0.002):
             stop.append(f"{b}: off run against stored final A, mean RR {direction:+.4f} beyond max(2 x {floor_mean:.4f}, .002)")
+        if diffs[b]["off_vs_stored_rank_differences"] > max(2 * diffs[b]["same_run_off_vs_off_run_rank_differences"], 5):   # 6.8: per batch
+            stop.append(f"{b}: off run against stored final A, {diffs[b]['off_vs_stored_rank_differences']} answer-rank differences, "
+                        f"floor {diffs[b]['same_run_off_vs_off_run_rank_differences']}")
     total = {k: sum(v[k] for v in diffs.values()) for k in ("off_vs_stored_rank_differences", "same_run_off_vs_off_run_rank_differences")}
-    if total["off_vs_stored_rank_differences"] > max(2 * total["same_run_off_vs_off_run_rank_differences"], 5):
-        stop.append(f"off run against stored final A: {total['off_vs_stored_rank_differences']} answer-rank differences, "
-                    f"floor {total['same_run_off_vs_off_run_rank_differences']}")
     rec["off_vs_stored"] = {"batches": diffs, "total": total}
     rec["stop"] = stop
     rec["batches_read"] = batches
