@@ -65,3 +65,34 @@ class Popularity:
         if self.split is not None:
             out[hit, 3:] = np.asarray(self.split[pos[hit]])
         return out
+
+
+def standard_key14(smiles):
+    """RDKit standard InChIKey14 of a SMILES as written ('' when it does not parse): the key PubChem files the structure under, which
+    differs from our official key (the canonical tautomer's) for tautomer-sensitive structures (POPKEY, 2026-11-28)."""
+    from rdkit import Chem, RDLogger
+    RDLogger.DisableLog("rdApp.*")
+    if not isinstance(smiles, str) or not smiles:
+        return ""
+    try:
+        mol = Chem.MolFromSmiles(smiles)
+        key = Chem.MolToInchiKey(mol) if mol is not None else ""
+    except (ValueError, RuntimeError, TypeError):
+        return ""
+    return key[:14] if key else ""
+
+
+def lookup_with_alias(table, official_keys, alias_keys):
+    """Counts of each structure as the element-wise maximum of the table's counts under its official key and under its alias key
+    (one alias per structure; '' or None or the official key itself = none). Off by default everywhere (train_m3.py
+    --popularity-alias): Popularity.lookup alone is the stored behaviour."""
+    official_keys = np.asarray(official_keys, dtype=object)
+    alias_keys = np.asarray(alias_keys, dtype=object)
+    if len(alias_keys) != len(official_keys):
+        raise ValueError("one alias key per official key")
+    out = table.lookup(official_keys)
+    has = np.array([isinstance(a, str) and a != "" for a in alias_keys], bool) if len(alias_keys) else np.zeros(0, bool)
+    has &= alias_keys != official_keys
+    if has.any():
+        out[has] = np.maximum(out[has], table.lookup(alias_keys[has]))
+    return out
