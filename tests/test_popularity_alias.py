@@ -149,6 +149,8 @@ def test_alias_stage_falls_back_outside_a_smoke_and_asserts_in_one(tmp_path, cap
     info = dict(record)
     counts, official, dumped = _alias_counts(config, table_dir, rows, ext_keys, pool_alias, pool, [pubchem, generated], 1, info, True, True)
     assert info["rows_raised"] == 2 and info["pubchem_rows_alias_differs"] == 1 and info["pool_aliases"] == 1
+    assert info["pool_rows_with_alias"] == 1 and info["rows_raised_pool"] == 1 and info["rows_raised_pubchem"] == 1
+    assert info["rows_raised_features"] == 2              # without the split table the features read all three columns
     assert dumped["alias_key"].tolist() == [other, "", standard_key14(ENOL), standard_key14("CCO"), ""]
     assert dumped["popularity_n_sid"].tolist() == counts[:, 0].tolist() and dumped["official_n_sid"].tolist() == official[:, 0].tolist()
     # a batch error (a PubChem table without SMILES): the official counts, printed; in a smoke run it is raised
@@ -166,6 +168,13 @@ def test_alias_stage_falls_back_outside_a_smoke_and_asserts_in_one(tmp_path, cap
         _alias_counts(config, table_dir, quiet, ext_keys, pool_alias, pool, [pubchem, generated], 1, dict(record), True, False)
     counts, _, _ = _alias_counts(config, table_dir, quiet, ext_keys, pool_alias, pool, [pubchem, generated], 1, dict(record), False, False)
     assert counts.tolist() == [[0, 0, 0], [3, 1, 0]]
+    # registration 6.8 M1: the first number is the batch's pool rows with an alias, not the table's hits in the pool (always > 0):
+    # a smoke batch whose PubChem row is raised but whose pool rows have no alias is asserted
+    no_pool = pd.DataFrame({"qidx": [0, 0], "pool_id": [1, 2]})     # pool row without an alias, the enol's PubChem row
+    info = dict(record)
+    with pytest.raises(AssertionError, match="pool_rows_with_alias"):
+        _alias_counts(config, table_dir, no_pool, ext_keys, pool_alias, pool, [pubchem, generated], 1, info, True, False)
+    assert info["pool_aliases"] == 1 and info["pool_rows_with_alias"] == 0 and info["rows_raised"] == 1
 
 
 def test_gated_smoke_asks_each_branch_to_assert_the_alias(tmp_path, monkeypatch):

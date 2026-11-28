@@ -267,22 +267,35 @@ def popularity_alias_keys(pool_alias, pool, extra, candidates, workers=1):
     return alias, record
 
 
-ALIAS_ACTIVITY = ("pool_aliases", "pubchem_rows_alias_differs", "rows_raised")
+ALIAS_ACTIVITY = ("pool_rows_with_alias", "pubchem_rows_alias_differs", "rows_raised")   # the smoke assertion (registration 6.8 M1)
+
+
+def feature_columns(n_columns):
+    """The count columns the popularity features read (casmi.ranker.features.add_popularity_features): with the split table n_syn, n_pmid
+    and the kept depositor kinds (SPLIT_KEPT), without it n_sid, n_syn, n_pmid."""
+    from ..chem.popularity import SPLIT_COLUMNS, SPLIT_KEPT
+    return [1, 2] + [3 + SPLIT_COLUMNS.index(k) for k in SPLIT_KEPT] if n_columns > 3 else [0, 1, 2]
 
 
 def _alias_counts(config, popularity_dir, candidates, ext_keys, pool_alias, pool, extra, workers, info, strict, with_rows):
     """POPKEY's popularity stage: (counts with the alias, official-key counts, per-row columns for the candidate dump or None). The
     batch part (the PubChem structures' RDKit keys and the lookups) falls back to the official-key counts on any error, printed and
     recorded in info, so a scoring rerun never fails on it; with strict (a smoke run) the error is raised instead, and the three
-    activity numbers (ALIAS_ACTIVITY: pool rows with an alias, the batch's PubChem rows whose alias differs from their official key,
-    candidate rows whose counts the alias raised) must all be > 0."""
+    activity numbers (ALIAS_ACTIVITY: the batch's pool candidate rows with an alias, its PubChem rows whose alias differs from their
+    official key, candidate rows whose counts the alias raised) must all be > 0 (pool_aliases, the table's hits in the pool, is printed)."""
     try:
         alias, record = popularity_alias_keys(pool_alias, pool, extra, candidates, workers)
         counts, official = _popularity_counts(config, popularity_dir, candidates, ext_keys, alias=alias, with_official=True)
         raised = (counts != official).any(axis=1)
-        info.update(record, rows_raised=int(raised.sum()), rows=int(len(candidates)))
-        print("Popularity alias: " + json.dumps({k: info.get(k) for k in ALIAS_ACTIVITY + ("pubchem_structures", "pubchem_key_seconds",
-                                                                                        "pool_rows_with_alias", "rows")}), flush=True)
+        raised_features = (counts[:, feature_columns(counts.shape[1])] != official[:, feature_columns(official.shape[1])]).any(axis=1)
+        ids = candidates.pool_id.to_numpy(np.int64)
+        starts = np.cumsum([0, len(pool)] + [len(e) for e in extra])
+        source = np.searchsorted(starts, ids, side="right") - 1     # 0 = pool, 1 = PubChem, 2 = generated
+        info.update(record, rows_raised=int(raised.sum()), rows_raised_features=int(raised_features.sum()),
+                    rows_raised_pool=int(raised[source == 0].sum()), rows_raised_pubchem=int(raised[source == 1].sum()), rows=int(len(candidates)))
+        print("Popularity alias: " + json.dumps({k: info.get(k) for k in ALIAS_ACTIVITY + (
+            "pool_aliases", "rows_raised_features", "rows_raised_pool", "rows_raised_pubchem", "pubchem_structures", "pubchem_key_seconds", "rows")}),
+            flush=True)
         if strict:   # (a run without the PubChem channel has no PubChem rows to count)
             zero = [k for k in ALIAS_ACTIVITY if not info.get(k) and (extra or k != "pubchem_rows_alias_differs")]
             if zero:
