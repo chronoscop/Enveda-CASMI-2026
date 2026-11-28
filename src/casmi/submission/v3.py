@@ -168,11 +168,12 @@ def find_popularity_split(split_config, popularity_directory):
     raise FileNotFoundError(f"No popularity split table with key {key} (looked in {[str(c) for c in candidates]})")
 
 
-def _popularity_counts(config, popularity_dir, candidates, keys, alias=None):
+def _popularity_counts(config, popularity_dir, candidates, keys, alias=None, with_official=False):
     """[len(candidates), 3] PubChem counts of each candidate row's structure (keys: official key per extended pool id), with
     the split table's counts appended ([len(candidates), 11]) when the bundle uses POPULARITY_SPLIT_FEATURES. alias (POPKEY, off
     by default): one alias key per extended pool id (popularity_alias_keys); the counts are then the element-wise max of the
-    official key's and the alias key's (casmi.chem.popularity.lookup_with_alias)."""
+    official key's and the alias key's (casmi.chem.popularity.lookup_with_alias; an alias '' or equal to the official key adds
+    nothing). with_official (with alias): also return the official-key counts, from the same table load: (counts, official)."""
     from ..chem.popularity import Popularity
     directory = find_popularity(config["popularity"], popularity_dir)
     split = find_popularity_split(config["popularity_split"], directory) if "popularity_split" in config else None
@@ -181,7 +182,10 @@ def _popularity_counts(config, popularity_dir, candidates, keys, alias=None):
     if alias is None:
         return table.lookup(np.asarray(keys, dtype=object)[ids])[inverse]
     from ..chem.popularity import lookup_with_alias
-    return lookup_with_alias(table, np.asarray(keys, dtype=object)[ids], np.asarray(alias, dtype=object)[ids])[inverse]
+    counts = lookup_with_alias(table, np.asarray(keys, dtype=object)[ids], np.asarray(alias, dtype=object)[ids])[inverse]
+    if not with_official:
+        return counts
+    return counts, table.lookup(np.asarray(keys, dtype=object)[ids])[inverse]
 
 
 POPULARITY_ALIAS_KIND = "popularity_alias"
@@ -215,32 +219,88 @@ def find_popularity_alias(spec):
     raise FileNotFoundError(f"No popularity alias table {spec} (looked in {[str(c) for c in candidates]})")
 
 
-def popularity_alias_keys(alias_dir, pool, extra, candidates, workers=1):
-    """One alias key per extended pool id (the pool, then each table of extra: the PubChem structures, the generated structures):
-    pool structures from the alias table by official key (every key of the table must be in the pool: table and pool belong
-    together; '' = no alias), the PubChem structures the RDKit standard InChIKey14 of their output_smiles, computed here for the
-    structures the candidate rows use (POPKEY: equal to PubChem's own InChIKey14 for 99.9995% of the CV's PubChem structures),
-    generated structures none. Returns (alias keys, record)."""
-    from ..chem.popularity import ALIAS_FILE, standard_keys
+def load_popularity_alias(alias_dir, manifest, pool):
+    """The pool part of the alias keys, checked at load time (hard assertions; a Kaggle smoke exposes them): the table has the
+    manifest's row count, unique official keys and no alias equal to its key; it is joined to the bundle's pool by official key (never
+    by pool id: final B's pool has 208 more rows, inserted in mass order) and every key of the table must be in this pool, so the hit
+    count equals the manifest's. Returns (alias key per pool row, '' = none; record)."""
+    from ..chem.popularity import ALIAS_FILE
     table = pd.read_parquet(Path(alias_dir) / ALIAS_FILE, columns=["official_key", "alias_key"])
+    if len(table) != int(manifest["rows"]) or table.official_key.duplicated().any():
+        raise AssertionError(f"popularity alias table: {len(table):,} rows (manifest {manifest['rows']:,}) or duplicate keys")
+    if (table.alias_key.fillna("") == "").any() or (table.alias_key == table.official_key).any():
+        raise AssertionError("popularity alias table: empty aliases or aliases equal to their official key")
     pool_keys = pool.official_key.to_numpy(dtype=object)
-    missing = int((~table.official_key.isin(set(pool_keys))).sum())
-    if missing:
-        raise AssertionError(f"{missing:,} keys of the popularity alias table are not in the bundle's pool")
-    parts = [table.set_index("official_key").alias_key.reindex(pool_keys).fillna("").to_numpy(dtype=object)]
-    record = {"pool_aliases": int((parts[0] != "").sum())}
+    alias = table.set_index("official_key").alias_key.reindex(pool_keys).fillna("").to_numpy(dtype=object)
+    hits = int((alias != "").sum())
+    if hits != len(table):
+        raise AssertionError(f"popularity alias table: {len(table) - hits:,} of its {len(table):,} keys are not in the bundle's pool")
+    return alias, {"pool_aliases": hits}
+
+
+def popularity_alias_keys(pool_alias, pool, extra, candidates, workers=1):
+    """One alias key per extended pool id (the pool, then each table of extra: the PubChem structures, the generated structures):
+    pool structures from the loaded alias table (load_popularity_alias), the PubChem structures the RDKit standard InChIKey14 of their
+    output_smiles, computed here for the structures the candidate rows use (POPKEY: equal to PubChem's own InChIKey14 for 99.9995% of
+    the CV's PubChem structures; '' when RDKit fails = no alias), generated structures none. Returns (alias keys, record: the PubChem
+    structures and candidate rows whose alias differs from their official key)."""
+    from ..chem.popularity import standard_keys
+    parts = [np.asarray(pool_alias, dtype=object)]
+    record = {}
     starts = np.cumsum([0, len(pool)] + [len(e) for e in extra])
-    ids = np.unique(candidates.pool_id.to_numpy(np.int64))
+    rows = candidates.pool_id.to_numpy(np.int64)
+    ids = np.unique(rows)
     for j, e in enumerate(extra):
         alias = np.full(len(e), "", dtype=object)
         if j == 0:   # the PubChem channel's structures (add_pubchem: extra = [PubChem structures, generated structures])
             local = ids[(ids >= starts[1]) & (ids < starts[2])] - starts[1]
             t = time.monotonic()
             alias[local] = np.asarray(standard_keys(e.output_smiles.to_numpy(dtype=object)[local].tolist(), workers), dtype=object)
+            differs = (alias != "") & (alias != e.official_key.to_numpy(dtype=object))
+            in_pc = (rows >= starts[1]) & (rows < starts[2])
             record.update(pubchem_structures=int(len(local)), pubchem_key_seconds=round(time.monotonic() - t, 1),
-                          pubchem_alias_differs=int((alias[local] != e.official_key.to_numpy(dtype=object)[local]).sum()))
+                          pubchem_structures_alias_differs=int(differs[local].sum()),
+                          pubchem_rows_alias_differs=int(differs[rows[in_pc] - starts[1]].sum()))
         parts.append(alias)
-    return np.concatenate(parts), record
+    alias = np.concatenate(parts)
+    record["pool_rows_with_alias"] = int((alias[rows[rows < starts[1]]] != "").sum())
+    return alias, record
+
+
+ALIAS_ACTIVITY = ("pool_aliases", "pubchem_rows_alias_differs", "rows_raised")
+
+
+def _alias_counts(config, popularity_dir, candidates, ext_keys, pool_alias, pool, extra, workers, info, strict, with_rows):
+    """POPKEY's popularity stage: (counts with the alias, official-key counts, per-row columns for the candidate dump or None). The
+    batch part (the PubChem structures' RDKit keys and the lookups) falls back to the official-key counts on any error, printed and
+    recorded in info, so a scoring rerun never fails on it; with strict (a smoke run) the error is raised instead, and the three
+    activity numbers (ALIAS_ACTIVITY: pool rows with an alias, the batch's PubChem rows whose alias differs from their official key,
+    candidate rows whose counts the alias raised) must all be > 0."""
+    try:
+        alias, record = popularity_alias_keys(pool_alias, pool, extra, candidates, workers)
+        counts, official = _popularity_counts(config, popularity_dir, candidates, ext_keys, alias=alias, with_official=True)
+        raised = (counts != official).any(axis=1)
+        info.update(record, rows_raised=int(raised.sum()), rows=int(len(candidates)))
+        print("Popularity alias: " + json.dumps({k: info.get(k) for k in ALIAS_ACTIVITY + ("pubchem_structures", "pubchem_key_seconds",
+                                                                                        "pool_rows_with_alias", "rows")}), flush=True)
+        if strict:   # (a run without the PubChem channel has no PubChem rows to count)
+            zero = [k for k in ALIAS_ACTIVITY if not info.get(k) and (extra or k != "pubchem_rows_alias_differs")]
+            if zero:
+                raise AssertionError(f"smoke run: the popularity alias is not active ({zero} = 0)")
+        rows = None
+        if with_rows:
+            from ..chem.popularity import COLUMNS, SPLIT_COLUMNS
+            names = list(COLUMNS) + list(SPLIT_COLUMNS)
+            rows = {"alias_key": alias[candidates.pool_id.to_numpy(np.int64)]}
+            rows.update({f"popularity_{n}": counts[:, j] for j, n in enumerate(names[:counts.shape[1]])})
+            rows.update({f"official_{n}": official[:, j] for j, n in enumerate(names[:official.shape[1]])})
+        return counts, official, rows
+    except Exception as error:   # the batch part only: the load-time checks ran before (load_popularity_alias)
+        if strict:
+            raise
+        print(f"Popularity alias: {error!r}; this run falls back to the official-key counts", flush=True)
+        info["error"] = repr(error)
+        return _popularity_counts(config, popularity_dir, candidates, ext_keys), None, None
 
 
 def m2_logits(bundle, m2_config, test, curated):
@@ -433,7 +493,7 @@ def probe_value(probe, ranked, ranked_keys, config, popularity_dir=None, tbx_inf
 CANDIDATE_DUMP = "candidate_dump"   # out_dir subfolder of run(dump_candidates=True)
 
 
-def write_candidate_dump(folder, features, dump, keys, smiles, molecule_ids, queries, config, bundle, pc_diagnostics=None):
+def write_candidate_dump(folder, features, dump, keys, smiles, molecule_ids, queries, config, bundle, pc_diagnostics=None, extra_columns=None):
     """The candidate dump of a method-m3 run (run(dump_candidates=True); research only, the submission never reads it): folder/
     candidates.parquet, one row per candidate row the rankers scored (m3_orders' feature table: qidx = query position, pool_id =
     extended id), with molecule_id, source (0 = pool, 1 = PubChem, 2 = generated: the table's pubchem / generated flags), official_key
@@ -469,6 +529,8 @@ def write_candidate_dump(folder, features, dump, keys, smiles, molecule_ids, que
         frame["pre_tbx"] = np.asarray(dump["pre_tbx"], np.float64)
     frame["final"] = np.asarray(dump["final"], np.float64)
     frame["rank"] = rank
+    for name, values in (extra_columns or {}).items():   # POPKEY: each row's alias key and counts (aligned with the feature table)
+        frame[name] = np.asarray(values)
     frame.to_parquet(folder / "candidates.parquet", index=False)
     q = queries.sort_values("qidx").reset_index(drop=True)
     counts = pd.crosstab(pd.Series(qidx, name="qidx"), pd.Series(source, name="source")).reindex(index=q.qidx, columns=[0, 1, 2], fill_value=0)
@@ -528,11 +590,15 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     the submission files are the same either way. source_shift: with a bundle that has a "source_shift" block (the adaptive offset of
     generated candidates, ranker/source_shift.py), apply it to the molecules this run ranks, all of them as one batch (in the gated
     submission: the low branch's molecules); False ignores the block (checks only). popularity_alias (POPKEY, 2026-11-28; None, the
-    default, changes nothing): a popularity alias table (find_popularity_alias: its folder or the notebook's {"key", "sha256"} record);
-    every candidate's PubChem counts become the element-wise max of its official key's and its alias key's (popularity_alias_keys).
-    popularity_arms (research only, needs popularity_alias and dump_candidates): the rankers also score the same candidate rows with the
-    official-key counts (a second source shift on the same batch), written to out_dir/candidate_dump_alias_off; the submission files
-    are the alias run's."""
+    default, changes nothing): a popularity alias table (find_popularity_alias: its folder or the notebook's {"key", "sha256"} record;
+    "assert_active": true asks for the smoke assertion below in a run that does not know it is a smoke, a gated branch); every
+    candidate's PubChem counts become the element-wise max of its official key's and its alias key's. Load-time checks are hard
+    (SHA256, rows, every key in the bundle's pool: load_popularity_alias); the batch's alias computation falls back to the official-key
+    counts on any error (printed), except in a smoke run, which also asserts that the pool rows with an alias, the batch's PubChem
+    rows whose alias differs from their official key and the candidate rows whose counts the alias raised are all > 0. With
+    dump_candidates the dump gets each row's alias key and counts. popularity_arms (research only, needs popularity_alias and
+    dump_candidates): the rankers also score the same candidate rows with the official-key counts (a second source shift on the same
+    batch), written to out_dir/candidate_dump_alias_off; the submission files are the alias run's."""
     import numba
     if popularity_arms and not (popularity_alias and dump_candidates):
         raise ValueError("popularity_arms needs popularity_alias and dump_candidates")
@@ -550,11 +616,13 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
         raise ValueError(f"Unknown method {method}")
     params = SearchParams(**config["search_params"])
     print(f"Bundle {bundle} ({method}); data {data}; numba threads {numba.get_num_threads()}", flush=True)
-    alias_dir = alias_info = None
+    alias_dir = alias_info = pool_alias = None
+    alias_assert = False
     if popularity_alias:   # POPKEY: found and checked before anything heavy runs
         if "popularity" not in config:
             raise ValueError("popularity_alias needs a bundle with PubChem popularity features")
         alias_dir, alias_manifest = find_popularity_alias(popularity_alias)
+        alias_assert = isinstance(popularity_alias, dict) and bool(popularity_alias.get("assert_active"))
         alias_info = {"key": alias_manifest.get("key"), "sha256": alias_manifest.get("sha256"), "dir": str(alias_dir),
                       "arms": bool(popularity_arms)}
         print(f"Popularity alias table {alias_dir} (key {alias_info['key']}, sha256 {str(alias_info['sha256'])[:12]}...)", flush=True)
@@ -571,6 +639,10 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
 
     t = time.monotonic()
     pool = pd.read_parquet(bundle / "pool.parquet")
+    if alias_dir is not None:   # POPKEY load-time checks (hard): the table's rows and keys, every key in this bundle's pool
+        pool_alias, record = load_popularity_alias(alias_dir, alias_manifest, pool)
+        alias_info.update(record)
+        print(f"Popularity alias: {record['pool_aliases']:,} pool structures with an alias (joined by official key)", flush=True)
     ranker = Ranker(pool, library, view, params.tolerance_da, window_ppm=float(config["window_ppm"]))
     test = pd.read_parquet(data / "test.parquet")
     all_ids = sorted(set(test.molecule_id.astype(str)))
@@ -585,6 +657,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
         test = test[test.molecule_id.astype(str).isin(set(all_ids[:smoke]))].reset_index(drop=True)
         print(f"Smoke run: {test.molecule_id.nunique()} of {len(all_ids)} molecules through every stage, the others get the fallback",
               flush=True)
+    alias_assert = alias_assert or bool(smoke)   # POPKEY: a smoke run asserts that the alias is active (see the popularity stage)
     spectra, hashes, removed, curated = _test_bundles(test, params)
     keep, masked, hidden = None, 0, set()
     if mask_test_structures or mask_test_pool:  # dry runs only: hide the placeholder's own structures
@@ -815,19 +888,17 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                 forward3 = outs[0] if len(outs) == 1 else tuple(np.mean([o[k] for o in outs], axis=0).astype(np.float32) for k in range(2))
                 timings["forward3_seconds"] = round(time.monotonic() - t_fwd, 1)
             popularity = popularity_off = None
+            alias_rows = None   # POPKEY with a candidate dump: each row's alias key and counts
             if "popularity" in config:   # PubChem popularity of every candidate (POPULARITY_FEATURES)
                 t_pop = time.monotonic()
                 ext_keys = np.concatenate([pool.official_key.to_numpy(dtype=object)] + [e.official_key.to_numpy(dtype=object) for e in extra])
                 if alias_dir is None:
                     popularity = _popularity_counts(config, popularity_dir, merged, ext_keys)
                 else:   # POPKEY: the max of the official key's and the alias key's counts (popularity_arms: both)
-                    alias, record = popularity_alias_keys(alias_dir, pool, extra, merged, threads or available_cpus())
-                    popularity = _popularity_counts(config, popularity_dir, merged, ext_keys, alias=alias)
-                    official = _popularity_counts(config, popularity_dir, merged, ext_keys)
-                    alias_info.update(record, rows_changed=int((popularity != official).any(axis=1).sum()), rows=int(len(merged)))
-                    popularity_off = official if popularity_arms else None
-                    alias = official = None
-                    print("Popularity alias: " + json.dumps({k: v for k, v in alias_info.items() if k not in ("dir", "sha256")}), flush=True)
+                    popularity, popularity_off, alias_rows = _alias_counts(config, popularity_dir, merged, ext_keys, pool_alias, pool, extra,
+                                                                           threads or available_cpus(), alias_info, alias_assert, dump is not None)
+                    if not popularity_arms:
+                        popularity_off = None
                 timings["popularity_seconds"] = round(time.monotonic() - t_pop, 1)
             fragments = None
             if any(f.startswith("msf_") for f in config["m3"]["features"]):   # substructure explainability (FRAGMENT_FEATURES)
@@ -928,11 +999,10 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                 raise ValueError("popularity_arms is defined on the PubChem / generation path only")
             popularity = (_popularity_counts(config, popularity_dir, tables[1], pool.official_key.to_numpy(dtype=object))
                           if "popularity" in config and alias_dir is None else None)
+            alias_rows = None
             if "popularity" in config and alias_dir is not None:   # POPKEY: pool rows only on this path
-                alias, record = popularity_alias_keys(alias_dir, pool, [], tables[1])
-                popularity = _popularity_counts(config, popularity_dir, tables[1], pool.official_key.to_numpy(dtype=object), alias=alias)
-                alias_info.update(record, rows=int(len(tables[1])))
-                alias = None
+                popularity, _, alias_rows = _alias_counts(config, popularity_dir, tables[1], pool.official_key.to_numpy(dtype=object), pool_alias,
+                                                          pool, [], threads or available_cpus(), alias_info, alias_assert, dump is not None)
             c_scores = None
             if c_logits is not None:
                 from ..ranker.inference import c_candidate_scores
@@ -952,13 +1022,15 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
         if dump is not None:   # research only: every candidate row's ranker scores (write_candidate_dump)
             t_dump = time.monotonic()
             dump_info = write_candidate_dump(out_dir / CANDIDATE_DUMP, m3_features, dump, keys, smiles, list(rows_by_molecule.keys()),
-                                             tables[0], config, bundle, pc_diagnostics)
+                                             tables[0], config, bundle, pc_diagnostics, extra_columns=alias_rows)
             timings["candidate_dump_seconds"] = round(time.monotonic() - t_dump, 1)
             print(f"candidate dump: {dump_info['rows']:,} rows of {dump_info['molecules']} molecules -> {out_dir / CANDIDATE_DUMP}", flush=True)
             if arm_off is not None:   # popularity_arms: the official-key arm's dump next to it
                 folder = out_dir / f"{CANDIDATE_DUMP}_alias_off"
+                off_rows = None if alias_rows is None else {k: (alias_rows[k.replace("popularity_", "official_", 1)] if k.startswith("popularity_") else v)
+                                                            for k, v in alias_rows.items()}
                 info_off = write_candidate_dump(folder, arm_off[0], arm_off[1], keys, smiles, list(rows_by_molecule.keys()), tables[0], config,
-                                                bundle, pc_diagnostics)
+                                                bundle, pc_diagnostics, extra_columns=off_rows)
                 print(f"candidate dump (alias off): {info_off['rows']:,} rows -> {folder}", flush=True)
                 arm_off = None
         timings["m3_seconds"] = round(time.monotonic() - t_m3, 1)

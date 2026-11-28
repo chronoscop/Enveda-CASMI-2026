@@ -53,7 +53,7 @@ def test_coconut_alias_table_takes_the_coconut_representative_and_never_a_librar
 def _alias_dir(tmp_path, table, key="k1"):
     from casmi.chem.pubchem_blocks import file_sha256
     d = tmp_path / "alias"
-    d.mkdir()
+    d.mkdir(parents=True)
     table.to_parquet(d / ALIAS_FILE, index=False)
     (d / "manifest.json").write_text(json.dumps({"kind": "popularity_alias", "key": key, "sha256": file_sha256(d / ALIAS_FILE),
                                                  "file": ALIAS_FILE, "rows": len(table)}))
@@ -75,39 +75,127 @@ def test_find_popularity_alias_checks_the_sha256(tmp_path):
         find_popularity_alias(str(d))
 
 
-def test_alias_keys_per_extended_id_and_counts(tmp_path):
-    from casmi.submission.v3 import _popularity_counts, popularity_alias_keys
+def _popularity_table(tmp_path, keys, counts):
+    from casmi.chem.pubchem_blocks import file_sha256
+    table_dir = tmp_path / "pop"
+    table_dir.mkdir()
+    h = hash_keys(keys)
+    order = np.argsort(h)
+    np.save(table_dir / "keys.npy", h[order])
+    np.save(table_dir / "counts.npy", np.asarray(counts, np.uint32)[order])
+    (table_dir / "manifest.json").write_text(json.dumps({"key": "p1"}))
+    return table_dir, {"popularity": {"key": "p1", "sha256": {n: file_sha256(table_dir / n) for n in ("keys.npy", "counts.npy")}}}
+
+
+def _case(tmp_path):
+    """A pool of two structures (one with a COCONUT alias), three PubChem structures (one unused), one generated structure."""
     key = _official(KETO)
     other = next(k for k in (standard_key14(KETO), standard_key14(ENOL)) if k != key)
     pool = pd.DataFrame({"official_key": [key, "POOLKEYPOOLKEY"]})
-    pubchem = pd.DataFrame({"official_key": [key, "PCKEYPCKEYPCKE", "UNUSEDUNUSEDUN"], "output_smiles": [ENOL, "CCO", "CCN"]})
+    ethanol = _official("CCO")
+    assert standard_key14("CCO") == ethanol                  # no tautomer issue: its alias is its own key
+    pubchem = pd.DataFrame({"official_key": [key, ethanol, "UNUSEDUNUSEDUN"], "output_smiles": [ENOL, "CCO", "CCN"]})
     generated = pd.DataFrame({"official_key": ["GENKEYGENKEYGE"], "output_smiles": ["CCC"]})
     d = _alias_dir(tmp_path, pd.DataFrame({"official_key": [key], "alias_key": [other]}))
     rows = pd.DataFrame({"qidx": [0, 0, 0, 0, 0], "pool_id": [0, 1, 2, 3, 5]})     # pool 0, 1; PubChem 0, 1; generated 0 (id 5)
-    alias, record = popularity_alias_keys(d, pool, [pubchem, generated], rows)
+    table_dir, config = _popularity_table(tmp_path, [key, other, ethanol], [[0, 0, 0], [40, 7, 2], [3, 1, 0]])
+    ext_keys = np.concatenate([pool.official_key, pubchem.official_key, generated.official_key]).astype(object)
+    return key, other, pool, pubchem, generated, d, rows, table_dir, config, ext_keys
+
+
+def test_load_time_checks_are_hard_and_join_by_official_key(tmp_path):
+    from casmi.submission.v3 import find_popularity_alias, load_popularity_alias
+    key, other, pool, _, _, d, _, _, _, _ = _case(tmp_path)
+    folder, manifest = find_popularity_alias(str(d))
+    alias, record = load_popularity_alias(folder, manifest, pool)
+    assert alias.tolist() == [other, ""] and record["pool_aliases"] == 1
+    # the same table on a pool with a row inserted before it (final B's pool: 208 rows inserted in mass order): joined by key
+    shifted = pd.DataFrame({"official_key": ["INSERTEDINSERT", key, "POOLKEYPOOLKEY"]})
+    assert load_popularity_alias(folder, manifest, shifted)[0].tolist() == ["", other, ""]
+    with pytest.raises(AssertionError):      # a key of the table missing from this bundle's pool
+        load_popularity_alias(folder, manifest, pd.DataFrame({"official_key": ["POOLKEYPOOLKEY"]}))
+    with pytest.raises(AssertionError):      # the manifest's row count
+        load_popularity_alias(folder, {**manifest, "rows": 2}, pool)
+    bad = _alias_dir(tmp_path / "bad", pd.DataFrame({"official_key": [key], "alias_key": [key]}))
+    with pytest.raises(AssertionError):      # an alias equal to its own key
+        load_popularity_alias(bad, json.loads((bad / "manifest.json").read_text()), pool)
+
+
+def test_alias_keys_per_extended_id_and_counts_on_off(tmp_path):
+    from casmi.submission.v3 import _popularity_counts, load_popularity_alias, popularity_alias_keys
+    key, other, pool, pubchem, generated, d, rows, table_dir, config, ext_keys = _case(tmp_path)
+    pool_alias, _ = load_popularity_alias(d, json.loads((d / "manifest.json").read_text()), pool)
+    alias, record = popularity_alias_keys(pool_alias, pool, [pubchem, generated], rows)
     assert alias[0] == other and alias[1] == ""
     assert alias[2] == standard_key14(ENOL) and alias[3] == standard_key14("CCO")
     assert alias[4] == "" and alias[5] == ""                 # an unused PubChem structure is not computed; generated rows: none
-    assert record["pool_aliases"] == 1 and record["pubchem_structures"] == 2
-    with pytest.raises(AssertionError):                      # the table belongs to another pool
-        popularity_alias_keys(d, pd.DataFrame({"official_key": ["POOLKEYPOOLKEY"]}), [], rows.iloc[:1])
-    # the counts: official lookup without an alias, element-wise max with it
-    table_dir = tmp_path / "pop"
-    table_dir.mkdir()
-    ks = [key, other, "PCKEYPCKEYPCKE"]
-    h = hash_keys(ks)
-    order = np.argsort(h)
-    np.save(table_dir / "keys.npy", h[order])
-    np.save(table_dir / "counts.npy", np.array([[0, 0, 0], [40, 7, 2], [3, 1, 0]], np.uint32)[order])
-    (table_dir / "manifest.json").write_text(json.dumps({"key": "p1"}))
-    from casmi.chem.pubchem_blocks import file_sha256
-    config = {"popularity": {"key": "p1", "sha256": {n: file_sha256(table_dir / n) for n in ("keys.npy", "counts.npy")}}}
-    ext_keys = np.concatenate([pool.official_key, pubchem.official_key, generated.official_key]).astype(object)
+    assert record["pubchem_structures"] == 2 and record["pool_rows_with_alias"] == 1
+    assert record["pubchem_rows_alias_differs"] == 1        # the enol form's key differs from its official key; ethanol's does not
     off = _popularity_counts(config, table_dir, rows, ext_keys)
-    on = _popularity_counts(config, table_dir, rows, ext_keys, alias=alias)
+    on, official = _popularity_counts(config, table_dir, rows, ext_keys, alias=alias, with_official=True)
     assert off.tolist() == Popularity(table_dir).lookup(ext_keys[rows.pool_id.to_numpy()]).tolist()
+    assert official.tolist() == off.tolist()
     assert on.tolist() == [[40, 7, 2], [0, 0, 0], [40, 7, 2], [3, 1, 0], [0, 0, 0]]
-    assert _popularity_counts(config, table_dir, rows, ext_keys, alias=np.full(len(ext_keys), "", object)).tolist() == off.tolist()
+    # every alias equal to its official key (or none): the counts are the official ones bit for bit
+    for same in (ext_keys.copy(), np.full(len(ext_keys), "", object)):
+        counts = _popularity_counts(config, table_dir, rows, ext_keys, alias=same)
+        assert counts.dtype == off.dtype and np.array_equal(counts, off)
+
+
+def test_alias_stage_falls_back_outside_a_smoke_and_asserts_in_one(tmp_path, capsys):
+    from casmi.submission.v3 import _alias_counts, load_popularity_alias
+    key, other, pool, pubchem, generated, d, rows, table_dir, config, ext_keys = _case(tmp_path)
+    pool_alias, record = load_popularity_alias(d, json.loads((d / "manifest.json").read_text()), pool)
+    info = dict(record)
+    counts, official, dumped = _alias_counts(config, table_dir, rows, ext_keys, pool_alias, pool, [pubchem, generated], 1, info, True, True)
+    assert info["rows_raised"] == 2 and info["pubchem_rows_alias_differs"] == 1 and info["pool_aliases"] == 1
+    assert dumped["alias_key"].tolist() == [other, "", standard_key14(ENOL), standard_key14("CCO"), ""]
+    assert dumped["popularity_n_sid"].tolist() == counts[:, 0].tolist() and dumped["official_n_sid"].tolist() == official[:, 0].tolist()
+    # a batch error (a PubChem table without SMILES): the official counts, printed; in a smoke run it is raised
+    broken = pubchem.drop(columns=["output_smiles"])
+    info = dict(record)
+    counts, official, dumped = _alias_counts(config, table_dir, rows, ext_keys, pool_alias, pool, [broken, generated], 1, info, False, True)
+    assert official is None and dumped is None and "error" in info
+    assert np.array_equal(counts, Popularity(table_dir).lookup(ext_keys[rows.pool_id.to_numpy()]))
+    assert "falls back to the official-key counts" in capsys.readouterr().out
+    with pytest.raises(AttributeError):     # strict (a smoke run): the batch error itself
+        _alias_counts(config, table_dir, rows, ext_keys, pool_alias, pool, [broken, generated], 1, dict(record), True, False)
+    # a smoke run whose alias raised nothing: asserted
+    quiet = pd.DataFrame({"qidx": [0, 0], "pool_id": [1, 3]})       # rows without any alias effect
+    with pytest.raises(AssertionError):
+        _alias_counts(config, table_dir, quiet, ext_keys, pool_alias, pool, [pubchem, generated], 1, dict(record), True, False)
+    counts, _, _ = _alias_counts(config, table_dir, quiet, ext_keys, pool_alias, pool, [pubchem, generated], 1, dict(record), False, False)
+    assert counts.tolist() == [[0, 0, 0], [3, 1, 0]]
+
+
+def test_gated_smoke_asks_each_branch_to_assert_the_alias(tmp_path, monkeypatch):
+    from casmi.submission import gated
+    data = tmp_path / "data"
+    data.mkdir()
+    pd.DataFrame({"molecule_id": [f"m{i}" for i in range(4)]}).to_parquet(data / "test.parquet")
+    calls = []
+
+    def fake_branch(bundle, data_dir, out_dir, work_dir, kwargs, **_):
+        calls.append(kwargs)
+        out = Path(out_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        ids = [f"m{i}" for i in range(4)]
+        if kwargs.get("s_star_only"):
+            pd.DataFrame({"molecule_id": ids, "s_star": [1.0] * 4}).to_csv(out / "s_star.csv", index=False)
+            return {}
+        own = kwargs["molecules"]
+        pd.DataFrame({"molecule_id": ids, "smiles": ["CCO" if m in own else "C" for m in ids]}).to_csv(out / "submission.csv", index=False)
+        pd.DataFrame({"molecule_id": ids, "top1_library_sim": [1.0] * 4}).to_csv(out / "submission_diagnostics.csv", index=False)
+        return {}
+    monkeypatch.setattr(gated, "run_branch", fake_branch)
+    gated.run_gated(high_bundle=tmp_path, low_bundle=tmp_path, data_dir=data, out_dir=tmp_path / "out", work_dir=tmp_path / "w",
+                    smoke=4, popularity_alias={"key": "k", "sha256": "s"})
+    pre, branches = calls[0], calls[1:]
+    assert pre["popularity_alias"] == {"key": "k", "sha256": "s"}
+    assert len(branches) == 2 and all(c["popularity_alias"] == {"key": "k", "sha256": "s", "assert_active": True} for c in branches)
+    calls.clear()
+    gated.run_gated(high_bundle=tmp_path, low_bundle=tmp_path, data_dir=data, out_dir=tmp_path / "out2", work_dir=tmp_path / "w2", smoke=4)
+    assert all("popularity_alias" not in c for c in calls)
 
 
 def test_notebook_builder_embeds_the_alias_record_only_when_asked(tmp_path):

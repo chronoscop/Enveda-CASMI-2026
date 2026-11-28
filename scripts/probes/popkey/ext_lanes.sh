@@ -1,4 +1,6 @@
 #!/bin/bash
+# SUPERSEDED (2026-11-28 15:10 AZ): stopped when the coordinator relayed the registration's section 6.3 (separate alias-off / alias-on runs of the
+# reviewed code, final A first); kept as the record of what ran (the A smokes); the P2 runs are ext_chain_p2.sh
 # POPKEY deployment checks, part 2 (after ext_chain.sh's smokes and ext_A_e180): two lanes in parallel under one hold of the shared GPU
 # lock (each pipeline ~9 GB of GPU memory, 25-45 GB of RSS), 20 threads each (CPU budget 40), every run under the container-memory guard
 # (total_rss <= 105 GB). Lane A: final A's remaining external subsets. Lane B: final B's gated smoke (alias off, alias on without the

@@ -1,4 +1,6 @@
 #!/bin/bash
+# SUPERSEDED (2026-11-28 15:10 AZ): stopped when the coordinator relayed the registration's section 6.3 (separate alias-off / alias-on runs of the
+# reviewed code, final A first); kept as the record of what ran (the A smokes); the P2 runs are ext_chain_p2.sh
 # POPKEY deployment checks (2026-11-28): smoke timings (placeholder test, 20 molecules) and the external-set arms of final A and final B.
 # One pipeline at a time under the shared GPU lock (flock /tmp/casmi_gpu.lock) and the container-memory guard (total_rss <= 110 GB);
 # 36 threads (CPU budget 40). The arms come from one run each (casmi.submission.v3.run(popularity_alias=..., popularity_arms=True):
