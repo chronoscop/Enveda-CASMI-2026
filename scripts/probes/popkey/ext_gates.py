@@ -8,15 +8,18 @@ ext/A_on_<b> (alias on, with each row's alias key and counts in its candidate du
   2. equivalence gate: on every candidate row of every on-run dump, the counts the run used equal an offline recomputation with
      casmi.chem.popularity.lookup_with_alias (pool rows: the alias table joined by official key; PubChem rows: RDKit's standard key of the
      row's SMILES; generated rows: none) on the bundle's popularity table
-  3. PubChem key agreement: on the PubChem rows whose structure is one of the CV's PubChem structures (runs/probes/popkey/alias_pc.parquet,
-     by official key), the run-time key equals PubChem's own CID key for >= 99.99%
+  3. PubChem key agreement: on the PubChem rows that are one of the CV's PubChem records (the same official key and SMILES as a structure
+     of runs/pcx_20261014T172314Z, the CV's PubChem run on the bundle's block index; its CID key in runs/probes/popkey/alias_pc.parquet),
+     the run-time key equals PubChem's own CID key for >= 99.99% (also reported: the overlap by official key alone)
   4. G1 per batch: pi-hat and o_gen (raw and clipped) of A (the off run) and A' (the on run); a batch whose clipped |delta o_gen| > .25 stops
   5. the off run against the stored final A (runs/probes/final_pair/ext_rr.parquet rank_A): answer-rank differences, next to the in-run off
      arm against the off run (the re-run noise floor of this code); more than twice the floor and more than 5 stops
 
-    python -I scripts/probes/popkey/ext_gates.py
-Writes runs/probes/popkey/ext/raised.parquet, raised.json, then ext_gates.json; exit code 1 when a gate stops.
+    python -I scripts/probes/popkey/ext_gates.py [--batches e180,otherlight,othernp,r2] [--tag <suffix>]
+Writes runs/probes/popkey/ext/raised.parquet, raised.json, then ext_gates.json (with --tag: raised_<tag>.*, ext_gates_<tag>.json, for a
+check on part of the batches); exit code 1 when a gate stops.
 """
+import argparse
 import json
 from pathlib import Path
 import sys
@@ -46,6 +49,12 @@ def answer_rows(c, lab):
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--batches", default=",".join(BATCHES))
+    ap.add_argument("--tag", default="")
+    args = ap.parse_args()
+    batches = [b for b in args.batches.split(",") if b]
+    suffix = f"_{args.tag}" if args.tag else ""
     from casmi.chem.popularity import COLUMNS, SPLIT_COLUMNS, Popularity, lookup_with_alias, standard_keys
     from casmi.submission.v3 import find_popularity, find_popularity_split
     config = json.loads((BUNDLE / "casmi_bundle.json").read_text())
@@ -54,8 +63,13 @@ def main():
     names = (list(COLUMNS) + list(SPLIT_COLUMNS))[:table.lookup(["AAAAAAAAAAAAAA"]).shape[1]]
     alias_table = pd.read_parquet(ALIAS_DIR / "popularity_alias.parquet").set_index("official_key").alias_key
     lab = labels()
+    cvs = pd.read_parquet(ROOT / "runs/pcx_20261014T172314Z/structures.parquet", columns=["pc_id", "official_key", "output_smiles"])
+    cvs = cvs.merge(pd.read_parquet(C.OUT / "alias_pc.parquet", columns=["pc_id", "cid_key"]), on="pc_id")
+    cv_rec = cvs.drop_duplicates(["official_key", "output_smiles"]).set_index(["official_key", "output_smiles"]).cid_key
+    cv_key = cvs.drop_duplicates("official_key").set_index("official_key").cid_key
+    cvs = None
     rec, raised, stop = {"batches": {}}, [], []
-    for b in BATCHES:
+    for b in batches:
         on = EXT / f"A_on_{b}" / "candidate_dump"
         c = pd.read_parquet(on / "candidates.parquet")
         if "alias_key" not in c:
@@ -81,15 +95,18 @@ def main():
         r["alias_keys_equal"] = int((alias == c.alias_key.to_numpy(object)).sum())
         if r["equivalence_rows_equal"] != len(c):
             stop.append(f"{b}: equivalence gate {r['equivalence_rows_equal']:,} / {len(c):,} rows")
-        # 3. PubChem key agreement with the CV's stored CID keys
-        cv = pd.read_parquet(C.OUT / "alias_pc.parquet", columns=["official_key", "cid_key"]).drop_duplicates("official_key").set_index("official_key").cid_key
-        pk = c.official_key.to_numpy(object)[pc_rows]
-        known = cv.reindex(pk)
-        m = known.notna().to_numpy() & (known.fillna("").to_numpy(object) != "")
-        r["pubchem_rows_in_cv"] = int(m.sum())
-        r["pubchem_key_agreement"] = float((c.alias_key.to_numpy(object)[pc_rows][m] == known.to_numpy(object)[m]).mean()) if m.any() else None
-        if r["pubchem_key_agreement"] is not None and r["pubchem_key_agreement"] < 0.9999:
-            stop.append(f"{b}: PubChem key agreement {r['pubchem_key_agreement']:.5f}")
+        # 3. PubChem key agreement with the CV's stored CID keys: the same record (official key and SMILES), and by official key alone
+        run_key = c.alias_key.to_numpy(object)[pc_rows]
+        pk, ps = c.official_key.to_numpy(object)[pc_rows], c.smiles.to_numpy(object)[pc_rows]
+        for label, known in (("record", cv_rec.reindex(pd.MultiIndex.from_arrays([pk, ps]))), ("official_key", cv_key.reindex(pk))):
+            known = known.fillna("").to_numpy(object)
+            m = known != ""
+            r[f"pubchem_rows_in_cv_by_{label}"] = int(m.sum())
+            r[f"pubchem_key_agreement_by_{label}"] = float((run_key[m] == known[m]).mean()) if m.any() else None
+        r["pubchem_rows"] = int(len(pc_rows))
+        agree = r["pubchem_key_agreement_by_record"]
+        if agree is not None and agree < 0.9999:
+            stop.append(f"{b}: PubChem key agreement {agree:.5f} on {r['pubchem_rows_in_cv_by_record']:,} CV records")
         # 4. G1 per batch
         g = {}
         for arm, folder in (("A_off", EXT / f"A_off_{b}" / "candidate_dump"), ("A_on", on), ("A_on_inrun_off", EXT / f"A_on_{b}" / "candidate_dump_alias_off")):
@@ -104,14 +121,14 @@ def main():
         r["g1"] = g
         rec["batches"][b] = r
     lst = pd.concat(raised, ignore_index=True)
-    lst.to_parquet(EXT / "raised.parquet", index=False)
-    (EXT / "raised.json").write_text(json.dumps({"molecules": int(len(lst)), "by_batch": lst.batch.value_counts().to_dict(),
-                                                 "by_answer_source": {int(k): int(v) for k, v in lst.answer_source.value_counts().items()}}, indent=1))
+    lst.to_parquet(EXT / f"raised{suffix}.parquet", index=False)
+    (EXT / f"raised{suffix}.json").write_text(json.dumps({"molecules": int(len(lst)), "batches": batches, "by_batch": lst.batch.value_counts().to_dict(),
+                                                          "by_answer_source": {int(k): int(v) for k, v in lst.answer_source.value_counts().items()}}, indent=1))
     print(f"answer-raised list written ({len(lst)} molecules) before any rank is read", flush=True)
     # 5. the off run against the stored final A, and the re-run floor (after the list is on disk)
     stored = pd.read_parquet(ROOT / "runs/probes/final_pair/ext_rr.parquet").set_index("molecule_id").rank_A
     diffs = {}
-    for b in BATCHES:
+    for b in batches:
         def ranks(folder):
             c = pd.read_parquet(folder / "candidates.parquet", columns=["molecule_id", "official_key", "rank"])
             q = pd.read_parquet(folder / "queries.parquet", columns=["molecule_id"]).molecule_id.astype(str)
@@ -125,7 +142,8 @@ def main():
         stop.append(f"off run against stored final A: {total['off_vs_stored']} answer-rank differences, floor {total['inrun_off_vs_off_run']}")
     rec["off_vs_stored"] = {"batches": diffs, "total": total}
     rec["stop"] = stop
-    (C.OUT / "ext_gates.json").write_text(json.dumps(rec, indent=1, default=float))
+    rec["batches_read"] = batches
+    (C.OUT / f"ext_gates{suffix}.json").write_text(json.dumps(rec, indent=1, default=float))
     print(json.dumps({"stop": stop, "off_vs_stored": total, "raised": int(len(lst))}, indent=1))
     sys.exit(1 if stop else 0)
 
