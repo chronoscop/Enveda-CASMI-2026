@@ -1,9 +1,11 @@
 #!/usr/bin/env python
-"""POPKEY P2 gates on the external-set runs of final A (registration runs/probes/popkey/adoption_decisions.md sections 6.3 and 6.8), all
-before any on-arm reciprocal rank is read. Inputs, per batch b (v2 e180 / otherlight / othernp, R2; the scheduler ext_sched.py): ext/A_off_<b>
-(alias off, an independent run) and ext/A_on_<b> (alias on; its candidate_dump_alias_off is the same run's off arm on the same rows).
+"""POPKEY P2 gates on the external-set runs of final A (registration runs/probes/popkey/adoption_decisions.md sections 6.3, 6.8 and 6.9),
+all before any on-arm reciprocal rank is read. Inputs, per batch b (v2 e180 / otherlight / othernp, R2; the scheduler ext_sched.py): ext/A_off_<b>
+(alias off, an independent run) and ext/<on-name>_<b> (alias on; its candidate_dump_alias_off is the same run's official-key table on the
+same rows). 6.9 / appendix Q: the on runs of the revised code are ext/A_on69_<b> (the earlier ext/A_on_<b> are sealed: never read here).
 
-  0. provenance: every run's casmi package comes from one code snapshot whose src is the reviewed one (3b67cde)
+  0. provenance: the off runs' casmi package comes from one code snapshot whose src is the reviewed 3b67cde, the on runs' from one
+     snapshot whose src is the reviewed 6.9 commit (--on-src)
   1. the answer-raised list (6.8 M2): the molecules whose answer row (the label's official key) had a feature count raised by the alias --
      the seven columns the popularity features read (n_syn, n_pmid, vend_bio, vend, lit, db, screen) -- from the on run's row columns;
      the broad list (any of the eleven counts) reported with it; written first (ext/raised_<tag>.parquet, .json)
@@ -13,15 +15,18 @@ before any on-arm reciprocal rank is read. Inputs, per batch b (v2 e180 / otherl
   3. PubChem key agreement: on the PubChem rows that are one of the CV's PubChem records (the same official key and SMILES as a structure
      of runs/pcx_20261014T172314Z, the CV's PubChem run on the bundle's block index; its CID key in runs/probes/popkey/alias_pc.parquet),
      the run-time key equals PubChem's own CID key for >= 99.99% (also reported: the overlap by official key alone)
-  4. G1 per batch (6.8 M4): pi-hat and o_gen (raw and clipped) of the on arm and of the same run's off arm; a batch whose clipped
-     |delta o_gen| of that pair is > .25 stops; reported with it: the independent pair (on run - off run) and the off run's and the stored
-     run's (runs/z1_deploy_checks/r4, casmi22_exam) raw o_gen
+  4. identity gate (6.9, replacing the 6.8 |delta o_gen| > .25 line): the on arm's source-shift record (pi-hat, o_gen raw and clipped,
+     queries, generated rows shifted) equals the same run's official-key record bit for bit and is marked fixed, the run's alias record
+     holds no scoring fallback; in both dumps final - unshifted equals o_gen x shift_T on the batch's generated rows (within 1e-9) and 0
+     on every other row; reported with it: the off run's and the stored run's (runs/z1_deploy_checks/r4, casmi22_exam) raw o_gen, and,
+     as a disclosure, the earlier design's same-run differences (ext_gates_<old-tag>.json: othernp -.593, r2 -.015)
   5. the off run against the stored final A (runs/probes/final_pair/ext_rr.parquet rank_A): answer-rank differences next to the same
      run's off arm against the off run (the re-run floor of this code), more than twice the floor and more than 5 in a batch stops; and
      (6.8) the direction per batch: |mean RR(off run) - mean RR(stored)| <= max(2 x |mean RR(same-run off) - mean RR(off run)|, .002)
 
-    python -I scripts/probes/popkey/ext_gates.py [--batches e180,otherlight,othernp,r2] [--tag s68]
-Writes runs/probes/popkey/ext/raised_<tag>.parquet, raised_<tag>.json, then ext_gates_<tag>.json; exit code 1 when a gate stops.
+    python -I scripts/probes/popkey/ext_gates.py [--batches e180,otherlight,othernp,r2] [--tag s69] [--on-name A_on69] [--on-src a2557df]
+Writes runs/probes/popkey/ext/raised_<tag>.parquet, raised_<tag>.json (with the entries that differ from raised_<old-tag>), then
+ext_gates_<tag>.json; exit code 1 when a gate stops.
 """
 import argparse
 import json
@@ -41,7 +46,8 @@ STORED_DUMP = {"e180": ROOT / "runs/z1_deploy_checks/r4/e180/candidate_dump", "o
                "othernp": ROOT / "runs/z1_deploy_checks/r4/othernp/candidate_dump", "r2": ROOT / "runs/probes/casmi22_exam/runs/A/candidate_dump"}
 BUNDLE = ROOT / "outputs/bundles/casmi-v3-s3t17c-nn"
 ALIAS_DIR = ROOT / "outputs/datasets/casmi-popularity-alias"
-REVIEWED = "3b67cde"
+REVIEWED = "3b67cde"          # the off runs' src (6.3 / 6.8)
+REVIEWED_ON = "a2557df"       # the on runs' src (6.9 (b)); --on-src
 
 
 def labels():
@@ -65,11 +71,36 @@ def g1(folder):
     return {k: info.get(k) for k in ("pi_hat", "o_gen_raw", "o_gen", "queries", "queries_left_out")}
 
 
+IDENTITY = ("pi_hat", "o_gen_raw", "o_gen", "queries", "generated_rows_shifted")
+
+
+def offset_check(folder):
+    """final - unshifted of a dump against its source-shift record: o_gen x shift_T on the batch's generated rows, 0 on every other row."""
+    folder = Path(folder)
+    info = json.loads((folder / "dump.json").read_text()).get("source_shift") or {}
+    c = pd.read_parquet(folder / "candidates.parquet", columns=["qidx", "source", "unshifted", "final"])
+    q = pd.read_parquet(folder / "queries.parquet", columns=["qidx", "s_star"])
+    thr = info.get("batch_s_star_below")
+    members = q.qidx if thr is None else q.qidx[~(q.s_star.to_numpy(np.float64) >= thr)]
+    gen = (c.source.to_numpy() == 2) & c.qidx.isin(set(members)).to_numpy()
+    shifted = info.get("pi_hat") is not None and "note" not in info
+    step = float(info["o_gen"]) * float(info.get("shift_T", info["T"])) if shifted else 0.0
+    d = c.final.to_numpy(np.float64) - c.unshifted.to_numpy(np.float64)
+    err_gen = float(np.abs(d[gen] - step).max()) if gen.any() else 0.0
+    other_nonzero = int((d[~gen] != 0).sum())
+    return {"generated_batch_rows": int(gen.sum()), "step": step, "max_abs_error_generated": err_gen, "other_rows_nonzero": other_nonzero,
+            "rows": int(len(c)), "passes": bool(err_gen <= 1e-9 and other_nonzero == 0 and (not shifted or int(gen.sum()) == info.get("generated_rows_shifted")))}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--batches", default=",".join(BATCHES))
-    ap.add_argument("--tag", default="s68")
+    ap.add_argument("--tag", default="s69")
+    ap.add_argument("--on-name", default="A_on69", help="run name prefix of the alias-on runs (6.9; the A_on_<b> of 6.8 are sealed)")
+    ap.add_argument("--on-src", default=REVIEWED_ON, help="the reviewed src commit of the on runs' snapshot")
+    ap.add_argument("--old-tag", default="s68", help="the earlier gates: the answer-raised list compared, the G1 differences disclosed")
     args = ap.parse_args()
+    on_name = args.on_name
     batches = [b for b in args.batches.split(",") if b]
     suffix = f"_{args.tag}" if args.tag else ""
     from casmi.chem.popularity import COLUMNS, SPLIT_COLUMNS, Popularity, lookup_with_alias, standard_keys
@@ -88,26 +119,32 @@ def main():
     cv_key = cvs.drop_duplicates("official_key").set_index("official_key").cid_key
     cvs = None
     rec, raised, stop = {"feature_columns": feat, "batches": {}}, [], []
+    old_file = C.OUT / f"ext_gates_{args.old_tag}.json"
+    old_gates = json.loads(old_file.read_text()) if old_file.is_file() else {}
+    disclosure = {}
     # 0. provenance
-    snapshots = set()
-    for b in batches:
-        for name in (f"A_off_{b}", f"A_on_{b}"):
-            run = json.loads((EXT / f"run_{name}.json").read_text())
+    rec["provenance"] = {}
+    for arm, prefix, reviewed in (("off", "A_off", REVIEWED), ("on", on_name, args.on_src)):
+        snapshots = set()
+        for b in batches:
+            run = json.loads((EXT / f"run_{prefix}_{b}.json").read_text())
             snapshots.add(str(Path(run["casmi"]).resolve().parents[2]))
-    commit_files = [Path(s) / "COMMIT" for s in sorted(snapshots)]
-    rec["provenance"] = {"code": sorted(snapshots), "commit": [f.read_text().strip() if f.is_file() else None for f in commit_files]}
-    if len(snapshots) != 1 or not all(f.is_file() and f"src identical to {REVIEWED}: yes" in f.read_text() for f in commit_files):
-        stop.append(f"provenance: the runs' casmi packages are not one snapshot of the reviewed src ({REVIEWED}): {rec['provenance']}")
+        commit_files = [Path(s) / "COMMIT" for s in sorted(snapshots)]
+        rec["provenance"][arm] = {"code": sorted(snapshots), "commit": [f.read_text().strip() if f.is_file() else None for f in commit_files],
+                                  "reviewed_src": reviewed}
+        if len(snapshots) != 1 or not all(f.is_file() and f"src identical to {reviewed}: yes" in f.read_text() for f in commit_files):
+            stop.append(f"provenance: the {arm} runs' casmi packages are not one snapshot of the reviewed src ({reviewed}): {rec['provenance'][arm]}")
     for b in batches:
-        on = EXT / f"A_on_{b}" / "candidate_dump"
+        on = EXT / f"{on_name}_{b}" / "candidate_dump"
         c = pd.read_parquet(on / "candidates.parquet")
         if "alias_key" not in c:
             raise SystemExit(f"{on}: no alias columns (an on run of the revised code is needed)")
-        manifest = json.loads((EXT / f"A_on_{b}" / "submission_manifest.json").read_text())
+        manifest = json.loads((EXT / f"{on_name}_{b}" / "submission_manifest.json").read_text())
         alias_rec = manifest.get("popularity_alias") or {}
         r = {"rows": int(len(c)), "alias_record": {k: v for k, v in alias_rec.items() if k not in ("dir", "sha256")}}
-        if "error" in alias_rec or not alias_rec:
-            stop.append(f"{b}: the on run's alias record has an error or is missing: {alias_rec.get('error')}")
+        if "error" in alias_rec or "scoring_error" in alias_rec or not alias_rec:
+            stop.append(f"{b}: the on run's alias record has an error or a fallback or is missing: "
+                        f"{alias_rec.get('error') or alias_rec.get('scoring_error')}")
         # 1. answer rows raised by the alias (row columns only; no rank is read here)
         a = answer_rows(c, lab)
         up7 = (a[[f"popularity_{n}" for n in feat]].to_numpy() != a[[f"official_{n}" for n in feat]].to_numpy()).any(axis=1)
@@ -141,28 +178,48 @@ def main():
         agree = r["pubchem_key_agreement_by_record"]
         if agree is not None and agree < 0.9999:
             stop.append(f"{b}: PubChem key agreement {agree:.5f} on {r['pubchem_rows_in_cv_by_record']:,} CV records")
-        # 4. G1 per batch: the same-run pair decides; the independent pair and the stored run's raw o_gen reported
-        g = {"A_on": g1(on), "A_on_same_run_off": g1(EXT / f"A_on_{b}" / "candidate_dump_alias_off"), "A_off_run": g1(EXT / f"A_off_{b}" / "candidate_dump"),
-             "stored": g1(STORED_DUMP[b])}
+        # 4. identity gate (6.9): the on arm carries the same run's official-key estimate bit for bit, and both dumps its offset
+        same_folder = EXT / f"{on_name}_{b}" / "candidate_dump_alias_off"
+        rec_on = json.loads((on / "dump.json").read_text()).get("source_shift") or {}
+        rec_off = json.loads((same_folder / "dump.json").read_text()).get("source_shift") or {}
+        ident = {k: rec_on.get(k) == rec_off.get(k) and rec_on.get(k) is not None for k in IDENTITY}
+        g = {"A_on": g1(on), "A_on_same_run_off": g1(same_folder), "A_off_run": g1(EXT / f"A_off_{b}" / "candidate_dump"),
+             "stored": g1(STORED_DUMP[b]), "identity": ident, "on_record_fixed": rec_on.get("fixed") is True,
+             "on_record_generated_rows_shifted": rec_on.get("generated_rows_shifted"), "offsets": {"A_on": offset_check(on),
+                                                                                                 "A_on_same_run_off": offset_check(same_folder)}}
 
         def delta(x, y, k):
             return None if g[x][k] is None or g[y][k] is None else float(g[x][k] - g[y][k])
         g["same_run_delta_o_gen_clipped"] = delta("A_on", "A_on_same_run_off", "o_gen")
         g["same_run_delta_o_gen_raw"] = delta("A_on", "A_on_same_run_off", "o_gen_raw")
-        g["independent_delta_o_gen_clipped"] = delta("A_on", "A_off_run", "o_gen")
-        g["independent_delta_o_gen_raw"] = delta("A_on", "A_off_run", "o_gen_raw")
+        g["same_run_off_minus_off_run_o_gen_raw"] = delta("A_on_same_run_off", "A_off_run", "o_gen_raw")
         g["off_run_minus_stored_o_gen_raw"] = delta("A_off_run", "stored", "o_gen_raw")
-        d = g["same_run_delta_o_gen_clipped"]
-        if d is not None and abs(d) > 0.25:
-            stop.append(f"{b}: same-run |delta o_gen| {abs(d):.3f} > .25")
+        if not all(ident.values()) or not g["on_record_fixed"]:
+            stop.append(f"{b}: identity gate, the on arm's source-shift record is not the same run's official-key record "
+                        f"({ {k: v for k, v in ident.items() if not v} }, fixed {g['on_record_fixed']})")
+        for arm, chk in g["offsets"].items():
+            if not chk["passes"]:
+                stop.append(f"{b}: identity gate, {arm} final - unshifted is not o_gen x shift_T on the batch's generated rows only: {chk}")
+        old_g1 = old_gates.get("batches", {}).get(b, {}).get("g1", {})
+        disclosure[b] = {k: old_g1.get(k) for k in ("same_run_delta_o_gen_clipped", "same_run_delta_o_gen_raw")}
         r["g1"] = g
         rec["batches"][b] = r
+    rec["disclosure_earlier_design"] = {"gates": str(old_file.name), "same_run_delta_o_gen": disclosure}
     lst = pd.concat(raised, ignore_index=True)
     lst.to_parquet(EXT / f"raised{suffix}.parquet", index=False)
+    compare = {}
+    old_list = EXT / f"raised_{args.old_tag}.parquet"
+    if old_list.is_file():   # 6.9: the list of the rerun batches against the earlier one (22 by the feature columns)
+        prev = pd.read_parquet(old_list)
+        for col in ("raised_features", "raised_any"):
+            now_ids, prev_ids = set(lst.molecule_id[lst[col]].astype(str)), set(prev.molecule_id[prev[col]].astype(str))
+            compare[col] = {"now": len(now_ids), "earlier": len(prev_ids), "added": sorted(now_ids - prev_ids), "dropped": sorted(prev_ids - now_ids)}
     (EXT / f"raised{suffix}.json").write_text(json.dumps({
         "molecules_raised_features": int(lst.raised_features.sum()), "molecules_raised_any": int(lst.raised_any.sum()), "feature_columns": feat,
         "batches": batches, "by_batch_features": lst[lst.raised_features].batch.value_counts().to_dict(),
-        "by_answer_source_features": {int(k): int(v) for k, v in lst[lst.raised_features].answer_source.value_counts().items()}}, indent=1))
+        "by_answer_source_features": {int(k): int(v) for k, v in lst[lst.raised_features].answer_source.value_counts().items()},
+        f"against_{args.old_tag}": compare}, indent=1))
+    rec["raised_against_earlier"] = compare
     print(f"answer-raised list written ({int(lst.raised_features.sum())} molecules by the feature columns, {int(lst.raised_any.sum())} by any count) "
           "before any on-arm rank is read", flush=True)
     # 5. the off run against the stored final A: counts and direction, the same-run off arm as the floor (after the list is on disk)
@@ -174,7 +231,7 @@ def main():
             q = pd.read_parquet(folder / "queries.parquet", columns=["molecule_id"]).molecule_id.astype(str)
             return answer_rows(c, lab).set_index("molecule_id")["rank"].reindex(q).fillna(0)
         off = ranks(EXT / f"A_off_{b}" / "candidate_dump")
-        same = ranks(EXT / f"A_on_{b}" / "candidate_dump_alias_off").reindex(off.index)
+        same = ranks(EXT / f"{on_name}_{b}" / "candidate_dump_alias_off").reindex(off.index)
         st = stored.reindex(off.index).fillna(0)
         floor_mean = float(abs(rr(same).mean() - rr(off).mean()))
         direction = float(rr(off).mean() - rr(st).mean())
@@ -189,6 +246,15 @@ def main():
                         f"floor {diffs[b]['same_run_off_vs_off_run_rank_differences']}")
     total = {k: sum(v[k] for v in diffs.values()) for k in ("off_vs_stored_rank_differences", "same_run_off_vs_off_run_rank_differences")}
     rec["off_vs_stored"] = {"batches": diffs, "total": total}
+    times = {}   # P3 (6.9: re-measured): the on run's wall time against the off run's, same machine and lane settings (information)
+    for b in batches:
+        t_on = json.loads((EXT / f"{on_name}_{b}" / "submission_manifest.json").read_text())["timings"]
+        t_off = json.loads((EXT / f"A_off_{b}" / "submission_manifest.json").read_text())["timings"]
+        times[b] = {k: [t_on.get(k), t_off.get(k)] for k in ("m3_seconds", "total_seconds")}
+        times[b]["total_ratio"] = round(t_on["total_seconds"] / t_off["total_seconds"], 3)
+    on_total, off_total = (sum(times[b]["total_seconds"][i] for b in batches) for i in (0, 1))
+    rec["runtime_p3"] = {"batches": times, "total_ratio": round(on_total / off_total, 3),
+                         "note": "the on runs also write the official-key dump (arms); deployment does not"}
     rec["stop"] = stop
     rec["batches_read"] = batches
     (C.OUT / f"ext_gates{suffix}.json").write_text(json.dumps(rec, indent=1, default=float))

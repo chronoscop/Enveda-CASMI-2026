@@ -12,9 +12,11 @@ Safety: total_rss above kill_gb kills the youngest run (requeued once); scripts/
 Samples every 15 s (logs/ext_sched_samples.jsonl): total_rss, GPU in use, each run's tree USS and GPU memory, the container's cores
 (cpuacct.usage).
 
-    CODE=<snapshot> python scripts/probes/popkey/ext_sched.py
-Writes runs/probes/popkey/logs/ext_sched.log, ext_sched_samples.jsonl, ext_sched.json.
+    CODE=<snapshot> python scripts/probes/popkey/ext_sched.py [--arms off,on] [--on-name A_on] [--tag ""] [--gates old|none]
+Writes runs/probes/popkey/logs/ext_sched<_tag>.log, ext_sched<_tag>_samples.jsonl, ext_sched<_tag>.json. Registration 6.9 / appendix Q (the
+four alias-on runs of the revised code): --arms on --on-name A_on69 --tag s69 --gates none (ext_post_s69.sh runs the gates after it).
 """
+import argparse
 import json
 import os
 from pathlib import Path
@@ -38,10 +40,13 @@ DEFAULTS = {"max_lanes": 2, "gpu_budget_gb": 22.0, "gpu_prior_gb": 10.0, "mem_bu
             "cpus": 56, "max_threads": 28}
 
 
+LOGS = {"log": P / "logs/ext_sched.log", "samples": P / "logs/ext_sched_samples.jsonl", "state": P / "logs/ext_sched.json"}
+
+
 def log(*a):
     line = time.strftime("%H:%M:%S") + " " + " ".join(str(x) for x in a)
     print(line, flush=True)
-    with open(P / "logs/ext_sched.log", "a") as f:
+    with open(LOGS["log"], "a") as f:
         f.write(line + "\n")
 
 
@@ -105,11 +110,23 @@ def kill_tree(pid):
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--arms", default="off,on", help="which arms to run (6.9: on)")
+    ap.add_argument("--on-name", default="A_on", help="run name prefix of the alias-on runs (6.9: A_on69; the earlier on runs are sealed)")
+    ap.add_argument("--tag", default="", help="suffix of the scheduler's log, samples and state files")
+    ap.add_argument("--gates", default="old", choices=("old", "none"), help="old: the untagged pre-6.8 gates after the runs (superseded)")
+    args = ap.parse_args()
+    if args.tag:
+        LOGS.update(log=P / f"logs/ext_sched_{args.tag}.log", samples=P / f"logs/ext_sched_{args.tag}_samples.jsonl",
+                    state=P / f"logs/ext_sched_{args.tag}.json")
+    arms = [a for a in args.arms.split(",") if a]
+    if not arms or set(arms) - {"off", "on"}:
+        raise SystemExit(f"--arms {args.arms}: off and / or on")
     code = os.environ["CODE"]
     env = {**os.environ, "CASMI_ARTIFACTS_DIR": str(ROOT / "artifacts"), "CASMI_DATA_DIR": str(ROOT / "data/raw"),
            "CASMI_RUNS_DIR": str(ROOT / "runs"), "CASMI_GPU_WORKERS": "4", "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
            "PYTHONPATH": f"{code}/src", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}
-    queue = [(f"A_{arm}_{b}", b, arm) for b in ORDER for arm in ("off", "on")]
+    queue = [((f"{args.on_name}_{b}" if arm == "on" else f"A_{arm}_{b}"), b, arm) for b in ORDER for arm in ("off", "on") if arm in arms]
     running, done, failed, tries, seen_gpu = {}, [], [], {}, {}
     started = time.monotonic()
     t_cpu, c_cpu = time.monotonic(), cpu_ns()
@@ -155,7 +172,7 @@ def main():
             r["uss_peak"], r["gpu_peak"] = max(r["uss_peak"], uss), max(r["gpu_peak"], g)
             seen_gpu[r["batch"]] = max(seen_gpu.get(r["batch"], 0.0), r["gpu_peak"])
             per[name] = {"uss_gb": round(uss, 1), "gpu_gb": round(g, 2), "min": round((now - r["t0"]) / 60, 1)}
-        with open(P / "logs/ext_sched_samples.jsonl", "a") as f:
+        with open(LOGS["samples"], "a") as f:
             f.write(json.dumps({"t": time.strftime("%H:%M:%S"), "elapsed_min": round((now - started) / 60, 1), "total_rss_gb": round(rss_total, 1),
                                 "gpu_used_gb": round(gpu_total, 2), "cores": round(cores, 1), "runs": per}) + "\n")
         if rss_total > ctl["kill_gb"] and len(running) > 1:   # memory safety: the youngest run goes (requeued once)
@@ -191,7 +208,7 @@ def main():
             log(f"{name} launched ({threads} threads; planned RSS {mem_need:.0f} GB, GPU {gpu_need:.0f} GB; running {sorted(running)})")
         elapsed = (time.monotonic() - started) / 60
         mol_done = sum(d["molecules"] for d in done)
-        (P / "logs/ext_sched.json").write_text(json.dumps(
+        LOGS["state"].write_text(json.dumps(
             {"elapsed_min": round(elapsed, 1), "control": ctl, "running": {n: {k: (round(v, 2) if isinstance(v, float) else v) for k, v in r.items()
                                                                               if k not in ("proc",)} for n, r in running.items()},
              "queue": [q[0] for q in queue], "done": done, "failed": failed, "molecule_runs_done": mol_done,
@@ -202,6 +219,8 @@ def main():
     log(f"all runs finished: {len(done)} done, {len(gave_up)} given up")
     if gave_up:
         raise SystemExit(1)
+    if args.gates == "none":
+        return
     rc = subprocess.run([PY, "-I", f"{code}/scripts/probes/popkey/ext_gates.py"], cwd=str(ROOT), env=env,
                         stdout=open(P / "logs/ext_gates.log", "w"), stderr=subprocess.STDOUT).returncode
     log(f"ext_gates.py exit {rc} (runs/probes/popkey/ext_gates.json); ext_read.py waits for the reviewer")

@@ -1,10 +1,10 @@
 #!/usr/bin/env python
-"""POPKEY P2 reading (registration runs/probes/popkey/adoption_decisions.md sections 6.3 and 6.8): final A with the popularity alias off and
-on, external set v2 (800) + R2 (392), no answer masking, after ext_gates.py (which writes the answer-raised list before any on-arm rank is
-read; this script refuses to run without it or when a gate stopped).
+"""POPKEY P2 reading (registration runs/probes/popkey/adoption_decisions.md sections 6.3, 6.8 and 6.9): final A with the popularity alias
+off and on, external set v2 (800) + R2 (392), no answer masking, after ext_gates.py (which writes the answer-raised list before any on-arm
+rank is read; this script refuses to run without it or when a gate stopped).
 
-Runs (ext_sched.py; one code snapshot, bundle and session): ext/A_on_<batch> (alias on; its candidate_dump_alias_off is the same run's off
-arm on the same rows) and ext/A_off_<batch> (alias off, an independent run). Per molecule: the answer = the row whose official key is the
+Runs (ext_sched.py): ext/<on-name>_<batch> (alias on; its candidate_dump_alias_off is the same run's official-key table on the same rows;
+6.9: A_on69, the revised code, the earlier A_on_<batch> sealed) and ext/A_off_<batch> (alias off, an independent run). Per molecule: the answer = the row whose official key is the
 label's (ext_v2 labels.parquet, casmi22_exam rr.parquet), rank = the dump's own rank, RR@25.
 Pairs (6.8 M3): the main pair is on - same-run off (it decides the lines and rr_A_pk); on - independent off run is reported with it.
 Lines: not-hurt -- A' - A mean >= -.002, the class-1-like subset (s* >= .8, the stored pre-pass) >= -.005, e180 / np_like / other / R2
@@ -12,9 +12,9 @@ reported; mechanism -- with >= 15 listed molecules (the feature-column list), th
 (< 15 listed: "not applicable, to the main session", not a failure); consistency (6.8) -- |mean RR(independent off) - mean RR(same-run
 off)| <= .003. Molecule bootstrap (2,000, seed 0) for every mean.
 
-    python -I scripts/probes/popkey/ext_read.py [--tag s68]
-Writes runs/probes/popkey/ext_read_<tag>.json and ext_rr_alias.parquet (molecule_id, set, subset, high, rr_A_on / rr_A_same_run_off /
-rr_A_off_run, rr_A_pk = the stored final A's RR plus the same-run alias effect, for world.py / FINAL-REVIEW's add.py).
+    python -I scripts/probes/popkey/ext_read.py [--tag s69] [--on-name A_on69]
+Writes runs/probes/popkey/ext_read_<tag>.json and ext_rr_alias_<tag>.parquet (molecule_id, set, subset, high, rr_A_on / rr_A_same_run_off /
+rr_A_off_run, rr_A_pk = the stored final A's RR plus the same-run alias effect, for world.py --ext / FINAL-REVIEW's add.py).
 """
 import argparse
 import json
@@ -54,7 +54,8 @@ def boot(d, reps=2000, seed=0):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tag", default="s68")
+    ap.add_argument("--tag", default="s69")
+    ap.add_argument("--on-name", default="A_on69", help="run name prefix of the alias-on runs (6.9; the A_on_<batch> of 6.8 are sealed)")
     args = ap.parse_args()
     suffix = f"_{args.tag}" if args.tag else ""
     gates = json.loads((P / f"ext_gates{suffix}.json").read_text())
@@ -69,7 +70,8 @@ def main():
     stored = pd.read_parquet(ROOT / "runs/probes/final_pair/ext_rr.parquet").set_index("molecule_id")
     frame = stored[["set", "subset", "high", "s_star", "rr_A"]].copy()
     frame["population"] = pd.concat([ext_lab.population, r2_lab.population]).reindex(frame.index).to_numpy(object)
-    for arm, folder in (("on", "A_on_{}/candidate_dump"), ("same_run_off", "A_on_{}/candidate_dump_alias_off"), ("off_run", "A_off_{}/candidate_dump")):
+    for arm, folder in (("on", args.on_name + "_{}/candidate_dump"), ("same_run_off", args.on_name + "_{}/candidate_dump_alias_off"),
+                        ("off_run", "A_off_{}/candidate_dump")):
         s = pd.concat([answer_rr(EXT / folder.format(b), labels) for b in BATCHES])
         if s.index.duplicated().any():
             raise SystemExit(f"{arm}: a molecule in two batches")
@@ -112,8 +114,8 @@ def main():
         mechanism = f"not applicable ({n_listed} listed < 15): to the main session"
     lines["passes"] = all(v for v in lines.values() if isinstance(v, bool))
     frame["rr_A_pk"] = np.clip(frame.rr_A.to_numpy() + (frame.rr_A_on - frame.rr_A_same_run_off).to_numpy(), 0.0, 1.0)
-    frame.reset_index().to_parquet(P / "ext_rr_alias.parquet", index=False)
-    rec = {"pairs": out, "lines": lines, "mechanism": mechanism, "listed": n_listed, "gates_tag": args.tag,
+    frame.reset_index().to_parquet(P / f"ext_rr_alias{suffix}.parquet", index=False)
+    rec = {"pairs": out, "lines": lines, "mechanism": mechanism, "listed": n_listed, "gates_tag": args.tag, "on_name": args.on_name,
            "gates": {k: gates[k] for k in ("off_vs_stored", "provenance")}}
     (P / f"ext_read{suffix}.json").write_text(json.dumps(rec, indent=1, default=float))
     for g in ("all", "ext e180", "ext np_like", "ext other", "r2", "class-1-like (s* >= 0.8)", listed, "not listed"):
