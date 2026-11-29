@@ -205,6 +205,9 @@ class SourceShift:
                                                               "weights": [float(w) for w in estimate["weights"]]}
         self.shift_T = None if shift_T is None else float(shift_T)
         self.info = None
+        # POPKEY (registration 6.9 (b)): None, or another arm's record of the same batch; apply() then adds that record's offsets and
+        # estimates nothing (the popularity alias arm takes the source shift estimated on the official-key counts)
+        self.fixed = None
 
     @classmethod
     def from_directory(cls, directory, formula="original", lam=1.0, clip=DEFAULT_CLIP):
@@ -278,7 +281,8 @@ class SourceShift:
         """Estimate pi-hat over the batch (batch(): every query, or those below s_star_below) from `score`, compute the offsets and shift
         the batch's generated (and, two_level, PubChem-only) rows: the adjusted scores (aligned with the inputs) and the record (also kept
         in .info). target: another score of the same rows to shift instead (the full ranking score when the estimator reads a subset of
-        the ranker groups), in units of shift_T. An empty batch or a non-finite offset leaves the scores as they are."""
+        the ranker groups), in units of shift_T. An empty batch or a non-finite offset leaves the scores as they are. With .fixed set
+        (another arm's record of this batch), nothing is estimated: that record's offsets are added (_apply_fixed)."""
         qidx, source, score = np.asarray(qidx), np.asarray(source), np.asarray(score, np.float64)
         T_shift = self.T if target is None else (self.shift_T if self.shift_T is not None else self.T)
         if target is not None:
@@ -287,7 +291,9 @@ class SourceShift:
             score_read = score
         members = self.batch(queries)
         rows = None if self.s_star_below is None else np.isin(qidx, members.qidx.to_numpy())
-        sub = (lambda x: x) if rows is None else (lambda x: None if x is None else np.asarray(x)[rows])   # noqa: E731
+        if self.fixed is not None:
+            return self._apply_fixed(qidx, source, score, members, rows, T_shift, target is not None)
+        sub =(lambda x: x) if rows is None else (lambda x: None if x is None else np.asarray(x)[rows])   # noqa: E731
         feats, missing = self.features(sub(qidx), sub(source), sub(score_read), members, sub(veto))
         info = {"formula": self.formula, "lambda": self.lam, "clip": list(clip_bounds(self.formula, self.clip)), "T": self.T,
                 "queries": int(len(feats)), "queries_without_rows": int(len(missing))}
@@ -311,3 +317,24 @@ class SourceShift:
         info["generated_rows_shifted"] = int(in_batch.sum())
         self.info = info
         return self.adjust(score, source, o["o_gen"], o["o_pc"], rows, T_shift), info
+
+    def _apply_fixed(self, qidx, source, score, members, rows, T_shift, has_target):
+        """apply() with .fixed, the record of another arm of the same batch and rows (POPKEY, registration 6.9 (b): the popularity alias
+        arm takes the source shift estimated on the official-key counts): that record's offsets on these scores, its pi-hat and o_gen in
+        this arm's record (a copy marked "fixed"); nothing is estimated. The batch must be the same: its queries with rows, the score
+        the offset goes onto (shift_T) and, when shifted, its generated rows; otherwise AssertionError."""
+        info = {**self.fixed, "fixed": True}
+        listed = np.unique(qidx if rows is None else qidx[rows])
+        n = int(np.isin(listed, members.qidx.to_numpy()).sum())
+        if n != info.get("queries") or ("shift_T" in info) != has_target or (has_target and info["shift_T"] != T_shift):
+            raise AssertionError(f"fixed source shift: this batch ({n} queries with rows, target {has_target}, T {T_shift}) is not the "
+                                 f"fixed record's ({info.get('queries')} queries, shift_T {info.get('shift_T')})")
+        if info.get("pi_hat") is None or "note" in info:   # that arm left its scores as they were (no batch, or no finite offset)
+            self.info = info
+            return score, info
+        in_batch = (source == GENERATED) if rows is None else (source == GENERATED) & rows
+        if int(in_batch.sum()) != info.get("generated_rows_shifted"):
+            raise AssertionError(f"fixed source shift: {int(in_batch.sum())} generated rows in this batch, "
+                                 f"{info.get('generated_rows_shifted')} in the fixed record")
+        self.info = info
+        return self.adjust(score, source, info["o_gen"], info.get("o_pc", 0.0), rows, T_shift), info

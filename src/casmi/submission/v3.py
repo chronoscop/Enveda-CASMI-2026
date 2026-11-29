@@ -316,6 +316,39 @@ def _alias_counts(config, popularity_dir, candidates, ext_keys, pool_alias, pool
         return _popularity_counts(config, popularity_dir, candidates, ext_keys), None, None
 
 
+def alias_scoring(score_lists, popularity, popularity_official, shift, dump, arms, info=None, strict=False):
+    """POPKEY scoring (registration 6.9 (b)). score_lists(popularity, dump, shift, popularity_official=None, dump_official=None)
+    -> (lists, feature table) is one m3_orders call over the batch's candidate rows. With the official-key counts
+    (popularity_official) and the bundle's source shift (or the research arms), that call scores one feature table twice, first with
+    its popularity columns from the official-key counts: the source shift's estimate (pi-hat, o_gen) reads that score alone and the
+    alias table gets the same offsets (m3_orders, SourceShift.fixed); the alias reaches the popularity features only. Deployment and
+    the research arms take this same path; the arms also keep the official-key table's dump. Without a source shift and without the
+    arms, or without the official-key counts (the option off, or the counts' own fallback), it is one pass, as before. Any error in
+    the two-table pass falls back to the official-key counts in one pass (the production path), printed and recorded in
+    info["scoring_error"]; with strict (a smoke run) or the arms (research) the error is raised.
+    Returns (lists, feature table, (feature table, dump) of the official-key table for the arms, or None)."""
+    if popularity_official is None or (shift is None and not arms):
+        lists, features = score_lists(popularity, dump, shift)
+        return lists, features, None
+    dump_official = {} if arms else None
+    try:
+        lists, features = score_lists(popularity, dump, shift, popularity_official, dump_official)
+    except Exception as error:
+        if strict or arms:
+            raise
+        print(f"Popularity alias: the two-table pass failed ({error!r}); this run falls back to the official-key counts in one pass",
+              flush=True)
+        if info is not None:
+            info["scoring_error"] = repr(error)
+        if shift is not None:
+            shift.fixed = shift.info = None
+        if dump is not None:
+            dump.clear()
+        lists, features = score_lists(popularity_official, dump, shift)
+        return lists, features, None
+    return lists, features, ((features, dump_official) if arms else None)
+
+
 def m2_logits(bundle, m2_config, test, curated):
     """Per-spectrum M2 logits of the test spectra (compute_device, float32): binned features + MLP
     (models/features.py), or peak tokens + transformer (models/transformer.py, M5) with the run's peak cap and floor."""
@@ -608,10 +641,14 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     candidate's PubChem counts become the element-wise max of its official key's and its alias key's. Load-time checks are hard
     (SHA256, rows, every key in the bundle's pool: load_popularity_alias); the batch's alias computation falls back to the official-key
     counts on any error (printed), except in a smoke run, which also asserts that the pool rows with an alias, the batch's PubChem
-    rows whose alias differs from their official key and the candidate rows whose counts the alias raised are all > 0. With
+    rows whose alias differs from their official key and the candidate rows whose counts the alias raised are all > 0. With the
+    bundle's source shift, the batch's estimate (pi-hat, o_gen) comes from the official-key counts (registration 6.9 (b),
+    alias_scoring): the same feature table is scored once more with its popularity columns from those counts for the estimate, and
+    the alias table gets the same offsets, so the alias reaches the popularity features only (an error there falls back to the
+    official-key counts in one pass, printed; a smoke run raises it). A bundle without a source shift scores once. With
     dump_candidates the dump gets each row's alias key and counts. popularity_arms (research only, needs popularity_alias and
-    dump_candidates): the rankers also score the same candidate rows with the official-key counts (a second source shift on the same
-    batch), written to out_dir/candidate_dump_alias_off; the submission files are the alias run's."""
+    dump_candidates): the official-key table of the same candidate rows is written to out_dir/candidate_dump_alias_off; the
+    submission files are the alias run's."""
     import numba
     if popularity_arms and not (popularity_alias and dump_candidates):
         raise ValueError("popularity_arms needs popularity_alias and dump_candidates")
@@ -907,10 +944,10 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                 ext_keys = np.concatenate([pool.official_key.to_numpy(dtype=object)] + [e.official_key.to_numpy(dtype=object) for e in extra])
                 if alias_dir is None:
                     popularity = _popularity_counts(config, popularity_dir, merged, ext_keys)
-                else:   # POPKEY: the max of the official key's and the alias key's counts (popularity_arms: both)
+                else:   # POPKEY: the max of the official key's and the alias key's counts (and the official-key counts alone)
                     popularity, popularity_off, alias_rows = _alias_counts(config, popularity_dir, merged, ext_keys, pool_alias, pool, extra,
                                                                            threads or available_cpus(), alias_info, alias_assert, dump is not None)
-                    if not popularity_arms:
+                    if not (popularity_arms or shift is not None):   # kept for the research arm and for the batch's source shift (6.9 (b))
                         popularity_off = None
                 timings["popularity_seconds"] = round(time.monotonic() - t_pop, 1)
             fragments = None
@@ -959,7 +996,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                 tbx.set_keys(np.concatenate([pool.official_key.to_numpy(dtype=object)] + [e.official_key.to_numpy(dtype=object) for e in extra]))
             reference = reference_candidate_evidence(tables[1], merged) if use_reference else None
 
-            def score_lists(popularity_, dump_, shift_):
+            def score_lists(popularity_, dump_, shift_, popularity_official=None, dump_official=None):
                 return m3_orders(booster, config["m3"]["features"], queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp,
                                  forward, forward2, popularity_, fragments, reference,
                                  x3=config["m3"].get("x3", False), forward3=forward3, family=family,
@@ -968,20 +1005,16 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                                  veto=config["m3"].get("posthoc_veto", 0.0), prior=prior, analyticon=analyticon, dump=dump_,
                                  **({"m2_alt": c_scores, "alt_groups": alt_groups} if c_scores is not None else {}),
                                  **({"source_shift": shift_} if shift_ is not None else {}),
-                                 **({"tbx_em": tbx} if tbx is not None else {}))
-            orders, m3_features = score_lists(popularity, dump, shift)
-            if popularity_off is not None:   # research (popularity_arms): the official-key arm on the same rows, its own batch shift
-                if tbx is not None:
-                    raise ValueError("popularity_arms with a TBx-EM bundle is not supported")
-                shift_off = None
-                if shift is not None:
-                    shift_off = SourceShift.from_bundle(bundle, shift_block)
-                    if smoke and shift_off.s_star_below is not None:
-                        shift_off.s_star_below = None
-                dump_off = {}
-                _, m3_features_off = score_lists(popularity_off, dump_off, shift_off)
-                arm_off = (m3_features_off, dump_off)
-                popularity_off = m3_features_off = None
+                                 **({"tbx_em": tbx} if tbx is not None else {}),
+                                 **({"popularity_official": popularity_official, "dump_official": dump_official}
+                                    if popularity_official is not None else {}))
+            if popularity_off is not None and popularity_arms and tbx is not None:
+                raise ValueError("popularity_arms with a TBx-EM bundle is not supported")
+            # POPKEY (6.9 (b)): with the alias and the bundle's source shift (or the research arms) the source shift is estimated on the
+            # official-key counts of the same feature table and added to the alias table's scores; otherwise one pass, as before
+            orders, m3_features, arm_off = alias_scoring(score_lists, popularity, popularity_off, shift, dump, popularity_arms,
+                                                         alias_info, alias_assert)
+            popularity_off = None
             if tbx is not None:   # the batch's TBx estimate (the run output and the manifest record it)
                 tbx_info = tbx.info
                 print("TBx-EM: " + json.dumps({k: (round(v, 6) if isinstance(v, float) else v) for k, v in tbx_info.items()}), flush=True)
@@ -993,6 +1026,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                                                      **({"o_pc": shift_info["o_pc"], "r_pc": shift_info.get("r_pc")} if "o_pc" in shift_info else {}),
                                                      "formula": shift_info["formula"], "lambda": shift_info["lambda"],
                                                      "em_steps": shift_info.get("em_steps"),
+                                                     **({"estimated_on": "official-key counts (popularity alias)"} if shift_info.get("fixed") else {}),
                                                      **({"batch_s_star_below": shift_info["batch_s_star_below"],
                                                          "queries_left_out": shift_info["queries_left_out"]}
                                                         if "batch_s_star_below" in shift_info else {})}), flush=True)

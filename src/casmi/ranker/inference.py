@@ -191,7 +191,7 @@ def analyticon_prior(pool_keys, ext_pool, ext_ecfp, keys, beta_pool, beta_gen, t
 def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward=None, forward2=None, popularity=None,
               fragments=None, reference=None, x3=False, forward3=None, family=None, structure_prior=None, workers=1,
               ref_mismatch=0.0, veto=0.0, prior=None, analyticon=None, m2_alt=None, alt_groups=(), dump=None, source_shift=None,
-              tbx_em=None):
+              tbx_em=None, popularity_official=None, dump_official=None):
     """Ranked pool ids per query (list aligned with queries.qidx) and the feature table. forward / forward2: (ll, cosine)
     arrays aligned with candidates (models/forward.py ForwardScorer) when the ranker uses FORWARD_FEATURES (fwd_*) /
     the second forward model's gfwd_* features; popularity: [len(candidates), 3] PubChem counts (POPULARITY_FEATURES);
@@ -215,7 +215,12 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward
     tbx_em: None (the default), or a ranker.tbx_em.TbxEm with its extended-id flags set (set_keys): after the source shift, it estimates
     the batch's exclusive-supplier prior shift over this call's queries and, in apply mode and above its dead zone, adds beta to the live
     known TBx rows of the molecules in its scope (its record: tbx_em.info; with a dump, "pre_tbx" = the scores before, "tbx_em" = the
-    record). Without it nothing of that step runs."""
+    record). Without it nothing of that step runs. popularity_official (POPKEY, registration 6.9 (b)): None (the default), or the
+    official-key counts of the same rows when `popularity` carries the popularity alias, with a source shift or dump_official: the
+    same feature table with its popularity columns from these counts (add_popularity_features; no other feature reads them) is
+    scored first and the source shift's estimate of the batch reads that score alone; the alias table then gets the same offsets
+    (SourceShift.fixed, no estimate of its own) and the TBx step. dump_official: None, or a dict for the official-key table's dump
+    (the research arm). The lists and the table returned are the alias table's."""
     features = build_features(queries, candidates, analogs, pool, ecfp, m2, log=lambda *a, **k: None, workers=workers)
     if forward is not None:
         add_forward_features(features, *forward)
@@ -246,6 +251,19 @@ def m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, forward
         add_source_features(features)
     if any(name.startswith("cons_") for name in used):   # candidate consensus (CONSENSUS_FEATURES), from the tables at hand
         add_consensus_features(features, np.asarray(ecfp))
+    if popularity_official is not None and (source_shift is not None or dump_official is not None):
+        if popularity is None:
+            raise ValueError("popularity_official needs the alias counts in popularity")
+        official = features.copy()
+        add_popularity_features(official, popularity_official)
+        _m3_score(model, used, official, queries, reference, veto, prior, m2_alt, alt_groups, dump_official, source_shift, None)
+        if source_shift is not None:
+            source_shift.fixed = dict(source_shift.info)
+    return _m3_score(model, used, features, queries, reference, veto, prior, m2_alt, alt_groups, dump, source_shift, tbx_em)
+
+
+def _m3_score(model, used, features, queries, reference, veto, prior, m2_alt, alt_groups, dump, source_shift, tbx_em):
+    """m3_orders after the feature table: the rankers' scores, the prior, the veto, the source shift, the TBx step and the order."""
     tables = None
     if m2_alt is not None:
         if any(name.startswith("cons_") for name in used):
