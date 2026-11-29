@@ -1,7 +1,8 @@
 #!/usr/bin/env python
 """POPKEY P1 world models (registration runs/probes/popkey/adoption_decisions.md section 6.3): FINAL-REVIEW's single-slot switch (A', B)
 against the current pair (A, B) on the cv / ext / ext_ma / ext2 / ext2_ma world models (fr_common.monte_carlo, prior FR, 20,000 worlds,
-seed 1, as add.py), the stored A / B as the incumbents; B' (A, B') is reported only when ext_rr_alias.parquet has its column (6.4).
+seed 1, as add.py), the stored A / B as the incumbents; B' (A, B') is reported only when ext_rr_alias.parquet has its column (6.4), and with it (appendix V, 6.4 item 4) Delta E[max] of
+(A', B') against (A', B).
 
 Weightings of every place the yardstick uses dpm (the cv model's class-2 / class-3 draws, kappa, the cells):
   dpm         as stored (scripts/answer_popularity.py: bins by the official key)
@@ -116,6 +117,23 @@ def read(kind, n, ext_file, bins):
                       **{f"dEmax_{m}_ge_0": sw[m] is not None and sw[m]["d"] >= 0 for m in ("cv", "ext", "ext2")}}
         rec["bar"]["passes"] = all(rec["bar"].values()) and rec["guards_ok"]
         out[name] = rec
+    if {"A_pk", "B_pk"} <= {n for n, *_ in names}:   # appendix V (6.4 item 4): (A', B') against (A', B), D relative to the stored B
+        both = {}
+        for model, (cl, R) in mods.items():
+            if "A_pk" not in cl or "B_pk" not in cl:
+                both[model] = None
+                continue
+            j = {c: i for i, c in enumerate(cl)}
+            a, bp = R[:, j["A_pk"]], R[:, j["B_pk"]]
+            d = np.maximum(a, bp) - np.maximum(a, 0.0)
+            bidx = np.random.default_rng(5).integers(0, len(R), (200, len(R)))
+            bm = d[bidx].mean(axis=1)
+            both[model] = {"d": round(float(d.mean()), 5), "d_mc": [round(float(np.quantile(bm, 0.025)), 5), round(float(np.quantile(bm, 0.975)), 5)],
+                           "d_q05": round(float(np.quantile(d, 0.05)), 5), "d_q95": round(float(np.quantile(d, 0.95)), 5),
+                           "E_A_pk+B_pk": round(float(np.maximum(a, bp).mean()), 5), "E_A_pk+B": round(float(np.maximum(a, 0.0).mean()), 5)}
+        bar = {f"dEmax_{m}_ge_0": both.get(m) is not None and both[m]["d"] >= 0 for m in ("cv", "ext")}
+        bar["passes"] = all(bar.values())
+        out["A_pk+B_pk vs A_pk+B"] = {"switch": both, "bar": bar}
     ext = data.ext
     nl = ~ext.leaked.astype("boolean").fillna(True).to_numpy(bool)
     gB = (ext.rr_B - ext.theirs).to_numpy()
@@ -143,6 +161,10 @@ def main():
         x = r["A_pk"]
         print(kind, "honest", x["honest_main_seed"], "| " + "; ".join(f"{m} {v['d']:+.5f} (mean {v['mean_term']:+.5f}, rest {v['rest']:+.5f})"
                                                                      for m, v in x["switch"].items() if v), "| bar", x["bar"], flush=True)
+        if "A_pk+B_pk vs A_pk+B" in r:
+            y = r["A_pk+B_pk vs A_pk+B"]
+            print(kind, "(A', B') vs (A', B):", "; ".join(f"{m} {v['d']:+.5f} {v['d_mc']}" for m, v in y["switch"].items() if v), "| bar", y["bar"],
+                  flush=True)
 
 
 if __name__ == "__main__":

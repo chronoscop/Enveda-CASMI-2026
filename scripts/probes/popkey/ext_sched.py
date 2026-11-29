@@ -15,6 +15,8 @@ Samples every 15 s (logs/ext_sched_samples.jsonl): total_rss, GPU in use, each r
     CODE=<snapshot> python scripts/probes/popkey/ext_sched.py [--arms off,on] [--on-name A_on] [--tag ""] [--gates old|none]
 Writes runs/probes/popkey/logs/ext_sched<_tag>.log, ext_sched<_tag>_samples.jsonl, ext_sched<_tag>.json. Registration 6.9 / appendix Q (the
 four alias-on runs of the revised code): --arms on --on-name A_on69 --tag s69 --gates none (ext_post_s69.sh runs the gates after it).
+Appendix V (B', the gated final B): --bundle outputs/bundles/casmi-v3-v16sv --gated-low outputs/bundles/casmi-v3-x17c --arms on
+--on-name B_on69 --tag B69 --gates none.
 """
 import argparse
 import json
@@ -115,6 +117,8 @@ def main():
     ap.add_argument("--on-name", default="A_on", help="run name prefix of the alias-on runs (6.9: A_on69; the earlier on runs are sealed)")
     ap.add_argument("--tag", default="", help="suffix of the scheduler's log, samples and state files")
     ap.add_argument("--gates", default="old", choices=("old", "none"), help="old: the untagged pre-6.8 gates after the runs (superseded)")
+    ap.add_argument("--bundle", default=A, help="the bundle (appendix V, B': the high bundle of the gated final B)")
+    ap.add_argument("--gated-low", default=None, help="the low bundle of a query-gated run (pipe_run.py --gated-low)")
     args = ap.parse_args()
     if args.tag:
         LOGS.update(log=P / f"logs/ext_sched_{args.tag}.log", samples=P / f"logs/ext_sched_{args.tag}_samples.jsonl",
@@ -200,8 +204,8 @@ def main():
                     stale.rename(stale.with_name(f"{stale.name}_try{tries[name]}"))
                     log(f"{stale} moved to {stale.name}_try{tries[name]}")
             cmd = [PY, "-u", str(ROOT / "scripts/probes/ext_v2/guard.py"), str(P / f"logs/guard_{name}.json"), str(ctl["guard_gb"]), "--",
-                   PY, "-u", f"{code}/scripts/probes/popkey/pipe_run.py", "--bundle", A, "--data-dir", DATA[batch], "--out", str(P / "ext" / name),
-                   "--threads", str(threads)] + (["--dump"] if arm == "off" else ["--alias", ALIAS, "--arms"])
+                   PY, "-u", f"{code}/scripts/probes/popkey/pipe_run.py", "--bundle", args.bundle, "--data-dir", DATA[batch], "--out", str(P / "ext" / name),
+                   "--threads", str(threads)] + (["--gated-low", args.gated_low] if args.gated_low else []) + (["--dump"] if arm == "off" else ["--alias", ALIAS, "--arms"])
             proc = subprocess.Popen(cmd, cwd=str(ROOT), env=env, stdout=open(P / f"logs/run_{name}.log", "a"), stderr=subprocess.STDOUT)
             running[name] = {"proc": proc, "batch": batch, "arm": arm, "threads": threads, "t0": time.monotonic(), "uss_peak": 0.0, "gpu_peak": 0.0}
             queue.pop(pick)
