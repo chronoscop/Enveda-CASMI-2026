@@ -19,7 +19,14 @@ same rows). 6.9 / appendix Q: the on runs of the revised code are ext/A_on69_<b>
      queries, generated rows shifted) equals the same run's official-key record bit for bit and is marked fixed, the run's alias record
      holds no scoring fallback; in both dumps final - unshifted equals o_gen x shift_T on the batch's generated rows (within 1e-9) and 0
      on every other row; reported with it: the off run's and the stored run's (runs/z1_deploy_checks/r4, casmi22_exam) raw o_gen, and,
-     as a disclosure, the earlier design's same-run differences (ext_gates_<old-tag>.json: othernp -.593, r2 -.015)
+     as a disclosure, the earlier design's same-run differences (ext_gates_<old-tag>.json: othernp -.593, r2 -.015); and (6.10, the
+     record is copied by construction, so these decide):
+     G-a on the queries the alias left untouched (every row's seven feature count columns equal its official ones), every raw ranker
+         column, fused and unshifted of the on arm equal the same run's official-key table bit for bit (structure_checks);
+     G-b at least half of the touched queries differ in fused (none: stop), and the official-key table's count columns equal the on
+         arm's official columns on every row;
+     G-c the same run's official-key raw o_gen within .05 of the independent off run's (s68: at most .013; an estimate on the alias
+         scores would move othernp by -.74)
   5. the off run against the stored final A (runs/probes/final_pair/ext_rr.parquet rank_A): answer-rank differences next to the same
      run's off arm against the off run (the re-run floor of this code), more than twice the floor and more than 5 in a batch stops; and
      (6.8) the direction per batch: |mean RR(off run) - mean RR(stored)| <= max(2 x |mean RR(same-run off) - mean RR(off run)|, .002)
@@ -72,6 +79,38 @@ def g1(folder):
 
 
 IDENTITY = ("pi_hat", "o_gen_raw", "o_gen", "queries", "generated_rows_shifted")
+
+
+def _bits(x):
+    return np.ascontiguousarray(np.asarray(x, np.float64)).view(np.uint64)
+
+
+def structure_checks(on, off, feat, names):
+    """G-a / G-b (registration 6.10) on the on arm's dump (on) and the same run's official-key table (off), the same rows in the same
+    order: queries (molecules) untouched by the alias = every row's feature count columns (feat) equal its official ones."""
+    a, b = pd.read_parquet(Path(on) / "candidates.parquet"), pd.read_parquet(Path(off) / "candidates.parquet")
+    aligned = len(a) == len(b) and bool((a.molecule_id.to_numpy(object) == b.molecule_id.to_numpy(object)).all()
+                                        and (a.pool_id.to_numpy() == b.pool_id.to_numpy()).all())
+    if not aligned:
+        return {"aligned": False, "passes_a": False, "passes_b": False}
+    raised = (a[[f"popularity_{n}" for n in feat]].to_numpy() != a[[f"official_{n}" for n in feat]].to_numpy()).any(axis=1)
+    mol = a.molecule_id.astype(str).to_numpy(object)
+    touched_ids = set(mol[raised])
+    touched = np.isin(mol, list(touched_ids))
+    cols = sorted(c for c in a.columns if c.startswith("raw_")) + ["fused", "unshifted"]
+    if [c for c in cols if c not in b.columns]:
+        return {"aligned": True, "missing_columns": [c for c in cols if c not in b.columns], "passes_a": False, "passes_b": False}
+    equal = {c: bool((_bits(a[c].to_numpy())[~touched] == _bits(b[c].to_numpy())[~touched]).all()) for c in cols}
+    final_equal = bool((_bits(a.final.to_numpy())[~touched] == _bits(b.final.to_numpy())[~touched]).all())
+    differs = set(mol[_bits(a.fused.to_numpy()) != _bits(b.fused.to_numpy())])
+    counts = {n: bool((b[f"popularity_{n}"].to_numpy() == a[f"official_{n}"].to_numpy()).all()) for n in names}
+    n_touched, n_diff = len(touched_ids), len(touched_ids & differs)
+    n_q = len(set(mol))
+    return {"aligned": True, "queries": n_q, "touched_queries": n_touched, "raised_rows": int(raised.sum()),
+            "untouched_queries": n_q - n_touched, "untouched_rows": int((~touched).sum()), "columns_checked": cols,
+            "untouched_equal": equal, "untouched_final_equal": final_equal, "untouched_with_fused_difference": len(differs - touched_ids),
+            "touched_with_fused_difference": n_diff, "official_table_counts_equal_on_official_columns": counts,
+            "passes_a": all(equal.values()), "passes_b": n_touched > 0 and 2 * n_diff >= n_touched and all(counts.values())}
 
 
 def offset_check(folder):
@@ -200,6 +239,17 @@ def main():
         for arm, chk in g["offsets"].items():
             if not chk["passes"]:
                 stop.append(f"{b}: identity gate, {arm} final - unshifted is not o_gen x shift_T on the batch's generated rows only: {chk}")
+        st = structure_checks(on, same_folder, feat, names)   # G-a, G-b (6.10)
+        g["structure"] = st
+        if not st["passes_a"]:
+            stop.append(f"{b}: G-a, the untouched queries' scores differ between the on arm and the official-key table: "
+                        f"{ {k: v for k, v in st.items() if k not in ('columns_checked',)} }")
+        if not st["passes_b"]:
+            stop.append(f"{b}: G-b, {st.get('touched_with_fused_difference')} of {st.get('touched_queries')} touched queries differ in fused, "
+                        f"official-key table counts {st.get('official_table_counts_equal_on_official_columns')}")
+        dg = g["same_run_off_minus_off_run_o_gen_raw"]   # G-c (6.10)
+        if dg is None or abs(dg) > 0.05:
+            stop.append(f"{b}: G-c, the same run's official-key raw o_gen minus the off run's = {dg} (bound .05)")
         old_g1 = old_gates.get("batches", {}).get(b, {}).get("g1", {})
         disclosure[b] = {k: old_g1.get(k) for k in ("same_run_delta_o_gen_clipped", "same_run_delta_o_gen_raw")}
         r["g1"] = g
