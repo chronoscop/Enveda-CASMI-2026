@@ -51,6 +51,7 @@ kaggle.json
 # the probe code that made the shipped model C and final B's cold C rankers (a record; docs/reproduce.md section 9)
 !/scripts/probes/m2_rank_eval.py
 !/scripts/probes/m2_rank_rescore.py
+!/scripts/probes/train_audit2/
 !/scripts/probes/m2_arms/
 /scripts/probes/m2_arms/*
 !/scripts/probes/m2_arms/arms.py
