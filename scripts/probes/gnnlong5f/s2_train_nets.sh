@@ -10,13 +10,13 @@
 # 30 s); the lock is held for the whole process.
 #     setsid nohup bash scripts/probes/gnnlong5f/s2_train_nets.sh > runs/probes/gnnlong/5fold/s2/logs/nets_driver.out 2>&1 < /dev/null &
 set -u
-REPO=/root/Enveda-CASMI-2026
+REPO=${CASMI_REPO:-$(cd "$(dirname "$0")" && git rev-parse --show-toplevel)}   # was /root/Enveda-CASMI-2026 (2026-12-04)
 cd $REPO || exit 1
 S2=runs/probes/gnnlong/5fold/s2
 L=$S2/logs
 mkdir -p $L $S2/nets
-PY=$REPO/.venv/bin/python
-LOCK=/tmp/casmi_gpu.lock
+PY=${CASMI_PY:-$REPO/.venv/bin/python}
+LOCK=${CASMI_GPU_LOCK:-/tmp/casmi_gpu.lock}
 GIB=$((1024*1024*1024))
 STRIP=$REPO/scripts/probes/nnrlong/strip_test_key.py
 HOT=runs/m3_20261025T063530Z,runs/m3_20261025T092355Z,runs/m3_20261025T130019Z

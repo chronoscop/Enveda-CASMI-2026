@@ -31,8 +31,8 @@ import time
 for _name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
     os.environ[_name] = "2"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, "/root/Enveda-CASMI-2026/src")
 import gl5_common as C  # noqa: E402
+sys.path.insert(0, str(C.ROOT / "src"))   # the checkout's src (was "/root/Enveda-CASMI-2026/src" written in)
 
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402

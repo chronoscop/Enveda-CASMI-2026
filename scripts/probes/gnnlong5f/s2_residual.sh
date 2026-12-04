@@ -9,12 +9,12 @@
 # The r1 run directory is deleted after its gate passes (logged in deletions.log). 8 featurizing workers + 2 torch threads.
 #     setsid nohup bash scripts/probes/gnnlong5f/s2_residual.sh > runs/probes/gnnlong/5fold/s2/logs/residual_driver.out 2>&1 < /dev/null &
 set -u
-REPO=/root/Enveda-CASMI-2026
+REPO=${CASMI_REPO:-$(cd "$(dirname "$0")" && git rev-parse --show-toplevel)}   # was /root/Enveda-CASMI-2026 (2026-12-04)
 cd $REPO || exit 1
 S2=runs/probes/gnnlong/5fold/s2
 L=$S2/logs
-PY=$REPO/.venv/bin/python
-LOCK=/tmp/casmi_gpu.lock
+PY=${CASMI_PY:-$REPO/.venv/bin/python}
+LOCK=${CASMI_GPU_LOCK:-/tmp/casmi_gpu.lock}
 GIB=$((1024*1024*1024))
 PROD=0=runs/fwd_20261011T101809Z,1=runs/fwd_20261011T112414Z,2=runs/fwd_20261011T123012Z,3=runs/fwd_20261011T133530Z,4=runs/fwd_20261011T144037Z
 L24=0=runs/probes/upstream_f0/gnnlong/models/l24,1=runs/fwd_20261203T030137Z,2=runs/fwd_20261203T030336Z,3=runs/fwd_20261203T081525Z,4=runs/fwd_20261203T081915Z

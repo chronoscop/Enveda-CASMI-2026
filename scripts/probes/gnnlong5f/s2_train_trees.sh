@@ -11,12 +11,12 @@
 # (LightGBM's sums depend on the count; the reference runs used 27).
 #     setsid nohup bash scripts/probes/gnnlong5f/s2_train_trees.sh > runs/probes/gnnlong/5fold/s2/logs/trees_driver.out 2>&1 < /dev/null &
 set -u
-REPO=/root/Enveda-CASMI-2026
+REPO=${CASMI_REPO:-$(cd "$(dirname "$0")" && git rev-parse --show-toplevel)}   # was /root/Enveda-CASMI-2026 (2026-12-04)
 cd $REPO || exit 1
 S2=runs/probes/gnnlong/5fold/s2
 L=$S2/logs
 mkdir -p $L $S2/rankers
-PY=$REPO/.venv/bin/python
+PY=${CASMI_PY:-$REPO/.venv/bin/python}
 GIB=$((1024*1024*1024))
 HOT=runs/m3_20261025T063530Z,runs/m3_20261025T092355Z,runs/m3_20261025T130019Z
 M1=runs/m1_20261011T042236Z

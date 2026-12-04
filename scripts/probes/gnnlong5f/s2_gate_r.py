@@ -15,6 +15,7 @@ Writes runs/probes/gnnlong/5fold/s2/gates/r1.json or r2.json; exit 1 on a failur
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 import time
@@ -23,7 +24,8 @@ import numpy as np
 import pandas as pd
 import pyarrow.dataset as ds
 
-ROOT = Path("/root/Enveda-CASMI-2026")
+# the checkout: CASMI_REPO, else the one holding this file (was "/root/Enveda-CASMI-2026" written in; 2026-12-04)
+ROOT = Path(os.environ.get("CASMI_REPO") or Path(__file__).resolve().parents[3])
 S2 = ROOT / "runs/probes/gnnlong/5fold/s2"
 ARCH_RES = ROOT / "runs/probes/c_strict/runs/fwdcv_20261124T070506Z"
 RES_LOW = ROOT / "runs/probes/c_strict/work/batch/res_low"

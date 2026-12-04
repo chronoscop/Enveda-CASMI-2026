@@ -9,12 +9,12 @@
 # (27 tree threads + 12 <= 40).
 #     setsid nohup bash scripts/probes/gnnlong5f/s2_build.sh > runs/probes/gnnlong/5fold/s2/logs/build_driver.out 2>&1 < /dev/null &
 set -u
-REPO=/root/Enveda-CASMI-2026
+REPO=${CASMI_REPO:-$(cd "$(dirname "$0")" && git rev-parse --show-toplevel)}   # was /root/Enveda-CASMI-2026 (2026-12-04)
 cd $REPO || exit 1
 S2=runs/probes/gnnlong/5fold/s2
 L=$S2/logs
 mkdir -p $L $S2/build
-PY=$REPO/.venv/bin/python
+PY=${CASMI_PY:-$REPO/.venv/bin/python}
 GIB=$((1024*1024*1024))
 APPX=runs/probes/gnnlong/registration_5fold_appendix_C.md
 echo $$ > $L/build_driver.pid

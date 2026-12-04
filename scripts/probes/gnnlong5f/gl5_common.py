@@ -8,12 +8,14 @@ a dependency: RR = 1 / (1 + decoys above + ties / 2) among the instance's rows, 
 the list's lowest finite score (mf_read.finite). Boot = component bootstrap (multinomial redraw of components, ratio of sums).
 """
 import hashlib
+import os
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-ROOT = Path("/root/Enveda-CASMI-2026")
+# the checkout: CASMI_REPO, else the one holding this file (was "/root/Enveda-CASMI-2026" written in; 2026-12-04, clean-clone rebuild)
+ROOT = Path(os.environ.get("CASMI_REPO") or Path(__file__).resolve().parents[3])
 REG = ROOT / "runs" / "probes" / "gnnlong" / "registration_5fold.md"
 REG_SHA = "622f7cae70d4986aebbf63ce3f2fcbde59f6cbadd60db49a127bdd8c79dfbc55"
 APPX = ROOT / "runs" / "probes" / "gnnlong" / "registration_5fold_appendix_A.md"
@@ -44,10 +46,16 @@ PROD_SHA = {0: "4569a8325c2d3cbc7c9e78081e493d5d621678b9534c9c19e3be33aac64fc087
 # fold 0: the UPSTREAM-F0 screening's L24 scores by the same path (fwd_score_f0.py; coverage gate passed, 3,748,070 rows)
 FOLD0_L24_SCORES = ROOT / "runs" / "probes" / "upstream_f0" / "gnnlong" / "scores" / "l24" / "scores.parquet"
 FOLD0_L24_SCORES_SHA = "ca34d40eea31402477dc43834899629ae380acb518b0a4f854ea0741e7f65609"
+# rebuild (2026-12-04): GL_FOLD0_SCORES = a fwd_score_fold.py --fold 0 output folder (scores.parquet, config.json) used by assemble.py
+# instead of the screening's file (its config must be fold 0, full, of the fold-0 model below); GL_L24_RUNS = five comma-separated run
+# folders (folds 0-4) replacing L24 and lifting the registered weight digests (a retrained chain); both unset = the registered run
+FOLD0_SCORES_DIR = Path(os.environ["GL_FOLD0_SCORES"]) if os.environ.get("GL_FOLD0_SCORES") else None
 # fold 0: the GNN-LONG premise's exam-path L24 scores (gnn_exam_score.py; the +.0203 reading) -- reproduction check of the reader only
 FOLD0_EXAM_L24 = ROOT / "runs" / "probes" / "gnnlong" / "assets" / "scores" / "l24_best" / "scores.parquet"
 FOLD0_EXAM_L24_SHA = "c58417558a00522bf8b21f2520956ccc2819a1ac48beb53a9e6de39813c5e1a1"
-OLD_EXAM = Path("/tmp/claude-0/-root-Enveda-CASMI-2026/6b85bd60-ac47-4111-8511-ed68a300d88e/scratchpad/fwdarch/massformer/exam")
+# the MassFormer premise's exam (a session-scratchpad product: <scratchpad>/fwdarch/massformer/exam), read only by build_exam.py's
+# report-only fold-0 cross-check; GL_OLD_EXAM names it, absent -> recorded as missing
+OLD_EXAM = Path(os.environ.get("GL_OLD_EXAM") or ROOT / "runs" / "probes" / "gnnlong" / "massformer_exam")
 HR = ["orbitrap_ft", "qtof", "timstof", "unknown"]
 NP_POPS = ("NPtims", "NPother")
 BOOT_REPS = 2000
@@ -64,6 +72,14 @@ def file_sha256(path):
                 break
             h.update(b)
     return h.hexdigest()
+
+
+if os.environ.get("GL_L24_RUNS"):   # rebuild: retrained fold models replace the registered ones; their digests become the pins
+    _runs = [Path(x) for x in os.environ["GL_L24_RUNS"].split(",")]
+    if len(_runs) != 5:
+        raise SystemExit("GL_L24_RUNS: five run folders, folds 0-4")
+    L24 = {f: (r if r.is_absolute() else ROOT / r) for f, r in enumerate(_runs)}
+    L24_SHA = {f: file_sha256(L24[f] / "best.pt") for f in range(5)}
 
 
 def key(q, s, i):

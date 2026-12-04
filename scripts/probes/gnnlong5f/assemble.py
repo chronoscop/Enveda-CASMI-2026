@@ -39,11 +39,16 @@ def main():
         raise SystemExit("archive rows without a fold")
     parts, cov, configs = [], {}, {}
     for f in range(5):
-        if f == 0:
+        if f == 0 and C.FOLD0_SCORES_DIR is None:
             path = C.FOLD0_L24_SCORES
             if C.file_sha256(path) != C.FOLD0_L24_SCORES_SHA:
                 raise SystemExit("fold-0 screening scores changed")
             cfg = json.loads((path.parent / "config.json").read_text())
+        elif f == 0:   # GL_FOLD0_SCORES: fold 0 rescored by fwd_score_fold.py --fold 0 (a rebuild)
+            path = C.FOLD0_SCORES_DIR / "scores.parquet"
+            cfg = json.loads((path.parent / "config.json").read_text())
+            if cfg["fold"] != 0 or cfg["sample_bases"] != 0:
+                raise SystemExit("GL_FOLD0_SCORES: not a full fold-0 run")
         else:
             path = C.RUN / "folds" / f"f{f}" / "scores.parquet"
             cfg = json.loads((path.parent / "config.json").read_text())
@@ -98,7 +103,8 @@ def main():
                   "what": "GNN-long (production GNN forward recipe, 24 epochs, best.pt by nested dev NLL) CV scores of every CV candidate row "
                           "of runs/fwdcv_20261020T132042Z_2 (the production 8-epoch gfwd scores; same rows)",
                   "weights_sha256": {str(f): C.L24_SHA[f] for f in range(5)},
-                  "fold0_scores_from": str(C.FOLD0_L24_SCORES), "fold0_scores_sha256": C.FOLD0_L24_SCORES_SHA,
+                  "fold0_scores_from": str(C.FOLD0_L24_SCORES if C.FOLD0_SCORES_DIR is None else C.FOLD0_SCORES_DIR / "scores.parquet"),
+                  "fold0_scores_sha256": cov["0"]["scores_sha256"],
                   "per_fold_score_config": configs, "scores_sha256": out["scores_sha256"], "rows": out["rows"],
                   "assembled_minutes": round((time.monotonic() - T0) / 60, 2)}
         (C.RUN / "config.json").write_text(json.dumps(config, indent=1))

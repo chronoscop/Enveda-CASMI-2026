@@ -5,9 +5,11 @@ fold-k test metric (history.json's test key is never read). Writes runs/probes/g
 H's seeds 1 / 2 have no fits.json (train_m3.py runs): only their best iterations (report.json) are given.
 """
 import json
+import os
 from pathlib import Path
 
-ROOT = Path("/root/Enveda-CASMI-2026")
+# the checkout: CASMI_REPO, else the one holding this file (was "/root/Enveda-CASMI-2026" written in; 2026-12-04)
+ROOT = Path(os.environ.get("CASMI_REPO") or Path(__file__).resolve().parents[3])
 S2 = ROOT / "runs/probes/gnnlong/5fold/s2"
 HOT = ["m3_20261025T063530Z", "m3_20261025T092355Z", "m3_20261025T130019Z"]
 

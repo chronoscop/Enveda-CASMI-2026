@@ -9,15 +9,20 @@
 # The reading (stoploss_read.py: dry run, then once for real) is run by hand after CHAIN_END says DONE.
 # Re-runnable: a finished step (config.json present) is skipped.
 #   setsid nohup bash scripts/probes/gnnlong5f/chain.sh > runs/probes/gnnlong/stoploss/logs/chain.out 2>&1 < /dev/null &
+# Clean-clone parameters (2026-12-04; defaults = the original run): CASMI_REPO (default: the checkout holding this script), CASMI_PY
+# (default $CASMI_REPO/.venv/bin/python), CASMI_GPU_LOCK (default /tmp/casmi_gpu.lock), GL_L24_RUNS (five comma-separated run folders,
+# folds 0-4, of retrained GNN-long fold models; default the registered ones below; gl5_common.py then pins their digests instead)
 set -u
-R=/root/Enveda-CASMI-2026
-PY=$R/.venv/bin/python
+R=${CASMI_REPO:-$(cd "$(dirname "$0")" && git rev-parse --show-toplevel)}
+PY=${CASMI_PY:-$R/.venv/bin/python}
+LOCK=${CASMI_GPU_LOCK:-/tmp/casmi_gpu.lock}
 S=$R/scripts/probes/gnnlong5f
 RUN=$R/runs/fwdcv_gnnlong24_20261203
 SL=$R/runs/probes/gnnlong/stoploss
 LOG=$SL/logs/chain.log
 PROD=("" runs/fwd_20261011T112414Z runs/fwd_20261011T123012Z runs/fwd_20261011T133530Z runs/fwd_20261011T144037Z)
 L24=("" runs/fwd_20261203T030137Z runs/fwd_20261203T030336Z runs/fwd_20261203T081525Z runs/fwd_20261203T081915Z)
+[ -n "${GL_L24_RUNS:-}" ] && { IFS=, read -r -a _l24 <<< "$GL_L24_RUNS"; L24=("" "${_l24[@]:1:4}"); }
 mkdir -p $RUN/gate $RUN/folds $SL/logs
 cd $R || exit 1
 say() { echo "[$(TZ=America/Phoenix date '+%F %T') AZ] $*" >> $LOG; }
@@ -30,7 +35,7 @@ if [ ! -s $SL/exam/build.json ] || ! grep -q '"outputs"' $SL/exam/build.json; th
   EXPID=$!
   say "exam build started pid $EXPID"
 fi
-exec 9> /tmp/casmi_gpu.lock
+exec 9> $LOCK
 say "waiting for the GPU lock"
 flock 9
 say "GPU lock held"
@@ -70,6 +75,20 @@ for f in 1 2 3 4; do
     [ $rc -eq 0 ] || end "FAIL L24 fold $f rc $rc" 1
   fi
 done
+# fold 0 (rebuild only: GL_L24_RUNS set, or GL_SCORE_FOLD0=1): the original took fold 0 from the UPSTREAM-F0 screening's scores
+# (fwd_score_f0.py = this scorer for fold 0); here fwd_score_fold.py --fold 0 scores it and assemble.py reads it (GL_FOLD0_SCORES)
+if [ -n "${GL_L24_RUNS:-}" ] || [ "${GL_SCORE_FOLD0:-0}" = 1 ]; then
+  F0=runs/probes/upstream_f0/gnnlong/models/l24
+  [ -n "${GL_L24_RUNS:-}" ] && F0=${GL_L24_RUNS%%,*}
+  d=$RUN/folds/f0
+  if [ ! -s $d/config.json ]; then
+    say "L24 fold 0 ($F0)"
+    $PY -I $S/fwd_score_fold.py --fold 0 --run $F0 --out $d --memfrac 0.30 --workers 18 --threads 2 > $SL/logs/score_l24_f0.log 2>&1
+    rc=$?; say "L24 fold 0 rc $rc: $(tail -1 $SL/logs/score_l24_f0.log)"
+    [ $rc -eq 0 ] || end "FAIL L24 fold 0 rc $rc" 1
+  fi
+  export GL_FOLD0_SCORES=$d
+fi
 flock -u 9
 exec 9>&-
 say "GPU lock released"
