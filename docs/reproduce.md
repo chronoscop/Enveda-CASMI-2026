@@ -846,11 +846,12 @@ python scripts/build_submission.py --bundle outputs/bundles/casmi-v3-s3t17c-nn-g
 ```
 
 The bundle hard-links final A's 36 files and the GNN-long final's `best.pt` (as `forward2l_best.pt`) and copies the 14 other
-block files; the notebook embeds `src/casmi`
-of `gnnlong-step2` (87 modules, package SHA256 `1a10b7f5…`) and attaches the bundle by its dataset id.
+block files; the notebook embeds `src/casmi` of `gnnlong-step2` (87 modules, package SHA256 `1a10b7f5…`) and attaches the bundle by its
+dataset id.
 
 Rebuilt from clean clones (2026-12-04, Arizona time; the venv of section 0; data, artifacts and the input runs linked read-only;
-`gnnlong5f` 229ae5c for step 2, 0041563 for step 3, c03dc0c for step 4, `gnnlong-step2` b3f521f for the deployment; RTX 4090, the GPU lock held):
+`gnnlong5f` 229ae5c for step 2, 0041563 for step 3, c03dc0c for step 4, `gnnlong-step2` b3f521f for the deployment, whose `src/`, derivation
+and build scripts equal the branch head's; RTX 4090, the GPU lock held; records in `runs/probes/gnnlong/repro_sg/`):
 
 | item | result |
 |---|---|
@@ -869,8 +870,8 @@ with the same LightGBM thread count, 27, as the hot-C finals of section 11; the 
 - the screening's fold-0 scorer (`scripts/probes/upstream_f0/fwd_score_f0.py`) is git-ignored and not in the repository; `fwd_score_fold.py`
   is that scorer with the fold as an argument (its docstring), and a rebuild scores fold 0 with it (`GL_FOLD0_SCORES`); not compared bit
   for bit with the screening's file;
-- the GNN-long runs recorded a dirty main tree (`git_dirty`, a digest of untracked files) with no untracked code loaded
-  (`git_untracked_code` null); the wrapper itself ran from `runs/probes/gnnlong/code/train_wrap.py` (SHA256 `7e63ebb9…`), which the tracked
+- the GNN-long runs recorded a dirty main checkout (`git_dirty`; the digest covers tracked changes and the untracked files, and that
+  checkout held many untracked probe folders) with no untracked code under `scripts/` or `src/` loaded (`git_untracked_code` null); the wrapper itself ran from `runs/probes/gnnlong/code/train_wrap.py` (SHA256 `7e63ebb9…`), which the tracked
   `scripts/probes/gnnlong_train/train_wrap.py` equals but for how it finds the repository;
 - the bundle's `derived_from.git_commit` is the main checkout's HEAD 5b45970, not the code snapshot's aa69cbf: the derivation ran from a
   snapshot under `runs/probes/gnnlong/step2/code`, whose `COMMIT` file (written later) the script looks for one folder too high;
