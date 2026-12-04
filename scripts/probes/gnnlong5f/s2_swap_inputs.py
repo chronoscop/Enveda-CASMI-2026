@@ -110,6 +110,7 @@ def main():
     out_dir = s2 / "inputs" / f"base_f{k}"
     out = out_dir / "inputs.parquet"
     rec_path = s2 / "gates" / f"b_f{k}.json"
+    rec_path.parent.mkdir(parents=True, exist_ok=True)   # 2026-12-04: a fresh output root has no gates/ yet (the original's had)
     if rec_path.is_file() and json.loads(rec_path.read_text()).get("pass"):
         raise SystemExit(f"{rec_path} already passed (one swapped dump per fold)")
     rec = {"gate": "G-b", "fold": k, "script_sha256": sha256(__file__), "production_dump": str(PROD_DUMP).format(k=k),
