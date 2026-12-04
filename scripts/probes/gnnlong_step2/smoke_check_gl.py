@@ -74,7 +74,7 @@ def d0_report(run):
     mols = [m for m in a.index if a[m] != ["C"]]
     out = {"run": str(run), "molecules": len(mols), "top1_equal": int(sum(a[m][0] == s[m][0] for m in mols)),
            "lists25_equal": int(sum(a[m] == s[m] for m in mols))}
-    cs, ca = (pd.read_parquet(run / d, columns=["qidx", "pool_id", "final"] + (["gfwdl_ll"] if d == "candidate_dump" else []))
+    cs, ca = (pd.read_parquet(run / d / "candidates.parquet", columns=["qidx", "pool_id", "final"] + (["gfwdl_ll"] if d == "candidate_dump" else []))
               for d in ("candidate_dump", "candidate_dump_gl_off"))
     if len(cs) == len(ca) and (cs.pool_id.to_numpy() == ca.pool_id.to_numpy()).all():
         fs, fa = cs.final.to_numpy(np.float64), ca.final.to_numpy(np.float64)
