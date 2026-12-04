@@ -27,13 +27,25 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 
 import numpy as np
 import pandas as pd
 
-ROOT = Path("/root/Enveda-CASMI-2026")
+def _checkout():
+    """CASMI_REPO, else the git checkout holding this file (a code snapshot under runs/ resolves to the repository around it, as
+    the original runs did); was "/root/Enveda-CASMI-2026" written in (2026-12-04, clean-clone rebuild)."""
+    if os.environ.get("CASMI_REPO"):
+        return Path(os.environ["CASMI_REPO"])
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                         cwd=Path(__file__).resolve().parent).stdout.strip()
+    return Path(top or Path(__file__).resolve().parents[3])
+
+
+ROOT = _checkout()
 S2_READ = ROOT / "scripts/probes/gnnlong5f/s2_read.py"
 S2_READ_SHA = "a1eb1f1076d38c8e631a1b3f12a2110d03faa7312bc83207addfb5e6dbeffb62"
 S2 = ROOT / "runs/probes/gnnlong/5fold/s2"

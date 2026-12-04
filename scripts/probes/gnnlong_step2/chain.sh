@@ -33,7 +33,7 @@
 #     CODE=runs/probes/gnnlong/step2/code setsid nohup bash runs/probes/gnnlong/step2/code/scripts/probes/gnnlong_step2/chain.sh \
 #         > runs/probes/gnnlong/step2/logs/chain.out 2>&1 < /dev/null &
 set -u
-REPO=/root/Enveda-CASMI-2026
+REPO=${CASMI_REPO:-$(cd "$(dirname "$0")" && git rev-parse --show-toplevel)}   # was /root/Enveda-CASMI-2026 (2026-12-04)
 cd $REPO || exit 1
 : "${CODE:?CODE must name the code snapshot}"
 CODE=$(realpath $CODE)
@@ -43,7 +43,7 @@ L=$S2/logs
 DG=$S2/dgates
 E=$S2/ext
 mkdir -p $L $DG/logs $E/logs
-PY=$REPO/.venv/bin/python
+PY=${CASMI_PY:-$REPO/.venv/bin/python}
 GUARD=$REPO/scripts/probes/ext_v2/guard.py
 X=$CODE/scripts/probes/gnnlong_step2
 LOCK=/tmp/casmi_gpu.lock

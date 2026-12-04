@@ -9,8 +9,13 @@ the same layer function, same dropout masks, activations recomputed in backward 
 pooling are the original code.
 
     CASMI_RUNS_DIR=<dir> python train_wrap.py --annot ... (train_forward.py arguments)
+
+The repository whose scripts/train_forward.py and src/ run is CASMI_REPO, else the checkout that holds this file
+(scripts/probes/gnnlong_train/ -> parents[3]). The registered copy (runs/probes/gnnlong/code/train_wrap.py, sha256 7e63ebb9...,
+appendix A) had ROOT = "/root/Enveda-CASMI-2026" written in; this is the only change.
 """
 import os
+from pathlib import Path
 import runpy
 import sys
 import threading
@@ -18,7 +23,7 @@ import time
 
 import torch
 
-ROOT = "/root/Enveda-CASMI-2026"
+ROOT = os.environ.get("CASMI_REPO") or str(Path(__file__).resolve().parents[3])
 torch.cuda.set_per_process_memory_fraction(float(os.environ.get("GNNLONG_MEMFRAC", "0.45")))
 torch.set_num_threads(int(os.environ.get("GNNLONG_THREADS", "4")))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))

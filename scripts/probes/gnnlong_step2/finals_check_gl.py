@@ -29,9 +29,21 @@ import argparse
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
+import subprocess
 
-ROOT = Path("/root/Enveda-CASMI-2026")
+def _checkout():
+    """CASMI_REPO, else the git checkout holding this file (a code snapshot under runs/ resolves to the repository around it, as
+    the original runs did); was "/root/Enveda-CASMI-2026" written in (2026-12-04, clean-clone rebuild)."""
+    if os.environ.get("CASMI_REPO"):
+        return Path(os.environ["CASMI_REPO"])
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                         cwd=Path(__file__).resolve().parent).stdout.strip()
+    return Path(top or Path(__file__).resolve().parents[3])
+
+
+ROOT = _checkout()
 INC_NETS = ROOT / "runs/nn_rankers_20261119T121738Z"
 NL_NETS = ROOT / "runs/probes/nnrlong/step2/finals"
 S_FOLDS = ROOT / "runs/probes/gnnlong/5fold/s2/rankers"

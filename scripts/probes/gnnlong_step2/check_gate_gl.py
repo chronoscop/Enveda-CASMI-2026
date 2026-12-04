@@ -36,13 +36,25 @@ Writes --out (JSON); exit code 1 when a check stops. Write --threshold=-inf with
 import argparse
 import json
 import math
+import os
 from pathlib import Path
+import subprocess
 import sys
 
 import numpy as np
 import pandas as pd
 
-ROOT = Path("/root/Enveda-CASMI-2026")
+def _checkout():
+    """CASMI_REPO, else the git checkout holding this file (a code snapshot under runs/ resolves to the repository around it, as
+    the original runs did); was "/root/Enveda-CASMI-2026" written in (2026-12-04, clean-clone rebuild)."""
+    if os.environ.get("CASMI_REPO"):
+        return Path(os.environ["CASMI_REPO"])
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                         cwd=Path(__file__).resolve().parent).stdout.strip()
+    return Path(top or Path(__file__).resolve().parents[3])
+
+
+ROOT = _checkout()
 STORED_EXT_RR = ROOT / "runs/probes/final_pair/ext_rr.parquet"
 STORED_EXT_RR_SHA = "dc8345b3122c606755f110cbbb0bc3649aae261c1095483d1844db74fc82df43"
 BATCHES = {"e180": 486, "otherlight": 185, "othernp": 129, "r2": 392}

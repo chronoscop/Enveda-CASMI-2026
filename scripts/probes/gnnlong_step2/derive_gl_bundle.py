@@ -30,7 +30,17 @@ import subprocess
 
 MARKER = "casmi_bundle.json"
 META = "dataset-metadata.json"
-ROOT = Path("/root/Enveda-CASMI-2026")
+def _checkout():
+    """CASMI_REPO, else the git checkout holding this file (a code snapshot under runs/ resolves to the repository around it, as
+    the original runs did); was "/root/Enveda-CASMI-2026" written in (2026-12-04, clean-clone rebuild)."""
+    if os.environ.get("CASMI_REPO"):
+        return Path(os.environ["CASMI_REPO"])
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                         cwd=Path(__file__).resolve().parent).stdout.strip()
+    return Path(top or Path(__file__).resolve().parents[3])
+
+
+ROOT = _checkout()
 REG_DIR = ROOT / "runs/probes/gnnlong"
 REG_FILES = ["registration_5fold.md", "registration_5fold_appendix_A.md", "registration_5fold_appendix_B.md",
              "registration_5fold_appendix_C.md", "registration_5fold_appendix_D.md"]
@@ -95,7 +105,7 @@ def block_for(config, finals, forward_run, gate, reg, digests):
     }
 
 
-def derive(base, out, finals, forward_run, gate=0.8, slug=None, note=None, registration=True):
+def derive(base, out, finals, forward_run, gate=0.8, slug=None, note=None, registration=True, reg_dir=None):
     base, out, finals, forward_run = Path(base), Path(out), Path(finals), Path(forward_run)
     config = json.loads((base / MARKER).read_text(encoding="utf-8"))
     if "gnnlong" in config:
@@ -118,7 +128,7 @@ def derive(base, out, finals, forward_run, gate=0.8, slug=None, note=None, regis
     reg = {}
     if registration:
         for name in REG_FILES:
-            p = REG_DIR / name
+            p = Path(reg_dir or REG_DIR) / name
             if not p.is_file():
                 raise SystemExit(f"{p} missing")
             reg[name] = {"file": str(p), "sha256": sha256(p)}
@@ -172,8 +182,11 @@ def main():
     ap.add_argument("--slug")
     ap.add_argument("--note")
     ap.add_argument("--no-registration", action="store_true", help="tests only")
+    ap.add_argument("--registration-dir", default=str(REG_DIR), help="the folder of the five registration files (default "
+                    "<checkout>/runs/probes/gnnlong); their paths and SHA256 are recorded in the block")
     args = ap.parse_args()
-    new = derive(args.base, args.out, args.finals, args.forward_run, args.gate, args.slug, args.note, not args.no_registration)
+    new = derive(args.base, args.out, args.finals, args.forward_run, args.gate, args.slug, args.note, not args.no_registration,
+                 args.registration_dir)
     print(json.dumps({"block_sha256": new["gnnlong"]["sha256"], "gate": new["gnnlong"][GATE_KEY],
                       "registration": new["gnnlong"]["registration"]}, indent=1))
     print("casmi_bundle.json sha256", sha256(Path(args.out) / MARKER))

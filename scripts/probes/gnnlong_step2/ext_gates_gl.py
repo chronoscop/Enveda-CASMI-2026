@@ -34,6 +34,7 @@ Writes <runs>/ext_gates_gl.json; exit code 1 when a gate stops.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -45,7 +46,17 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import check_gate_gl  # noqa: E402
 
-ROOT = Path("/root/Enveda-CASMI-2026")
+def _checkout():
+    """CASMI_REPO, else the git checkout holding this file (a code snapshot under runs/ resolves to the repository around it, as
+    the original runs did); was "/root/Enveda-CASMI-2026" written in (2026-12-04, clean-clone rebuild)."""
+    if os.environ.get("CASMI_REPO"):
+        return Path(os.environ["CASMI_REPO"])
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                         cwd=Path(__file__).resolve().parent).stdout.strip()
+    return Path(top or Path(__file__).resolve().parents[3])
+
+
+ROOT = _checkout()
 BATCHES = {"e180": 486, "otherlight": 185, "othernp": 129, "r2": 392, "myco": 161}
 V2R2 = ("e180", "otherlight", "othernp", "r2")
 STORED = ROOT / "runs/probes/popkey/ext"                 # A_on69_<b>: the stored A' runs (POPKEY s69)

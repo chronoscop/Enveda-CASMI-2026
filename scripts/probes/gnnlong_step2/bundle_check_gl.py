@@ -25,13 +25,25 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 
 MARKER, META = "casmi_bundle.json", "dataset-metadata.json"
 TREES = {f"gl_m3_model_s{s}.txt": f"trees/hot_base_s{s}/final.txt" for s in range(3)} | \
         {f"gl_m3_blend_s{s}.txt": f"trees/hot_C_s{s}/final.txt" for s in range(3)}
 NETS = {f"gl_nn_m2_s{s}.pt": (f"nets/M2_s{s}/final.pt", f"nn_m2_s{s}.pt") for s in range(3)} | \
        {f"gl_nn_c_s{s}.pt": (f"nets/C_s{s}/final.pt", f"nn_c_s{s}.pt") for s in range(3)}
-REG = "/root/Enveda-CASMI-2026/runs/probes/gnnlong/registration_5fold.md"
+def _checkout():
+    """CASMI_REPO, else the git checkout holding this file (a code snapshot under runs/ resolves to the repository around it, as
+    the original runs did); was "/root/Enveda-CASMI-2026" written in (2026-12-04, clean-clone rebuild)."""
+    if os.environ.get("CASMI_REPO"):
+        return Path(os.environ["CASMI_REPO"])
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                         cwd=Path(__file__).resolve().parent).stdout.strip()
+    return Path(top or Path(__file__).resolve().parents[3])
+
+
+ROOT = _checkout()
+REG = str(ROOT / "runs/probes/gnnlong/registration_5fold.md")
 REG_SHA = "622f7cae70d4986aebbf63ce3f2fcbde59f6cbadd60db49a127bdd8c79dfbc55"
 ARCH = ("encoder", "n_extra", "k", "dim", "gnn_layers", "hidden", "layers", "dropout")
 
