@@ -786,7 +786,7 @@ else (M1, M2, model C, the other forward models, PubChem, generation, the source
 | GNN-long fold models 0–4 | `runs/probes/gnnlong/assets/l24` (fold 0, trained as `fwd_20261202T022351Z` in the screening's work folder; best epoch 23, dev NLL 3.6028), `runs/fwd_20261203T030137Z`, `…T030336Z`, `…T081525Z`, `…T081915Z` (folds 1–4; best epochs 19 / 18 / 20 / 20, dev NLL 3.6180 / 3.6270 / 3.5712 / 3.6164) | `scripts/train_forward.py` through `scripts/probes/gnnlong_train/train_wrap.py`; drivers `pipeline.sh` (fold 0, arm l24) and `train_folds.sh` |
 | GNN-long final | `runs/fwd_20261203T182200Z` (best epoch 19 of 24, dev NLL 3.6686; `best.pt` SHA256 `78758976…` = the bundle's `forward2l_best.pt`) | the same; driver `scripts/probes/gnnlong5f/train_final.sh` |
 | five-fold GNN-long CV scores | `runs/fwdcv_gnnlong24_20261203/scores.parquet` (18,743,774 rows, SHA256 `44481359…`) | `scripts/probes/gnnlong5f/fwd_score_fold.py` (folds 1–4; fold 0 by the screening's `fwd_score_f0.py`, the same scorer for fold 0), `assemble.py` (coverage gate against the production scores) |
-| S ranker inputs | `runs/probes/gnnlong/5fold/s2/inputs/base_f<k>/inputs.parquet`: the production inputs `runs/repro_x17c/base_f<k>` with the six `gfwd_*` columns derived from the five-fold GNN-long scores (SHA256 `e5079c8c…`, `7c8c1685…`, `489ca1ce…`, `949f7908…`, `682248ef…`) | `scripts/probes/gnnlong5f/s2_swap_inputs.py` |
+| S ranker inputs | `runs/probes/gnnlong/5fold/s2/inputs/base_f<k>/inputs.parquet`: the production inputs `runs/repro_x17c/base_f<k>` with the six `gfwd_*` columns derived from the five-fold GNN-long scores (SHA256 `e5079c8c…`, `7c8c1685…`, `489ca1ce…`, `949f7908…`, `682248ef…`) | `scripts/probes/gnnlong5f/s2_swap_inputs.py` (pinned by the B′_GL registration; `s2_swap_run.py` runs it unchanged from any checkout) |
 | S finals: trees HS / HCS, networks NMS / NCS, seeds 0–2 | `runs/probes/gnnlong/step2/finals/{trees/hot_base_s<k>, trees/hot_C_s<k>, nets/M2_s<k>, nets/C_s<k>}` | `scripts/train_c_rankers.py` (27 threads), `scripts/train_nn_rankers.py` (24 epochs), final A's configurations; driver `scripts/probes/gnnlong_step2/finals.sh` |
 | bundle | `outputs/bundles/casmi-v3-s3t17c-nn-gl` (`casmi_bundle.json` SHA256 `879729f0…`) | `scripts/probes/gnnlong_step2/derive_gl_bundle.py` |
 | notebook | `build_gnnlong_gl/` (`kaggle_submission.ipynb` `46d9c519…`, `kernel-metadata.json` `64ba4f83…`) | `scripts/build_submission.py` |
@@ -818,7 +818,7 @@ for f in 0 1 2 3 4; do $CASMI_PY -I scripts/probes/gnnlong5f/fwd_score_fold.py -
   --out runs/fwdcv_gnnlong24_20261203/folds/f$f --memfrac 0.30 --workers 18 --threads 2; done
 GL_L24_RUNS=$L24 GL_FOLD0_SCORES=runs/fwdcv_gnnlong24_20261203/folds/f0 $CASMI_PY -I scripts/probes/gnnlong5f/assemble.py
 # 4. S ranker inputs (CPU, under a minute and about 9 GB per fold)
-for k in 0 1 2 3 4; do $CASMI_PY -I scripts/probes/gnnlong5f/s2_swap_inputs.py --fold $k; done
+for k in 0 1 2 3 4; do $CASMI_PY -I scripts/probes/gnnlong5f/s2_swap_run.py --fold $k; done   # s2_swap_inputs.py, paths of this checkout
 # 5. S finals: networks under the GPU lock, then trees (27 LightGBM threads, as ours); GL_CHECK_INPUT_SHA=0 for rebuilt inputs
 #    (the default checks ours), GL_CONTROL=0 leaves out the control trees (H seeds 1 / 2 on the production inputs, a check only)
 GL_CHECK_INPUT_SHA=0 GL_CONTROL=0 bash scripts/probes/gnnlong_step2/finals.sh   # -> runs/probes/gnnlong/step2/finals
@@ -850,14 +850,14 @@ block files; the notebook embeds `src/casmi`
 of `gnnlong-step2` (87 modules, package SHA256 `1a10b7f5…`) and attaches the bundle by its dataset id.
 
 Rebuilt from clean clones (2026-12-04, Arizona time; the venv of section 0; data, artifacts and the input runs linked read-only;
-`gnnlong5f` 229ae5c for step 2, 13495ba for steps 3–4, `gnnlong-step2` b3f521f for the deployment; RTX 4090, the GPU lock held):
+`gnnlong5f` 229ae5c for step 2, 0041563 for step 3, c03dc0c for step 4, `gnnlong-step2` b3f521f for the deployment; RTX 4090, the GPU lock held):
 
 | item | result |
 |---|---|
 | step 2, GNN-long final (`train_final.sh`, the same command; 12:01 AZ) | `config.json` equal to `fwd_20261203T182200Z`'s except `git_commit` / `git_dirty` / `git_diff_sha256` (ours: 5b45970, dirty `75206782…`; the clone: clean); `vocab.npz` byte-identical (`1c8bebcc…`); train 1,765,292 spectra of 251,525 structures, dev 5,000, vocabulary 13,907 products + 16,093 losses, as ours; epoch 0 (seeded, 374 s): dev NLL 4.4158 against 4.4038, dev cosine 0.2570 against 0.2561, train NLL 5.0044 against 4.9857 |
 | step 2, the same run to 24 epochs | running at the time of writing (about 6.2 min per epoch, as ours) |
 | step 3, `assemble.py` from the stored fold scores (CPU, 12 s) | `scores.parquet` byte-identical (`44481359…`, 18,743,774 rows); coverage gate 5 / 5 folds |
-| step 4, `s2_swap_inputs.py` folds 0–4 from the stored five-fold scores (CPU, 0.7–1.1 min, peak 9.2 GB each) | the five S input tables byte-identical (`e5079c8c…`, `7c8c1685…`, `489ca1ce…`, `949f7908…`, `682248ef…`, 1.44 GB each); gate G-b passes in every fold (b1 production columns rederived bit for bit, b2 coverage, b3 73 / 73 unchanged and 6 / 6 swapped columns); a fresh output folder lacked `gates/` (fixed in 13495ba) |
+| step 4, `s2_swap_run.py` folds 0–4 from the stored five-fold scores (CPU, 0.7–1.1 min, peak 9.2 GB each) | the five S input tables byte-identical (`e5079c8c…`, `7c8c1685…`, `489ca1ce…`, `949f7908…`, `682248ef…`, 1.44 GB each); gate G-b passes in every fold (b1 production columns rederived bit for bit, b2 coverage, b3 73 / 73 unchanged and 6 / 6 swapped columns); the same from `s2_swap_inputs.py` with its paths edited (13495ba, superseded) |
 | derivation (`derive_gl_bundle.py`, the command above) | 52 of 53 files byte-identical (the 36 hard links, the 15 block files, `dataset-metadata.json`); `casmi_bundle.json` differs in 13 values: `created_utc`, `git_commit`, `script_sha256` (the script now finds its checkout), the five registration files' paths (in the block and in `derived_from`) and appendix D's SHA256 (D.9 and D.10 were appended after the bundle; the bundled `e5e07ca6…` is the first 26,097 bytes of today's file); with these 13 values put back the file is byte-identical (`879729f0…`) |
 | notebook (`build_submission.py`, the command above) | `kaggle_submission.ipynb` (`46d9c519…`) and `kernel-metadata.json` (`64ba4f83…`) byte-identical |
 
