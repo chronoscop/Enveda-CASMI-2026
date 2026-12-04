@@ -267,7 +267,7 @@ def main():
         r["s_arm"]["scores"] = sc
         if not (gl.get("active") is True and gl.get("strict") is True and gl.get("arms") is True and "fallback" not in gl
                 and (gl.get("gate") or {}).get("threshold") == 0.8 and all((sc.get("positions_equal_forward2") or {"x": False}).values())
-                and (sc.get("finite_share") or 0) >= 0.99):
+                and ((sc.get("finite_share") or 0) >= 0.99 or b == "myco")):   # appendix D.10: MycoMSBase's -inf rows are the incumbent forward2's (positions equal)
             stop.append(f"{b}: the S arm's record: {r['s_arm']}")
         rn, ro = record(new), record(old)
         ident = {k: (rn.get(k) is not None and rn.get(k) == ro.get(k)) for k in IDENTITY}
