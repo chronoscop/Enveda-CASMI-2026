@@ -45,6 +45,7 @@ from ..retrieval.entropy import SearchParams, search_view
 from ..retrieval.fusion import Dispatch, ScoreParams
 from ..retrieval.m1 import M1Ranker
 from ..retrieval.rank import Ranker, neutral_mass
+from .gl_arm import GATE_PREFIX, GL_BLOCK, GLArm, GLGate, apply_gl_arm, gl_switch
 
 BUNDLE_MARKER = "casmi_bundle.json"
 FALLBACK_SMILES = "C"
@@ -498,6 +499,34 @@ def validate_submission(submission, test, top_k=25):
     return {"rows": int(len(submission)), "mean_guesses": round(float(counts.mean()), 2)}
 
 
+def batch_s_star(queries):
+    """s* of every molecule of a method-m3 batch in its order: the M1 library best similarity (m3_tables' s_star). The query-gated
+    submission's quantity (the pre-pass s_star.csv of gated.run_gated; the diagnostics' top1_library_sim) and the S_g gate's
+    (gl_arm.GLGate)."""
+    return queries.s_star.to_numpy(np.float64)
+
+
+def list_text(final, smiles, top_k):
+    """A molecule's submission cell: the SMILES of its first top_k candidates joined by ';' (FALLBACK_SMILES for an empty list)."""
+    top = np.asarray(final[:top_k], dtype=np.int64)
+    return ";".join(smiles[top]) if len(top) else FALLBACK_SMILES
+
+
+def write_gate_files(out_dir, submission, gate, smiles, top_k, prefix=GATE_PREFIX):
+    """A strict run's records of the S_g gate (gl_arm.GLGate, applied): out_dir/<prefix>.csv (molecule_id, s_star, arm) and each arm's
+    lists in the submission's format, <prefix>_arm_<arm>.csv: the submission's rows and order, each ranked molecule's cell from that
+    arm's list (list_text, as the submission's), the other rows (smoke fallbacks) as in the submission. Returns the file names."""
+    out_dir = Path(out_dir)
+    names = [f"{prefix}.csv"]
+    gate.frame().to_csv(out_dir / names[0], index=False)
+    for arm, lists in gate.arms.items():
+        cells = {m: list_text(final, smiles, top_k) for m, final in zip(gate.molecule_ids, lists)}
+        names.append(f"{prefix}_arm_{arm}.csv")
+        submission.assign(smiles=[cells.get(m, s) for m, s in zip(submission.molecule_id, submission.smiles)]) \
+            .to_csv(out_dir / names[-1], index=False)
+    return names
+
+
 def probe_value(probe, ranked, ranked_keys, config, popularity_dir=None, tbx_info=None):
     """The aggregate statistic of a leaderboard probe over the whole test (2026-10-17; an
     experiment, never a final submission): "class1_share" = share of molecules whose best library
@@ -627,7 +656,8 @@ def extra_library(bundle, config):
 
 def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tmp/casmi_work", top_k=25,
         threads=None, mask_test_structures=False, mask_test_pool=False, pubchem_dir=None, popularity_dir=None, probe=None, smoke=None,
-        molecules=None, s_star_only=False, dump_candidates=False, source_shift=True, popularity_alias=None, popularity_arms=False):
+        molecules=None, s_star_only=False, dump_candidates=False, source_shift=True, popularity_alias=None, popularity_arms=False,
+        gl_arms=False):
     """smoke: rank only the first N molecules (sorted ids), the others get FALLBACK_SMILES; None = SMOKE_MOLECULES when this is a
     Kaggle run on the placeholder test (sha256), else 0 (local dry runs always run in full unless asked). molecules: rank only
     these molecule ids (the query-gated submission's branches, casmi.submission.gated; overrides smoke). s_star_only: stop after
@@ -648,10 +678,25 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     official-key counts in one pass, printed; a smoke run raises it). A bundle without a source shift scores once. With
     dump_candidates the dump gets each row's alias key and counts. popularity_arms (research only, needs popularity_alias and
     dump_candidates): the official-key table of the same candidate rows is written to out_dir/candidate_dump_alias_off; the
-    submission files are the alias run's."""
+    submission files are the alias run's.
+    GNN-long step 2, S_g (bundle block "gnnlong", casmi.submission.gl_arm; a bundle without the block, or with "enabled": false, runs
+    exactly as before): after the A path ranked the batch, the S arm scores every candidate row with the block's forward slot (the
+    GNN-long final), replaces the six gfwd_* columns of a copy of the A path's feature table with them and ranks with the four S ranker
+    groups (.25 x their within-query z-scores, model C's M2 family in the same groups, the same veto, prior and order); the source
+    shift's record of the A path is applied unchanged (SourceShift.fixed), never re-estimated. Then the class-1 gate (the block's key
+    gl_arm.GL_GATE_KEY = t, required): each molecule's whole list is the A' arm's (the A path's) when its s* >= t, else the S arm's (s*
+    missing included); s* = batch_s_star (the diagnostics' top1_library_sim). Any exception in the S arm or the gate keeps the A path's
+    lists for the whole batch (printed, recorded in the manifest's "gnnlong"), except in a strict run (a smoke run, gl_arms), which
+    raises. A strict run also asserts the S arm active (it is computed even when every molecule is gated) and writes out_dir/gl_gate.csv
+    (molecule_id, s_star, arm) and each arm's lists in the submission's format (gl_gate_arm_a_prime.csv, gl_gate_arm_s.csv). gl_arms
+    (research only, needs the switched-on block and dump_candidates): candidate_dump is the S arm's dump (each row's GNN-long ll and
+    cosine in gfwdl_ll / gfwdl_cos), candidate_dump_gl_off the A path's dump of the same candidate rows; the submission files are the
+    gated lists."""
     import numba
     if popularity_arms and not (popularity_alias and dump_candidates):
         raise ValueError("popularity_arms needs popularity_alias and dump_candidates")
+    if gl_arms and not dump_candidates:
+        raise ValueError("gl_arms needs dump_candidates")
     timings, started = {}, time.monotonic()
     out_dir, work = Path(out_dir), Path(work_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -749,6 +794,8 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     c_info = None   # model C's summary (m2c bundles)
     shift_info = None   # the source shift's record of the batch (bundles with a source_shift block)
     tbx_info = None     # the TBx step's record of the batch (bundles with a tbx_em block)
+    gl_info = None      # the S arm's record (m3 bundles; set in the m3 block)
+    gl_gate = None      # the S_g class-1 gate of the batch (a switched-on gnnlong block)
     if method == "m3":
         import lightgbm as lgb
         from ..ranker.inference import (add_pubchem, bundle_spectra, forward_candidate_scores, m3_orders, m3_tables, pubchem_inputs,
@@ -832,6 +879,26 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                 alt_groups = tuple(alt_groups) + c_nets
             print(f"Ranker groups: {len(trees)} tree + {len(nets['groups'])} network, weights {booster['weights']}"
                   + (f", model C's M2 family in groups {list(alt_groups)}" if c_config is not None else ""), flush=True)
+        gl_arm, gl_strict, gl_dump_spec = None, bool(smoke) or gl_arms, None
+        if gl_switch(config):   # GNN-long step 2, S_g (casmi.submission.gl_arm): loaded and checked before the heavy stages
+            gl_info = {"enabled": True, "active": False, "strict": gl_strict, "arms": bool(gl_arms)}
+            try:
+                t_gl = time.monotonic()
+                gl_arm = GLArm(bundle, config, compute_device(), alt_groups if c_config is not None else ())
+                timings["gl_load_seconds"] = round(time.monotonic() - t_gl, 1)
+                gl_info.update(gl_arm.summary())
+                print("gnnlong S arm: " + json.dumps(gl_arm.summary()), flush=True)
+            except Exception as error:
+                if gl_strict:
+                    raise
+                print(f"gnnlong S arm: loading failed ({error!r}); this run keeps the A path (A')", flush=True)
+                gl_info["fallback"] = repr(error)
+                gl_arm = None
+        elif gl_arms:
+            raise ValueError("gl_arms needs a bundle whose gnnlong block is switched on")
+        elif config.get(GL_BLOCK) is not None:
+            print("gnnlong S arm: the bundle's block is switched off; the A path", flush=True)
+            gl_info = {"enabled": False}
         if "pubchem" in config:
             from ..retrieval.pubchem_channel import run_bundles
             t_pc = time.monotonic()
@@ -1030,6 +1097,24 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                                                      **({"batch_s_star_below": shift_info["batch_s_star_below"],
                                                          "queries_left_out": shift_info["queries_left_out"]}
                                                         if "batch_s_star_below" in shift_info else {})}), flush=True)
+            if gl_arm is not None:   # S_g: the S arm on the A path's table, with the A path's source-shift record fixed, then the gate
+                a_table, a_dump = m3_features, dump
+                gl_gate = GLGate(gl_arm.gate_threshold, batch_s_star(tables[0]), list(rows_by_molecule.keys()))
+                orders, m3_features, dump, gl_scores = apply_gl_arm(
+                    gl_arm, gl_strict, orders, m3_features, dump, shift, queries_t, reference, prior, c_scores,
+                    lambda: forward_candidate_scores(_forward_scorer(bundle, gl_arm.forward_config), merged, molecule_rows, curated,
+                                                     *_forward_inputs(test), pool, extra, fingerprints, workers=threads or available_cpus()),
+                    forward2, gl_info, timings, gl_gate)
+                if gl_scores is None:
+                    gl_gate = None
+                if gl_strict and not (gl_info.get("active") and gl_scores is not None):   # computed even when every molecule is gated
+                    raise AssertionError("strict run: the gnnlong S arm is not active")
+                if gl_scores is not None:   # the candidate dump: the S arm's (with each row's GNN-long scores), and with gl_arms the A path's
+                    gl_dump_spec = {"config": {**config, "m3": gl_arm.m3_for_dump},
+                                    "extra": {**(alias_rows or {}), "gfwdl_ll": np.asarray(gl_scores[0], np.float64),
+                                              "gfwdl_cos": np.asarray(gl_scores[1], np.float64)},
+                                    "off": (a_table, a_dump) if gl_arms else None}
+                del a_table, a_dump
             gen_count = len(generated) if generated is not None else None
             smiles = np.concatenate([smiles] + [e.output_smiles.to_numpy() for e in extra])
             keys = np.concatenate([keys] + [e.official_key.to_numpy() for e in extra])
@@ -1069,9 +1154,17 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
         if dump is not None:   # research only: every candidate row's ranker scores (write_candidate_dump)
             t_dump = time.monotonic()
             dump_info = write_candidate_dump(out_dir / CANDIDATE_DUMP, m3_features, dump, keys, smiles, list(rows_by_molecule.keys()),
-                                             tables[0], config, bundle, pc_diagnostics, extra_columns=alias_rows)
+                                             tables[0], config if gl_dump_spec is None else gl_dump_spec["config"], bundle, pc_diagnostics,
+                                             extra_columns=alias_rows if gl_dump_spec is None else gl_dump_spec["extra"])
             timings["candidate_dump_seconds"] = round(time.monotonic() - t_dump, 1)
             print(f"candidate dump: {dump_info['rows']:,} rows of {dump_info['molecules']} molecules -> {out_dir / CANDIDATE_DUMP}", flush=True)
+            if gl_dump_spec is not None and gl_dump_spec["off"] is not None:   # gl_arms: the A path's dump of the same candidate rows
+                folder = out_dir / f"{CANDIDATE_DUMP}_gl_off"
+                info_gl_off = write_candidate_dump(folder, gl_dump_spec["off"][0], gl_dump_spec["off"][1], keys, smiles,
+                                                   list(rows_by_molecule.keys()), tables[0], config, bundle, pc_diagnostics,
+                                                   extra_columns=alias_rows)
+                print(f"candidate dump (gnnlong off, the A path): {info_gl_off['rows']:,} rows -> {folder}", flush=True)
+            gl_dump_spec = None
             if arm_off is not None:   # popularity_arms: the official-key arm's dump next to it
                 folder = out_dir / f"{CANDIDATE_DUMP}_alias_off"
                 off_rows = None if alias_rows is None else {k: (alias_rows[k.replace("popularity_", "official_", 1)] if k.startswith("popularity_") else v)
@@ -1098,7 +1191,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
             route = "library"
         top = np.asarray(final[:top_k], dtype=np.int64)
         ranked_keys[molecule_id] = keys[top].tolist()
-        record = {"molecule_id": molecule_id, "smiles": ";".join(smiles[top]) if len(top) else FALLBACK_SMILES,
+        record = {"molecule_id": molecule_id, "smiles": list_text(final, smiles, top_k),
                   "n_spectra": int(len(rows)), "n_candidates": n_candidates, "window": window,
                   "top1_library_sim": s_star, "route": route}
         if pc_diagnostics is not None:
@@ -1128,6 +1221,8 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     report = validate_submission(submission, pd.DataFrame({"molecule_id": all_ids}), top_k)
     submission.to_csv(out_dir / "submission.csv", index=False)
     ranked.drop(columns=["smiles"]).to_csv(out_dir / "submission_diagnostics.csv", index=False)
+    if gl_gate is not None and gl_gate.take_a is not None and gl_info.get("strict"):   # S_g records (strict runs): s*, arm, both arms' lists
+        gl_info["gate_files"] = write_gate_files(out_dir, submission, gl_gate, smiles, top_k)
     summary = {"method": method, "bundle": config, "rdkit": rdkit, "validation": report, "smoke": int(smoke),
                "test_spectra": int(len(test)), "test_molecules": int(len(rows_by_molecule)),
                "test_peaks_removed_above_precursor_plus_2da": removed,
@@ -1146,6 +1241,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                **({"source_shift": shift_info} if shift_info is not None else {}),
                **({"tbx_em": tbx_info} if tbx_info is not None else {}),
                **({"popularity_alias": alias_info} if alias_info is not None else {}),
+               **({"gnnlong": gl_info} if gl_info is not None else {}),
                "placeholder_check": placeholder_check(test, hashes, library, ranked_keys),
                "device": _device_summary(),
                "timings": {**timings, "total_seconds": round(time.monotonic() - started, 1)}}

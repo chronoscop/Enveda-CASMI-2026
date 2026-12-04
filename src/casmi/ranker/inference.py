@@ -545,3 +545,13 @@ def forward_candidate_scores(scorer, candidates, molecule_rows, curated, adducts
         for (a, b), (l_, c_) in zip(spans, scorer.score_many(items)):
             ll[a:b], cos[a:b] = l_, c_
     return ll, cos
+
+
+def m3_rescore(model, used, features, queries, reference=None, veto=0.0, prior=None, m2_alt=None, alt_groups=(), dump=None,
+               source_shift=None, tbx_em=None):
+    """m3_orders' scoring step alone, on a feature table m3_orders returned (or that table with columns replaced): the rankers' scores
+    (model, used), the prior, the post-hoc veto, the source shift, the TBx step and the order, exactly as m3_orders does after it
+    built the table. GNN-long step 2's S arm (casmi.submission.gl_arm) scores the A path's table with its gfwd_* columns replaced by
+    the S rankers this way, with the A path's source-shift record fixed (SourceShift.fixed). Returns (ranked pool ids per query, the
+    table)."""
+    return _m3_score(model, used, features, queries, reference, veto, prior, m2_alt, alt_groups, dump, source_shift, tbx_em)
