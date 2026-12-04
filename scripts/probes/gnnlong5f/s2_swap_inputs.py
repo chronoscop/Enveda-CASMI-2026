@@ -17,9 +17,8 @@ Gate G-b, per fold (the swapped dump is written only when the first three pass; 
       bit-identical to the production dump's; each gfwd column bit-identical to the L24 derivation
   report only: per gfwd column the rows that differ from production, and the -50 floor (-inf) rows of both
 
-    .venv/bin/python -I scripts/probes/gnnlong5f/s2_swap_inputs.py --fold K [--l24-scores <scores.parquet>] [--out-root <dir>]
-Writes runs/probes/gnnlong/5fold/s2/inputs/base_f<K>/inputs.parquet and runs/probes/gnnlong/5fold/s2/gates/b_f<K>.json (defaults; the
-checkout is CASMI_REPO, else the one holding this file).
+    .venv/bin/python -I scripts/probes/gnnlong5f/s2_swap_inputs.py --fold K
+Writes runs/probes/gnnlong/5fold/s2/inputs/base_f<K>/inputs.parquet and runs/probes/gnnlong/5fold/s2/gates/b_f<K>.json.
 """
 import argparse
 import hashlib
@@ -31,9 +30,7 @@ import time
 
 for _n in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
     os.environ[_n] = "4"
-# the checkout: CASMI_REPO, else the one holding this file (was "/root/Enveda-CASMI-2026" written in; 2026-12-04, clean-clone rebuild)
-ROOT = Path(os.environ.get("CASMI_REPO") or Path(__file__).resolve().parents[3])
-sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, "/root/Enveda-CASMI-2026/src")
 
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
@@ -44,6 +41,7 @@ from casmi.ranker.features import add_forward_features  # noqa: E402
 
 pa.set_cpu_count(4)
 pa.set_io_thread_count(4)
+ROOT = Path("/root/Enveda-CASMI-2026")
 S2 = ROOT / "runs/probes/gnnlong/5fold/s2"
 PROD_DUMP = ROOT / "runs/repro_x17c/base_f{k}/inputs.parquet"
 TEMPLATE = ROOT / "runs/m3_20261025T063530Z/oof.parquet"
@@ -102,22 +100,18 @@ def derive(frame, keys, scores_path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--fold", type=int, required=True)
-    ap.add_argument("--l24-scores", default=str(L24_SCORES), help="the five-fold GNN-long CV scores (default: the registered run's)")
-    ap.add_argument("--out-root", default=str(S2), help="writes <out-root>/inputs/base_f<K>/inputs.parquet and <out-root>/gates/b_f<K>.json")
     args = ap.parse_args()
     k = args.fold
-    l24_scores, s2 = Path(args.l24_scores), Path(args.out_root)
-    out_dir = s2 / "inputs" / f"base_f{k}"
+    out_dir = S2 / "inputs" / f"base_f{k}"
     out = out_dir / "inputs.parquet"
-    rec_path = s2 / "gates" / f"b_f{k}.json"
-    rec_path.parent.mkdir(parents=True, exist_ok=True)   # 2026-12-04: a fresh output root has no gates/ yet (the original's had)
+    rec_path = S2 / "gates" / f"b_f{k}.json"
     if rec_path.is_file() and json.loads(rec_path.read_text()).get("pass"):
         raise SystemExit(f"{rec_path} already passed (one swapped dump per fold)")
     rec = {"gate": "G-b", "fold": k, "script_sha256": sha256(__file__), "production_dump": str(PROD_DUMP).format(k=k),
-           "production_scores": str(PROD_SCORES), "l24_scores": str(l24_scores), "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+           "production_scores": str(PROD_SCORES), "l24_scores": str(L24_SCORES), "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     rec["production_dump_sha256"] = sha256(str(PROD_DUMP).format(k=k))
     rec["production_scores_sha256"] = sha256(PROD_SCORES)
-    rec["l24_scores_sha256"] = sha256(l24_scores)
+    rec["l24_scores_sha256"] = sha256(L24_SCORES)
     if rec["production_scores_sha256"] != PROD_SCORES_SHA:
         raise SystemExit("the production score archive differs from its recorded sha256")
     prod = pq.read_table(str(PROD_DUMP).format(k=k))
@@ -135,7 +129,7 @@ def main():
                  "pass": all(v["bit_equal"] for v in b1.values())}
     log(f"b1 {rec['b1']['pass']}: " + ", ".join(f"{c} {v['bit_equal']}" for c, v in b1.items()))
     # b2: L24 coverage
-    fl, found_l, n_l = derive(frame, keys, l24_scores)
+    fl, found_l, n_l = derive(frame, keys, L24_SCORES)
     b2 = {"score_rows_read": n_l, "rows_with_score": int(found_l.sum()), "missing_vs_production": int((found_p & ~found_l).sum()),
           "extra_vs_production": int((~found_p & found_l).sum()),
           "gfwd_ll_nan_positions_equal": bool(np.array_equal(np.isnan(fl.gfwd_ll.to_numpy()), np.isnan(frame.gfwd_ll.to_numpy()))),
