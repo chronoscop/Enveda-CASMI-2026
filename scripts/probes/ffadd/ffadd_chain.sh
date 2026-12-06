@@ -4,9 +4,11 @@
 # its last.pt. No reading is run here (the main session runs read_ffadd.py once after SCORE_DONE).
 #  0) checks: the registration's frozen prefix; the pinned files (pins.sha256: training code of main 5b45970, the FF-LEN recipe, this
 #     arm's scorer / gate / check / reader, the production FF fold-1..4 models and archive); gate/prep_cpu.json passed with gate_ff.py.
-#  1) waits (polling every 300 s) until runs/probes/gnn768/5fold/s2 has RANKS_DONE, or RANKS_FAIL, or a TRAIN2_END with FAIL, and the
-#     process in s2/logs/train2.pid (s2_train.sh) has exited; CHAIN_FAIL (time) if not seen by 12-07 06:00 AZ (13:00Z, the step-1
-#     reading deadline, which also stops every later step that has not started by then).
+#  1) waits (polling every 300 s) until runs/probes/gnn768/5fold/s2 has RANKS_DONE and the process in s2/logs/train2.pid (s2_train.sh)
+#     has exited (registration section 3: FF training only after RANKS_DONE; a RANKS_FAIL / TRAIN2_END FAIL is logged and waited
+#     through, so a re-run of S_g4's step 2 keeps the GPU), or until the main session writes runs/probes/ffadd/GO_WITHOUT_S2;
+#     CHAIN_FAIL (time) if neither by 12-07 06:00 AZ (13:00Z, the step-1 reading deadline, which also stops every later step that
+#     has not started by then; a fold is not started unless about 3 h remain). Appendix A supplement: review items 1, 2, hint 1.
 #     Then waits until registration.md carries appendix A with this driver's sha256 and matches registration.sha256 (same deadline).
 #  2) the scoring-path gate, GPU part: waits while /tmp/casmi_gpu_priority exists, holds /tmp/casmi_gpu.lock, re-scores the production
 #     FF fold-k models (k = 1..4; runs/fwdcv_20261020T132042Z_3's "models") on 200 sampled base queries of fold k (ff_score_fold.py
@@ -96,11 +98,15 @@ wait_s2() {
   local n=0 m
   while true; do
     m=$(s2_marker)
-    if [ -n "$m" ] && ! s2_alive; then
+    if [ -f $S2/RANKS_DONE ] && ! s2_alive; then
       log "GNN768-ADD step 2 finished: $m; its driver (PID $(cat $S2/logs/train2.pid 2> /dev/null)) has exited"
       return 0
     fi
-    deadline_ok || fail "time: GNN768-ADD step 2 end (RANKS_DONE / RANKS_FAIL / TRAIN2_END FAIL with its driver exited) not seen by 12-07 06:00 AZ"
+    if [ -f $P/GO_WITHOUT_S2 ]; then
+      log "GO_WITHOUT_S2 present (main session): $(head -c 200 $P/GO_WITHOUT_S2 | tr '\n' ' '); starting without RANKS_DONE (marker: ${m:-none})"
+      return 0
+    fi
+    deadline_ok || fail "time: GNN768-ADD step 2 RANKS_DONE (with its driver exited) or GO_WITHOUT_S2 not seen by 12-07 06:00 AZ"
     if [ $((n % 12)) -eq 0 ]; then
       log "waiting for GNN768-ADD step 2 (marker: ${m:-none}; driver alive: $(s2_alive && echo yes || echo no); last line: $(tail -1 $S2/logs/train2.log 2> /dev/null | cut -c1-160))"
     fi
@@ -326,9 +332,12 @@ fold_step() {
      && [ "$(json_field $d/check.json best_pt_sha256)" = "$(sha256sum $rd/best.pt | cut -d' ' -f1)" ]; then
     log "fold $k: trained, scored and checked; skipped"
   else
+    [ $(( $(now) + 3 * 3600 )) -le $DEADLINE ] || fail "time: fold $k would not finish before 12-07 06:00 AZ (a fold needs about 3 h)"
     msg=$(pins_ok); rc=$?; log "fold $k: $msg"; [ $rc -eq 0 ] || fail "fold $k: $msg"
     wait_resources "fold $k"
     acquire_gpu "fold $k"
+    [ $(( $(now) + 3 * 3600 )) -le $DEADLINE ] || { release_gpu; fail "time: fold $k would not finish before 12-07 06:00 AZ (a fold needs about 3 h)"; }
+    msg=$(pins_ok); rc=$?; log "fold $k (lock held): $msg"; [ $rc -eq 0 ] || { release_gpu; fail "fold $k: $msg"; }
     train_fold $k
     rc=$?
     [ $rc -eq 99 ] && { release_gpu; fail "time: fold $k training had not finished by 12-07 06:00 AZ"; }
@@ -374,6 +383,7 @@ main() {
   for k in 1 2 3 4; do
     fold_step $k
   done
+  msg=$(pins_ok); rc=$?; log "before SCORE_DONE: $msg"; [ $rc -eq 0 ] || fail "$msg"
   log "SCORE_DONE (four folds trained, scored and checked)"
   echo "SCORE_DONE" > $END
 }
