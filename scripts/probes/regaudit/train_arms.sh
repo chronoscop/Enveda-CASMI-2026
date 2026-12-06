@@ -93,11 +93,17 @@ for a in L24 R; do
   if [ ! -f $e/best.pt ]; then mkdir -p $e && cp $rd/ema.pt $e/best.pt && cp $rd/config.json $rd/vocab.npz $e/ && say "$a: EMA copy $e (from $rd/ema.pt)"; fi
   echo $e > $O/runs/$a-EMA.rundir
 done
-for a in G $ORDER L24-EMA R-EMA; do
+# order: the gate, the controls and candidates, the EMA copies, then the report-only data arms P3 / A1 last. P3 / A1 build their
+# own vocabulary from their own training spectra, which the pinned scorer refuses (production vocabulary only): their scoring
+# failure is logged and skipped (report-only arms; appendix D), never fatal.
+for a in G C8a C8b L24 W D B R RL L24-EMA R-EMA P3 A1; do
   rd=$(cat $O/runs/$a.rundir); d=$O/scores/$a
   if [ -f $d/scores.parquet ] && [ -f $d/config.json ]; then say "$a: scored earlier"; continue; fi
   say "$a: scoring $rd"
-  $PY -I $SC --fold 0 --run $rd --out $d --memfrac 0.30 --workers 14 --threads 2 > $O/logs/score_$a.log 2>&1 || fail "$a scoring"
+  if ! $PY -I $SC --fold 0 --run $rd --out $d --memfrac 0.30 --workers 14 --threads 2 > $O/logs/score_$a.log 2>&1; then
+    if [ "$a" = P3 ] || [ "$a" = A1 ]; then say "$a: not scored by the pinned scorer ($(tail -1 $O/logs/score_$a.log | cut -c1-160)); report-only arm skipped"; rm -rf $d; continue; fi
+    fail "$a scoring"
+  fi
   say "$a scored: $(grep 'done:' $O/logs/score_$a.log | tail -1)"
   if [[ " $ORDER " == *" $a "* ]] && [ -f $rd/last.pt ]; then sz=$(du -h $rd/last.pt | cut -f1); rm -f $rd/last.pt; printf '%s AZ\tREGAUDIT driver: deleted %s/last.pt (%s; resume state of a finished arm; best.pt kept)\n' "$(TZ=America/Phoenix date '+%Y-%m-%d %H:%M')" "$rd" "$sz" >> $R/deletions.log; fi
 done
