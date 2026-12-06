@@ -136,8 +136,12 @@ def main():
     parser.add_argument("--layers", type=int, default=3)
     parser.add_argument("--dropout", type=float, default=0.1)
     parser.add_argument("--weight-decay", type=float, default=1e-4, help="AdamW weight decay (1e-4 = the long-standing default)")
-    parser.add_argument("--input-dropout", type=float, default=0.0, help="mlp encoder: dropout on the structure bits during "
-                        "training only (inverted dropout; 0 = off, the long-standing default)")
+    parser.add_argument("--wd-matrix-only", action="store_true", help="apply --weight-decay to weight matrices only (ndim >= 2), "
+                        "not to biases or LayerNorm weights (the plain encoders' optimizer; off = the long-standing all-parameter decay)")
+    parser.add_argument("--input-dropout", type=float, default=0.0, help="mlp encoder: during training only, clear each set "
+                        "structure bit with this probability, without rescaling (0 = off, the long-standing default)")
+    parser.add_argument("--ema-decay", type=float, default=0.0, help="also keep an exponential moving average of the weights "
+                        "(per optimizer step) and save it as ema.pt after every epoch (0 = off); best.pt is unchanged")
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--batch-size", type=int, default=1024)
     parser.add_argument("--epochs", type=int, default=8)
@@ -361,8 +365,13 @@ def main():
         route = {id(p) for p in model.route_parameters()}
         opt = torch.optim.AdamW([{"params": [p for p in model.parameters() if id(p) not in route]},
                                  {"params": model.route_parameters(), "lr": args.lr * args.route_lr_mult}], lr=args.lr, weight_decay=args.weight_decay)
+    elif args.wd_matrix_only:
+        opt = torch.optim.AdamW([{"params": [p for p in model.parameters() if p.ndim >= 2], "weight_decay": args.weight_decay},
+                                 {"params": [p for p in model.parameters() if p.ndim < 2], "weight_decay": 0.0}], lr=args.lr)
     else:
         opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    ema = (torch.optim.swa_utils.AveragedModel(model, multi_avg_fn=torch.optim.swa_utils.get_ema_multi_avg_fn(args.ema_decay))
+           if args.ema_decay > 0 else None)
     steps_per_epoch = math.ceil(len(train_idx) / args.batch_size)
     total = steps_per_epoch * args.epochs if not args.max_steps else args.max_steps
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 1000) * 0.5 * (1 + math.cos(math.pi * min(s, total) / total)))
@@ -377,7 +386,7 @@ def main():
         if args.encoder == "mlp":
             structs = pool_bits[ids].float()
             if args.input_dropout > 0 and model.training:
-                structs = torch.nn.functional.dropout(structs, p=args.input_dropout, training=True)
+                structs = structs * (torch.rand_like(structs) >= args.input_dropout).to(structs.dtype)
         elif args.encoder == "gnnfrag":
             structs = (store, fstore, struct_index[ids])
         else:
@@ -516,6 +525,8 @@ def main():
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
             sched.step()
+            if ema is not None:
+                ema.update_parameters(model)
             run_loss += float(nll.detach())
             block.append(float(nll.detach()))
             n_batches += 1
@@ -542,6 +553,9 @@ def main():
             torch.save({"model": {k: v.half() if v.is_floating_point() else v for k, v in model.state_dict().items()}, "epoch": epoch,
                         "k": len(vocab), "hidden": args.hidden, "layers": args.layers, "dropout": args.dropout, **meta_ckpt},
                        out / f"epoch_{epoch}.pt")
+        if ema is not None:   # report-only weights: the moving average at the end of this epoch (not restored by --resume)
+            torch.save({"model": ema.module.state_dict(), "epoch": epoch, "k": len(vocab), "hidden": args.hidden,
+                        "layers": args.layers, "dropout": args.dropout, "ema_decay": args.ema_decay, **meta_ckpt}, out / "ema.pt")
         torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(), "history": history,
                     "best": best, "step": step, "epoch": epoch}, out / "last.pt")
         (out / "history.json").write_text(json.dumps(history, indent=1), encoding="utf-8")
