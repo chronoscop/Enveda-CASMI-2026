@@ -135,6 +135,9 @@ def main():
     parser.add_argument("--hidden", type=int, default=2048)
     parser.add_argument("--layers", type=int, default=3)
     parser.add_argument("--dropout", type=float, default=0.1)
+    parser.add_argument("--weight-decay", type=float, default=1e-4, help="AdamW weight decay (1e-4 = the long-standing default)")
+    parser.add_argument("--input-dropout", type=float, default=0.0, help="mlp encoder: dropout on the structure bits during "
+                        "training only (inverted dropout; 0 = off, the long-standing default)")
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--batch-size", type=int, default=1024)
     parser.add_argument("--epochs", type=int, default=8)
@@ -353,13 +356,13 @@ def main():
             return model
         model.train = train_route_only
         model.train()
-        opt = torch.optim.AdamW(model.route_parameters(), lr=args.lr * args.route_lr_mult, weight_decay=1e-4)
+        opt = torch.optim.AdamW(model.route_parameters(), lr=args.lr * args.route_lr_mult, weight_decay=args.weight_decay)
     elif args.encoder == "gnnfrag":   # trained with the encoder (from a gnn run or from scratch); the route at its own rate
         route = {id(p) for p in model.route_parameters()}
         opt = torch.optim.AdamW([{"params": [p for p in model.parameters() if id(p) not in route]},
-                                 {"params": model.route_parameters(), "lr": args.lr * args.route_lr_mult}], lr=args.lr, weight_decay=1e-4)
+                                 {"params": model.route_parameters(), "lr": args.lr * args.route_lr_mult}], lr=args.lr, weight_decay=args.weight_decay)
     else:
-        opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
+        opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     steps_per_epoch = math.ceil(len(train_idx) / args.batch_size)
     total = steps_per_epoch * args.epochs if not args.max_steps else args.max_steps
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 1000) * 0.5 * (1 + math.cos(math.pi * min(s, total) / total)))
@@ -373,6 +376,8 @@ def main():
         m = len(ids) // len(b)
         if args.encoder == "mlp":
             structs = pool_bits[ids].float()
+            if args.input_dropout > 0 and model.training:
+                structs = torch.nn.functional.dropout(structs, p=args.input_dropout, training=True)
         elif args.encoder == "gnnfrag":
             structs = (store, fstore, struct_index[ids])
         else:
