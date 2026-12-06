@@ -1,5 +1,6 @@
 #!/bin/bash
-# REGAUDIT arms driver (registration runs/probes/regaudit/registration.md, sha a1586bed..., written 2026-12-06T20:15:12Z).
+# REGAUDIT arms driver (registration runs/probes/regaudit/registration.md, frozen sha a1586bed...; arms as revised in its appendix B,
+# written before any arm was trained).
 # Waits for the GPU lock (held by FFADD until its fold-4 scoring ends), then holds it for the whole GPU part: starts the arms of
 # registration section 1 as soon as the GPU has room (>= 6 GB free for an MLP arm, >= 11 GB for the GNN arm; at most 6 at once),
 # then scores each finished arm's best.pt on every fold-0 candidate row (fwd_score_fold.py --fold 0, pinned), deletes last.pt
@@ -29,14 +30,19 @@ flock 9
 say "GPU lock held; free $(free_mib) MiB; disk $(df -BG --output=avail / | tail -1 | tr -dc 0-9) GB"
 MLP_BASE="--annot runs/annot_full_20261010T012540Z --m1-run runs/m1_20261011T042236Z --fold 0 --k 30000 --encoder mlp --hidden 2048 --layers 3 --lr 0.001 --batch-size 1024 --min-explained 0.5 --min-vocab-share 0.3 --dev-max 5000"
 declare -A CMD NEED EP
-CMD[M-C1]="$MLP_BASE --dropout 0.1 --epochs 8 --seed 1234";                                   NEED[M-C1]=6000;  EP[M-C1]=8
-CMD[M-C2]="$MLP_BASE --dropout 0.1 --epochs 8 --seed 4321";                                   NEED[M-C2]=6000;  EP[M-C2]=8
-CMD[M-R1]="$MLP_BASE --dropout 0.1 --weight-decay 0.05 --epochs 16 --seed 1234";              NEED[M-R1]=6000;  EP[M-R1]=16
-CMD[M-R2]="$MLP_BASE --dropout 0.3 --weight-decay 0.05 --epochs 16 --seed 1234";              NEED[M-R2]=6000;  EP[M-R2]=16
-CMD[M-R3]="$MLP_BASE --dropout 0.3 --weight-decay 0.05 --input-dropout 0.2 --epochs 24 --seed 1234"; NEED[M-R3]=6000; EP[M-R3]=24
-CMD[M-A1]="${MLP_BASE/runs\/annot_full_20261010T012540Z/runs/annot_full_20261206T201339Z} --dropout 0.1 --epochs 8 --seed 1234"; NEED[M-A1]=6000; EP[M-A1]=8
-CMD[G-R1]="--annot runs/annot_full_20261010T012540Z --m1-run runs/m1_20261011T042236Z --fold 0 --k 30000 --encoder gnn --dim 512 --gnn-layers 8 --hidden 2048 --layers 3 --dropout 0.1 --lr 0.001 --batch-size 1024 --epochs 24 --min-explained 0.5 --min-vocab-share 0.3 --dev-max 5000 --seed 1234 --weight-decay 0.05"; NEED[G-R1]=11000; EP[G-R1]=24
-ORDER="G-R1 M-C1 M-C2 M-R1 M-R2 M-R3 M-A1"
+L24B="$MLP_BASE --epochs 24 --seed 1234"
+CMD[C8a]="$MLP_BASE --dropout 0.1 --epochs 8 --seed 1234";                                               EP[C8a]=8
+CMD[C8b]="$MLP_BASE --dropout 0.1 --epochs 8 --seed 4321";                                               EP[C8b]=8
+CMD[L24]="$L24B --dropout 0.1 --ema-decay 0.999";                                                        EP[L24]=24
+CMD[W]="$L24B --dropout 0.1 --weight-decay 0.05 --wd-matrix-only";                                       EP[W]=24
+CMD[D]="$L24B --dropout 0.3";                                                                            EP[D]=24
+CMD[B]="$L24B --dropout 0.1 --input-dropout 0.2";                                                        EP[B]=24
+CMD[R]="$L24B --dropout 0.3 --weight-decay 0.05 --wd-matrix-only --input-dropout 0.2 --ema-decay 0.999"; EP[R]=24
+CMD[RL]="$L24B --dropout 0.2 --weight-decay 0.01 --wd-matrix-only --input-dropout 0.1";                  EP[RL]=24
+CMD[P3]="${L24B/--min-explained 0.5 --min-vocab-share 0.3/--min-explained 0.3 --min-vocab-share 0.2} --dropout 0.1"; EP[P3]=24
+CMD[A1]="${L24B/runs\/annot_full_20261010T012540Z/runs/annot_full_20261206T201339Z} --dropout 0.1";      EP[A1]=24
+for a in C8a C8b L24 W D B R RL P3 A1; do NEED[$a]=6000; done
+ORDER="C8a C8b L24 W D B R RL P3 A1"
 declare -A PID
 start_arm() {
   local a=$1 rd log
@@ -80,12 +86,19 @@ for a in $ORDER; do
   [ -n "$rd" ] && echo "$rd" > $O/runs/$a.rundir
   [ -n "$rd" ] && [ "$(epochs $rd)" -ge "${EP[$a]}" ] || fail "$a did not finish ${EP[$a]} epochs ($rd)"
 done
-for a in $ORDER; do
+# gate G: the production fold-0 MLP (runs/fwd_20261011T091325Z) re-scored by the same path; EMA copies of L24 and R (report only)
+echo $R/runs/fwd_20261011T091325Z > $O/runs/G.rundir
+for a in L24 R; do
+  rd=$(cat $O/runs/$a.rundir); e=$O/ema/$a
+  if [ ! -f $e/best.pt ]; then mkdir -p $e && cp $rd/ema.pt $e/best.pt && cp $rd/config.json $rd/vocab.npz $e/ && say "$a: EMA copy $e (from $rd/ema.pt)"; fi
+  echo $e > $O/runs/$a-EMA.rundir
+done
+for a in G $ORDER L24-EMA R-EMA; do
   rd=$(cat $O/runs/$a.rundir); d=$O/scores/$a
   if [ -f $d/scores.parquet ] && [ -f $d/config.json ]; then say "$a: scored earlier"; continue; fi
   say "$a: scoring $rd"
   $PY -I $SC --fold 0 --run $rd --out $d --memfrac 0.30 --workers 14 --threads 2 > $O/logs/score_$a.log 2>&1 || fail "$a scoring"
   say "$a scored: $(grep 'done:' $O/logs/score_$a.log | tail -1)"
-  if [ -f $rd/last.pt ]; then sz=$(du -h $rd/last.pt | cut -f1); rm -f $rd/last.pt; printf '%s AZ\tREGAUDIT driver: deleted %s/last.pt (%s; resume state of a finished arm; best.pt kept)\n' "$(TZ=America/Phoenix date '+%Y-%m-%d %H:%M')" "$rd" "$sz" >> $R/deletions.log; fi
+  if [[ " $ORDER " == *" $a "* ]] && [ -f $rd/last.pt ]; then sz=$(du -h $rd/last.pt | cut -f1); rm -f $rd/last.pt; printf '%s AZ\tREGAUDIT driver: deleted %s/last.pt (%s; resume state of a finished arm; best.pt kept)\n' "$(TZ=America/Phoenix date '+%Y-%m-%d %H:%M')" "$rd" "$sz" >> $R/deletions.log; fi
 done
 say "SCORE_DONE"; echo "SCORE_DONE $(date -u +%FT%TZ)" > $O/ARMS_END
