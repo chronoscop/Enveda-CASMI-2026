@@ -22,6 +22,7 @@ fail() { say "FAIL $*"; echo "FAIL $* ($(date -u +%FT%TZ))" > $O/ARMS_END; exit 
 [ "$(sha256sum $SC | cut -d' ' -f1)" = 86e49514b2a1539e5a0a589a9887f07ab718a339d367db918100cd4fbeea5870 ] || fail "scorer changed"
 [ "$(sha256sum $W/scripts/train_forward.py | cut -c1-16)" = 9d509591bf14101c ] || fail "trainer changed"
 free_mib() { nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1 | tr -dc 0-9; }
+rss_gib() { awk '/^total_rss /{printf "%d", $2/1073741824}' /sys/fs/cgroup/memory/memory.stat; }
 epochs() { [ -f $1/history.json ] || { echo 0; return; }; $PY -c "import json,sys; print(len(json.load(open(sys.argv[1]))))" $1/history.json; }
 rm -f $O/ARMS_END
 say "driver PID $$ waiting for the GPU lock"
@@ -73,8 +74,10 @@ start_arm() {
 }
 for a in $ORDER; do
   n=0
-  until [ "$(free_mib)" -ge "${NEED[$a]}" ] && [ $(jobs -rp | wc -l) -lt 8 ]; do
-    [ $((n % 10)) -eq 0 ] && say "$a: waiting for GPU room (free $(free_mib) MiB)"; n=$((n + 1)); sleep 60
+  # GPU room, at most 4 training jobs of this driver at once, and host memory: cgroup total_rss < 80 GiB before each start
+  # (other CPU work shares the 115 GB budget; one MLP training holds about 10-15 GB)
+  until [ "$(free_mib)" -ge "${NEED[$a]}" ] && [ $(pgrep -P $$ -f train_forward.py | wc -l) -lt 4 ] && [ "$(rss_gib)" -lt 80 ]; do
+    [ $((n % 10)) -eq 0 ] && say "$a: waiting (GPU free $(free_mib) MiB, own trainings $(pgrep -P $$ -f train_forward.py | wc -l), total_rss $(rss_gib) GiB)"; n=$((n + 1)); sleep 60
   done
   start_arm $a
   sleep 120
