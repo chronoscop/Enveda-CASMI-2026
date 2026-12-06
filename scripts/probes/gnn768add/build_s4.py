@@ -31,7 +31,9 @@ r3 (s2_build's, L24) and r3-768 (C_strict rows without an L768 score row 0; NaN 
 Stages:
   --stage build --fold k [--smoke] [--sg-only]   -> s2/build/ranks_{main,cs,seen}_f<k>.parquet, build_f<k>.json
         --smoke: 25 query bases and 25 C_strict instances of fold k, output in the scratchpad; --sg-only (smoke only): without
-        S_g4's groups (the code path, G-L / G-L768 / G-d of S_g's models / G-a' on the subset)
+        S_g4's groups (the code path, G-L / G-L768 / G-d of S_g's models / G-a' on the subset); --trees-only (smoke only): tree
+        groups only and no construction (while the GPU lock is held elsewhere); a smoke before gate r768 takes S_g's L24 residual run
+        as a stand-in for the C_strict residual rows (recorded)
   --stage gates   G-a' on the five folds (every instance, every S_g column), G-c4, G-d (120 / 120), G-L, G-L768, r3, r3-768, G-s,
                   G-s4, tables unchanged since their build, S_g's archived tables unchanged -> s2/gates/build_gates.json; exit 1 on a failure
 
@@ -244,11 +246,17 @@ def seen_add_768(SF, rep):
     add_g768(SF.B, {"L": derive768(SF.q, SF.pub, SF.gen, lsl, lsc), "Lu": derive768(SF.q, SF.pub, SF.gen, ln, cn)})
 
 
-def cs_add_768(CS, rep):
-    """gfwd768 of a C_strict fold: nm_build.cstrict_raw (UPBAG's merge rule) with the L768 run and the L768 residual run; gate r3-768."""
+def cs_add_768(CS, rep, smoke=False):
+    """gfwd768 of a C_strict fold: nm_build.cstrict_raw (UPBAG's merge rule) with the L768 run and the L768 residual run; gate r3-768.
+    A smoke run before gate r768 exists takes S_g's L24 residual run as a stand-in for the residual rows (code path only; recorded)."""
     rows = CS.rows
     g3 = B.gen3_keys(np.unique(rows.qidx_base.to_numpy()))
-    ll, cos, info = B.cstrict_raw(rows, Q.L768_CV, residual768(), g3)
+    if smoke and not Q.L768_RESIDUAL_RECORD.is_file():
+        res_run = SB.residual_run()
+        rep["smoke_residual_stand_in"] = str(res_run)
+    else:
+        res_run = residual768()
+    ll, cos, info = B.cstrict_raw(rows, Q.L768_CV, res_run, g3)
     pll = CS.raw["P"]["gnn"][0]
     r3 = {**info, "nan_positions_equal_P": bool(np.array_equal(np.isnan(ll), np.isnan(pll))),
           "neginf_positions_equal_P": bool(np.array_equal(np.isneginf(ll), np.isneginf(pll)))}
@@ -290,10 +298,10 @@ def gd_check(preds, groups, k, pos, nrows, smoke):
     return out
 
 
-def build_fold(k, smoke=False, sg_only=False):
-    if sg_only and not smoke:
-        raise SystemExit("--sg-only is for smoke runs only")
-    out_dir = (SCRATCH / ("smoke_sg" if sg_only else "smoke")) if smoke else Q.BUILD
+def build_fold(k, smoke=False, sg_only=False, trees_only=False):
+    if (sg_only or trees_only) and not smoke:
+        raise SystemExit("--sg-only / --trees-only are for smoke runs only")
+    out_dir = (SCRATCH / ("smoke_trees" if trees_only else ("smoke_sg" if sg_only else "smoke"))) if smoke else Q.BUILD
     out_dir.mkdir(parents=True, exist_ok=True)
     if not smoke and (out_dir / f"build_f{k}.json").is_file():
         raise SystemExit(f"fold {k}: build record exists (one build per fold)")
@@ -309,16 +317,37 @@ def build_fold(k, smoke=False, sg_only=False):
     guard_bases = pd.read_parquet(C.UPB / "lists/main.parquet").qidx
     guard = res.qidx[(res.view == "A") & res.is_np & res.qidx_base.isin(guard_bases)].to_numpy()
     groups = list(S4) + ([] if sg_only else list(S44))
-    rep = {"fold": k, "registration_prefix_sha256": Q.REG_PREFIX_SHA, "registration_sha256_now": Q.sha256(Q.REG), "smoke": smoke, "sg_only": sg_only,
-           "threads": MAX_THREADS, "pid": os.getpid(), "code_sha256": code_sha(), "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    if trees_only:      # smoke while the GPU lock is held elsewhere: tree groups only, gates up to G-d / r3 / G-s, no construction
+        groups = [g for g in groups if C.GROUPS[g][0] == "tree"]
+    construct = not trees_only
+    rep = {"fold": k, "registration_prefix_sha256": Q.REG_PREFIX_SHA, "registration_sha256_now": Q.sha256(Q.REG), "smoke": smoke,
+           "sg_only": sg_only, "trees_only": trees_only, "groups": groups, "threads": MAX_THREADS, "pid": os.getpid(), "code_sha256": code_sha(),
+           "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
            "inputs": {"table_sha256": json.loads((Q.GATES / f"inputs_f{k}.json").read_text())["table_sha256"]},
            "l768_run_sha256": json.loads((Q.L768_CV / "coverage.json").read_text())["scores_sha256"]}
-    if not sg_only:
+    if not (sg_only or trees_only):
         gc = gate_c4(k)
         rep["G_c4_fold"] = gc
         if not gc["pass"]:
             Q.write_json(out_dir / f"c_failed_f{k}.json", rep)
             raise SystemExit(f"fold {k}: gate G-c4 failed; no prediction was made")
+
+    def fail(name):
+        Q.write_json(out_dir / f"d_failed_f{k}.json", rep)
+        raise SystemExit(f"fold {k}: {name} failed (see {out_dir / f'd_failed_f{k}.json'}); no S_g4 rank of this part was made")
+
+    def ranks(preds, q, veto, ranker, plan_sg, plan_s4, inst, part, extra=None, fill=False):
+        """S_g's constructions -> gate G-a' against S_g's archive; only then S_g4's; the part's table."""
+        cons = C.build_constructions(preds, q, veto, ranker, plan_sg, log_tag=f"fold {k} {part} S_g")
+        prep = rep[{"main": "main", "cs": "cstrict", "seen": "seen"}[part]]
+        prep["G_a"] = compare_sg(SB.ranks_frame(cons, inst, k, extra=extra, fill=fill), part, k, extra=tuple(extra or ()))
+        log(f"fold {k}: G-a' {part} {prep['G_a']['pass']} {prep['G_a']['columns']}")
+        if not prep["G_a"]["pass"]:
+            fail(f"gate G-a' ({part})")
+        if not sg_only:
+            cons.update(C.build_constructions(preds, q, veto, ranker, plan_s4, log_tag=f"fold {k} {part} S_g4"))
+        SB.ranks_frame(cons, inst, k, extra=extra, fill=fill).to_parquet(out_dir / f"ranks_{part}_f{k}.parquet", index=False)
+
     inst = cinst = None
     if smoke:
         fb = res[res.fold == k]
@@ -327,17 +356,13 @@ def build_fold(k, smoke=False, sg_only=False):
         regen = pd.read_parquet(C.CS_W / "ranks.parquet", columns=["qidx", "fold"])
         cinst = np.intersect1d(cs.qidx[cs.B_batch.notna()].to_numpy(), regen.qidx[regen.fold == k].to_numpy())[:25]
     need = {"L_on": groups, "L_off": groups}
-
-    def fail(name, extra):
-        Q.write_json(out_dir / f"d_failed_f{k}.json", {**rep, **extra})
-        raise SystemExit(f"fold {k}: {name} failed (see {out_dir / f'd_failed_f{k}.json'}); no S_g4 rank of this part was made")
     # ---- main rows
     mrep = {}
-    F = Fold4(k, res, inst=inst, rep=mrep)
     rep["main"] = mrep
+    F = Fold4(k, res, inst=inst, rep=mrep)
     log(f"fold {k}: main rows {len(F.q):,} (rss {B.rss_gb():.1f} GB); G-L {mrep['G_L']['pass']}; G-L768 {mrep['G_L768']['pass']}")
     if not (mrep["G_L"]["pass"] and mrep["G_L768"]["pass"]):
-        fail("gate G-L / G-L768", {})
+        fail("gate G-L / G-L768")
     preds = predict_all4(F, need, {}, "main")
     pos = F.rows.pos.to_numpy()
     gd = gd_check(preds, groups, k, pos, len(F.q), smoke)
@@ -345,72 +370,48 @@ def build_fold(k, smoke=False, sg_only=False):
     mrep["G_d_pass"] = bool(all(v["bit_equal"] for v in gd.values()))
     log(f"fold {k}: G-d {sum(v['bit_equal'] for v in gd.values())} / {len(gd)} bit-equal")
     if not mrep["G_d_pass"]:
-        fail("gate G-d", {})
-    if not sg_only:   # report: rows where an S_g4 model's out-of-fold score differs from its S_g counterpart's (the gate's power)
-        mrep["G_d_power_rows_where_S4_oof_differs_from_S_g"] = {f"{g}_s{s}": int((preds[(g, s, 'L_off')] != preds[(REF4[g], s, 'L_off')]).sum())
-                                                                for g in S44 for s in range(3)}
-    rk = F.ranker(listed)
-    cons = C.build_constructions(preds, F.q, F.veto, rk, PLAN_SG, log_tag=f"fold {k} main S_g")
-    fr = SB.ranks_frame(cons, rk.inst, k)
-    mrep["G_a"] = compare_sg(fr, "main", k)
-    log(f"fold {k}: G-a' main {mrep['G_a']['pass']} {mrep['G_a']['columns']}")
-    if not mrep["G_a"]["pass"]:
-        fail("gate G-a' (main)", {})
-    if not sg_only:
-        cons.update(C.build_constructions(preds, F.q, F.veto, rk, PLAN_S4, log_tag=f"fold {k} main S_g4"))
-    SB.ranks_frame(cons, rk.inst, k).to_parquet(out_dir / f"ranks_main_f{k}.parquet", index=False)
-    mrep["rows"], mrep["instances"] = int(len(F.q)), int(len(rk.inst))
+        fail("gate G-d")
+    mrep["G_d_power_rows_where_S4_oof_differs_from_S_g"] = {f"{g}_s{s}": int((preds[(g, s, "L_off")] != preds[(REF4[g], s, "L_off")]).sum())
+                                                            for g in S44 if g in groups for s in range(3)}
+    mrep["rows"] = int(len(F.q))
     mrep["template_pos_whole_fold"] = bool(np.array_equal(pos, np.arange(len(F.q))))
-    del preds, F, cons, fr
+    if construct:
+        rk = F.ranker(listed)
+        mrep["instances"] = int(len(rk.inst))
+        ranks(preds, F.q, F.veto, rk, PLAN_SG, PLAN_S4, rk.inst, "main")
+    del preds, F
     C.free_models(k)
     # ---- C_strict true lists
     crep = {}
+    rep["cstrict"] = crep
     CS = B.CSFold(k, res, inst=cinst, want_n=False, want_g1=False, rep=crep)
     SB.cs_add_l(CS, crep)
-    cs_add_768(CS, crep)
-    rep["cstrict"] = crep
+    cs_add_768(CS, crep, smoke=smoke)
     log(f"fold {k}: C_strict rows {len(CS.q):,}; r3 {crep['G_r_r3']['pass']}; r3-768 {crep['G_r3_768']['pass']}; "
         f"P merge rule {crep['P_merge_rule_all_families']}")
     if not (crep["G_r_r3"]["pass"] and crep["G_r3_768"]["pass"] and crep["P_merge_rule_all_families"]):
-        fail("C_strict gate r3 / r3-768 / P merge rule", {})
+        fail("C_strict gate r3 / r3-768 / P merge rule")
     cp = predict_all4(CS, need, {}, "cstrict")
-    rkc = CS.ranker()
-    cons = C.build_constructions(cp, CS.q, CS.veto, rkc, PLAN_SG, log_tag=f"fold {k} cstrict S_g")
-    fr = SB.ranks_frame(cons, CS.inst, k, extra={"high_branch": CS.high}, fill=True)
-    crep["G_a"] = compare_sg(fr, "cs", k, extra=("high_branch",))
-    log(f"fold {k}: G-a' cs {crep['G_a']['pass']} {crep['G_a']['columns']}")
-    if not crep["G_a"]["pass"]:
-        fail("gate G-a' (C_strict)", {})
-    if not sg_only:
-        cons.update(C.build_constructions(cp, CS.q, CS.veto, rkc, PLAN_S4, log_tag=f"fold {k} cstrict S_g4"))
-    SB.ranks_frame(cons, CS.inst, k, extra={"high_branch": CS.high}, fill=True).to_parquet(out_dir / f"ranks_cs_f{k}.parquet", index=False)
     crep["rows"] = int(len(CS.q))
-    del CS, cp, cons, fr
+    if construct:
+        ranks(cp, CS.q, CS.veto, CS.ranker(), PLAN_SG, PLAN_S4, CS.inst, "cs", extra={"high_branch": CS.high}, fill=True)
+    del CS, cp
     C.free_models(k)
     # ---- A_np^seen rows
     srep = {}
+    rep["seen"] = srep
     SF = SB.SeenFold(k, res, guard, rep=srep)
     seen_add_768(SF, srep)
-    rep["seen"] = srep
     log(f"fold {k}: seen rows {len(SF.q):,}; G-s {srep['G_s']['pass']}; G-s4 {srep['G_s4']['pass']}")
     if not (srep["G_s"]["pass"] and srep["G_s4"]["pass"]):
-        fail("gate G-s / G-s4", {})
-    sneed = {"L_on": groups, "Lu_on": groups}
-    sp = predict_all4(SF, sneed, {}, "seen")
-    rks = SF.ranker()
-    cons = C.build_constructions(sp, SF.q, SF.veto, rks, SEEN_SG)
-    inst_s = np.unique(SF.q)
-    fr = SB.ranks_frame(cons, inst_s, k)
-    srep["G_a"] = compare_sg(fr, "seen", k)
-    log(f"fold {k}: G-a' seen {srep['G_a']['pass']} {srep['G_a']['columns']}")
-    if not srep["G_a"]["pass"]:
-        fail("gate G-a' (seen)", {})
-    if not sg_only:
-        cons.update(C.build_constructions(sp, SF.q, SF.veto, rks, SEEN_S4))
-    SB.ranks_frame(cons, inst_s, k).to_parquet(out_dir / f"ranks_seen_f{k}.parquet", index=False)
-    del SF, sp, cons, fr
+        fail("gate G-s / G-s4")
+    sp = predict_all4(SF, {"L_on": groups, "Lu_on": groups}, {}, "seen")
+    if construct:
+        ranks(sp, SF.q, SF.veto, SF.ranker(), SEEN_SG, SEEN_S4, np.unique(SF.q), "seen")
+    del SF, sp
     C.free_models(k)
-    rep["tables_sha256"] = {f"ranks_{p}_f{k}.parquet": Q.sha256(out_dir / f"ranks_{p}_f{k}.parquet") for p in ("main", "cs", "seen")}
+    if construct:
+        rep["tables_sha256"] = {f"ranks_{p}_f{k}.parquet": Q.sha256(out_dir / f"ranks_{p}_f{k}.parquet") for p in ("main", "cs", "seen")}
     rep["sg_archive_tables_sha256"] = {f"ranks_{p}_f{k}.parquet": Q.sha256(SG_BUILD / f"ranks_{p}_f{k}.parquet") for p in ("main", "cs", "seen")}
     rep["minutes"] = round((time.monotonic() - t0) / 60, 1)
     rep["rss_gb_cgroup_at_end"] = round(B.rss_gb(), 1)
@@ -491,11 +492,12 @@ def main():
     ap.add_argument("--fold", type=int)
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--sg-only", action="store_true")
+    ap.add_argument("--trees-only", action="store_true")
     args = ap.parse_args()
     if args.stage == "build":
         import torch
         torch.set_num_threads(MAX_THREADS)
-        build_fold(args.fold, smoke=args.smoke, sg_only=args.sg_only)
+        build_fold(args.fold, smoke=args.smoke, sg_only=args.sg_only, trees_only=args.trees_only)
     else:
         gates()
 
