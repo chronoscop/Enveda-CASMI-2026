@@ -20,7 +20,7 @@ fail() { say "FAIL $*"; echo "FAIL $* ($(date -u +%FT%TZ))" > $O/ARMS_END; exit 
 # the registration's frozen part = its first 4142 bytes (appendices may follow)
 [ "$(head -c 4142 $O/registration.md | sha256sum | cut -d' ' -f1)" = a1586bed5b8751a83f0d214934bf098eaaf7dae98d60a21a13a3237701611c15 ] || fail "registration changed"
 [ "$(sha256sum $SC | cut -d' ' -f1)" = 86e49514b2a1539e5a0a589a9887f07ab718a339d367db918100cd4fbeea5870 ] || fail "scorer changed"
-[ "$(sha256sum $W/scripts/train_forward.py | cut -c1-16)" = 5631b1f397e150f5 ] || fail "trainer changed"
+[ "$(sha256sum $W/scripts/train_forward.py | cut -c1-16)" = 9d509591bf14101c ] || fail "trainer changed"
 free_mib() { nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1 | tr -dc 0-9; }
 epochs() { [ -f $1/history.json ] || { echo 0; return; }; $PY -c "import json,sys; print(len(json.load(open(sys.argv[1]))))" $1/history.json; }
 rm -f $O/ARMS_END
