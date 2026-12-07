@@ -2,7 +2,7 @@
 # S_g6 driver (registration runs/probes/tune1206/registration.md section 3; appendix D): the replacing family's runs and gates, S_g6's
 # input tables, four groups, rank tables, gates, the reader's formal dry runs. Re-runnable: every finished piece is skipped (assembled runs,
 # path / residual gates, input tables, tree fold models, network tables, built folds, gates, dry runs).
-#   usage: s6_train.sh --mlp <MLP-star arm | -> --gnn <GNN-star arm | -> [--check]
+#   usage: s6_train.sh --mlp <MLP-star arm | -> --gnn <GNN-star arm | -> [--nets-recipe R0..R5] [--check]
 #   (the arms that passed the fresh-fold gate; "-" = that family is not replaced; one S_g6 per run directory runs/probes/sg6/s2)
 #  0. checks: the registration's frozen prefix and sha256 file; pins6.sha256 (this branch's scripts, S_g5's / S_g4's / S_g's pinned scripts,
 #     the training code, the archives and records the pipeline reads); arms = runs/probes/sg6/s2/arms.json (written at the first start).
@@ -17,6 +17,11 @@
 #     /dev/shm/casmi_sg6/models/rankers (S_g5's command with only --base-dumps and --out-root changed); fold-major.
 #  5. networks (GPU, ~1.5 h): scripts/train_nn_rankers.py --table M2 then C, seeds 0,1,2, folds 0-4, 24 epochs, OMP 8 (S_g5's command with
 #     only --base-dumps and --out-root changed); strip_test_key.py on history.json after each table. TRAIN6_END.
+#     --nets-recipe R1..R5 (registration section 3: a network recipe that passed NNRREG rides into S_g6): this branch's byte copy of
+#     NNRREG's train_nn_rankers_reg.py (sha256 060c8b91...) with that arm's arguments (runs/probes/nnrreg nr_driver.sh): R1 --weight-decay
+#     0.01; R2 --dropout 0.3; R3 --hidden 1024 --dropout 0.3; R4 --ema-decay 0.999; R5 --epochs 36 --hidden 1024 --dropout 0.3
+#     --weight-decay 0.01 --ema-decay 0.999 (R0 = the production command); recorded in runs/probes/sg6/s2/nets_recipe.json at the first
+#     start, later starts must give the same; build_s6.py's G-c6 lets exactly the recipe's keys differ and checks their values.
 #  6. rank tables (~3 h): waits for appendix D with build_s6.py's, read_s6.py's and g6c.py's sha256; the input tables re-checked (rebuilt
 #     when RAM was cleared); the priority file claimed when free and held to RANKS_DONE / RANKS_FAIL (the builds take the GPU lock per
 #     network call, as S_g5's); build_s6.py --stage build per fold (12 threads, two folds at a time) -> --stage gates -> the reader's two
@@ -56,11 +61,12 @@ TREE_THREADS=27
 TRAIN_DEADLINE=$(date -u -d '2026-12-08T15:00:00Z' +%s)
 RANK_DEADLINE=$(date -u -d '2026-12-08T23:00:00Z' +%s)
 S5LOG=$R/runs/probes/ffadd/s2/logs/train2.log
-MLPA=""; GNNA=""; MODE=run
+MLPA=""; GNNA=""; MODE=run; NR=R0
 while [ $# -gt 0 ]; do
   case "$1" in
     --mlp) MLPA=${2:-}; shift 2 ;;
     --gnn) GNNA=${2:-}; shift 2 ;;
+    --nets-recipe) NR=${2:-}; shift 2 ;;
     --check) MODE=check; shift ;;
     *) echo "usage: s6_train.sh --mlp <arm|-> --gnn <arm|-> [--check]" >&2; exit 2 ;;
   esac
@@ -68,6 +74,15 @@ done
 case "$MLPA" in -|MS1|MB5|ML48|MD0|MC|MS2|MS3) ;; *) echo "--mlp: one of MS1 MB5 ML48 MD0 MC MS2 MS3 or -" >&2; exit 2 ;; esac
 case "$GNNA" in -|GC1|GC3|GC2|GC4) ;; *) echo "--gnn: one of GC1 GC3 GC2 GC4 or -" >&2; exit 2 ;; esac
 [ "$MLPA$GNNA" != "--" ] || { echo "no family replaced: S_g6 does not exist" >&2; exit 2; }
+case "$NR" in
+  R0) NTRAINER=scripts/train_nn_rankers.py; NARGS="--epochs 24" ;;
+  R1) NTRAINER=$HERE/train_nn_rankers_reg.py; NARGS="--epochs 24 --weight-decay 0.01" ;;
+  R2) NTRAINER=$HERE/train_nn_rankers_reg.py; NARGS="--epochs 24 --dropout 0.3" ;;
+  R3) NTRAINER=$HERE/train_nn_rankers_reg.py; NARGS="--epochs 24 --hidden 1024 --dropout 0.3" ;;
+  R4) NTRAINER=$HERE/train_nn_rankers_reg.py; NARGS="--epochs 24 --ema-decay 0.999" ;;
+  R5) NTRAINER=$HERE/train_nn_rankers_reg.py; NARGS="--epochs 36 --hidden 1024 --dropout 0.3 --weight-decay 0.01 --ema-decay 0.999" ;;
+  *) echo "--nets-recipe: R0..R5" >&2; exit 2 ;;
+esac
 ARGS="--tag s2 --mlp $MLPA --gnn $GNNA"
 FAMS=""; [ "$MLPA" != - ] && FAMS="mlp"; [ "$GNNA" != - ] && FAMS="$FAMS gnn"
 arm_of() { if [ "$1" = mlp ]; then echo $MLPA; else echo $GNNA; fi; }
@@ -100,7 +115,7 @@ PYEOF
 sg5_build_on() { [ -f $S5LOG ] && grep -q TREES_DONE $S5LOG && [ ! -f $R/runs/probes/ffadd/s2/RANKS_DONE ] && [ ! -f $R/runs/probes/ffadd/s2/RANKS_FAIL ]; }
 
 if [ $MODE = check ]; then
-  echo "arms: mlp=$MLPA gnn=$GNNA; families replaced:$FAMS"
+  echo "arms: mlp=$MLPA gnn=$GNNA; families replaced:$FAMS; network recipe $NR ($NTRAINER $NARGS)"
   (cd / && sha256sum --quiet -c $HERE/pins6.sha256) && echo "pins6: all ok" || echo "pins6: MISMATCH"
   $PY -I - "$HERE" "$MLPA" "$GNNA" << 'PYEOF'
 import sys
@@ -120,7 +135,7 @@ for fam, arm in (("mlp", sys.argv[2]), ("gnn", sys.argv[3])):
         print(f"  {fam} --models {Q.models_arg(fam, arm)[0]}")
 PYEOF
   echo "trees: train_c_rankers.py --config hot --arm base|C --seed s --folds k --threads $TREE_THREADS --hot-runs $HOT --m1-run $M1 --base-dumps $BASE [--c-dumps $CD] --out-root $RK"
-  echo "nets: train_nn_rankers.py --table M2|C --seeds 0,1,2 --folds 0,1,2,3,4 --epochs 24 --hot-runs $HOT --m1-run $M1 --base-dumps $BASE --c-dumps $CD --check-weights runs/probes/hot_c/hot_C_s0/weights.parquet --out-root $NT"
+  echo "nets: $NTRAINER --table M2|C --seeds 0,1,2 --folds 0,1,2,3,4 $NARGS --hot-runs $HOT --m1-run $M1 --base-dumps $BASE --c-dumps $CD --check-weights runs/probes/hot_c/hot_C_s0/weights.parquet --out-root $NT"
   echo "state: $(ls $S2 2>/dev/null | tr '\n' ' ')"
   exit 0
 fi
@@ -128,6 +143,10 @@ fi
 mkdir -p $L $S2/gates $S2/runs $RK $NT
 if [ -f $L/train6.pid ]; then o=$(cat $L/train6.pid); if [ "$o" != $$ ] && kill -0 $o 2> /dev/null && grep -q s6_train.sh /proc/$o/cmdline 2> /dev/null; then echo "driver $o alive" >&2; exit 1; fi; fi
 echo $$ > $L/train6.pid
+NRREC="{\"recipe\": \"$NR\", \"trainer\": \"$NTRAINER\", \"args\": \"$NARGS\"}"
+if [ -f $S2/nets_recipe.json ]; then
+  [ "$(cat $S2/nets_recipe.json)" = "$NRREC" ] || { echo "$S2/nets_recipe.json holds $(cat $S2/nets_recipe.json), this start gives $NRREC" >&2; exit 2; }
+else echo "$NRREC" > $S2/nets_recipe.json; fi
 END=$S2/TRAIN6_END
 PRIO_MINE=0
 HELD=0
@@ -189,7 +208,7 @@ fcv() {   # $1 log name, then forward_cv_dev.py's arguments
     > $L/$lg.log 2>&1 < /dev/null
 }
 
-log "driver start PID $$; branch sg6 $(git -C $HERE rev-parse --short HEAD) (dirty tracked files: $(git -C $HERE status --porcelain --untracked-files=no | wc -l)); s6_train.sh $(sha256sum $0 | cut -c1-16); arms mlp=$MLPA gnn=$GNNA"
+log "driver start PID $$; branch sg6 $(git -C $HERE rev-parse --short HEAD) (dirty tracked files: $(git -C $HERE status --porcelain --untracked-files=no | wc -l)); s6_train.sh $(sha256sum $0 | cut -c1-16); arms mlp=$MLPA gnn=$GNNA; network recipe $NR"
 pins_ok || tfail "pins6.sha256 / registration"
 log "pins ok ($(grep -c . $HERE/pins6.sha256) files); registration ok"
 
@@ -283,9 +302,9 @@ train_side() {
       tries=0
       while true; do
         need_room "nets $T" 30
-        log "nets $T: command: train_nn_rankers.py --table $T --seeds 0,1,2 --folds 0,1,2,3,4 --epochs 24 --hot-runs $HOT --m1-run $M1 --base-dumps $BASE --c-dumps $CD --check-weights runs/probes/hot_c/hot_C_s0/weights.parquet --out-root $NT ($(res_line))"
-        env OMP_NUM_THREADS=8 MKL_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8 PYTHONPATH=$R/src \
-          $PY -u scripts/train_nn_rankers.py --table $T --seeds 0,1,2 --folds 0,1,2,3,4 --epochs 24 --hot-runs $HOT --m1-run $M1 \
+        log "nets $T: command: $NTRAINER --table $T --seeds 0,1,2 --folds 0,1,2,3,4 $NARGS --hot-runs $HOT --m1-run $M1 --base-dumps $BASE --c-dumps $CD --check-weights runs/probes/hot_c/hot_C_s0/weights.parquet --out-root $NT ($(res_line))"
+        env OMP_NUM_THREADS=8 MKL_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8 PYTHONPATH=$R/src PYTHONDONTWRITEBYTECODE=1 \
+          $PY -u $NTRAINER --table $T --seeds 0,1,2 --folds 0,1,2,3,4 $NARGS --hot-runs $HOT --m1-run $M1 \
           --base-dumps $BASE --c-dumps $CD --check-weights runs/probes/hot_c/hot_C_s0/weights.parquet --out-root $NT >> $L/nets_$T.log 2>&1 < /dev/null
         rc=$?
         log "nets $T rc=$rc; $(grep -c 'best dev' $L/nets_$T.log) fold models logged"

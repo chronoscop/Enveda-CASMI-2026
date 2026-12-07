@@ -24,7 +24,8 @@ Constructions (fused = .25 x four groups' query z, veto -1e6, CV ranks without G
   A_S6, A_S6_s<s> (L6_on), Aoff_S6 (L6_off) of S_g6's groups; seen rows: A_S (L_on), A_Su (Lu_on) -> G-a'; A_S6 (L6_on), A_S6u (L6u_on)
 Gates per fold, before any S_g6 rank of the fold: G-c6 (the twelve S_g6 models' config.json against S_g5's counterparts: only "dumps"
 (and git_*) may differ, dumps = S_g6's tables; trees: weights.parquet byte-identical; networks: flag_columns equal and the driver's
-command line carries S_g6's base tables; fold k trained; and against S_g's counterparts as G-c5 did), G-L-s6, G-L6, G-L768, G-FFL,
+command line carries S_g6's base tables, and with an NNRREG recipe (s6_train.sh --nets-recipe R1..R5) its keys may differ and must hold
+the recipe's values; fold k trained; and against S_g's counterparts as G-c5 did), G-L-s6, G-L6, G-L768, G-FFL,
 G-d (the 24 S_g / S_g6 fold-k models' predictions on the fold's main rows under L_off / L6_off = their training-time oof_f<k>.npy bit
 for bit), G-a', r3 / r3-768 / r3-ffl (as S_g5), r3-6 (C_strict rows without a new-family score row 0; NaN / -inf positions as the
 family's P), G-s / G-s4 / G-s5 (as S_g5), G-s6 (the unseen P / new pair of every seen row; the rule with new := P gives P_seen bit for
@@ -92,6 +93,15 @@ SG_BUILD = BS4.SG_BUILD
 S5_MODELS_RAM = Path("/dev/shm/casmi_ffadd/models")
 S5_RECORDS = Q.S5 / "model_records"
 CTX = None
+# network recipes (NNRREG registration section 2: a passing arm's network recipe rides into S_g6's network groups; s6_train.sh
+# --nets-recipe, recorded in <run>/nets_recipe.json): the config keys the recipe sets, the values they must hold
+NETS_RECIPES = {"R0": {}, "R1": {"weight_decay": 0.01}, "R2": {"dropout": 0.3}, "R3": {"hidden": 1024, "dropout": 0.3},
+                "R4": {"ema_decay": 0.999}, "R5": {"epochs": 36, "hidden": 1024, "dropout": 0.3, "weight_decay": 0.01, "ema_decay": 0.999}}
+
+
+def nets_recipe():
+    p = CTX.root / "nets_recipe.json"
+    return Q.read_json(p)["recipe"] if p.is_file() else "R0"
 
 
 def setup(ctx, standin_s5=False):
@@ -181,8 +191,14 @@ def gate_c6(k=None):
                 rec["flag_columns_ok"] = mine.get("flag_columns", []) == ref.get("flag_columns", [])
                 hist = Q.read_json(run / "history.json") if (run / "history.json").is_file() else {}
                 rec["folds_trained"] = all(str(j) in hist and (run / f"fold_{j}.pt").is_file() and (run / f"oof_f{j}.npy").is_file() for j in folds)
-            rec["pass"] = bool(set(diff) <= {"dumps"} and set(diff_sg) <= {"dumps", "features", "hot_runs", "flag_columns"} and rec["features_ok"]
-                               and rec["hot_runs_ok"] and rec["dumps_ok"] and rec["weights_identical"] and rec["folds_trained"]
+            extra = set()
+            if g in ("NM6", "NC6") and nets_recipe() != "R0":     # the NNRREG trainer records weight_decay / ema_decay; the recipe's values
+                want = {"weight_decay": 1e-4, "ema_decay": 0.0, **NETS_RECIPES[nets_recipe()]}
+                extra = set(want)
+                rec["nets_recipe"] = {"recipe": nets_recipe(), "values_ok": all(mine.get(x) == v for x, v in want.items())}
+                rec["flag_columns_ok"] = rec["flag_columns_ok"] and rec["nets_recipe"]["values_ok"]
+            rec["pass"] = bool(set(diff) <= {"dumps"} | extra and set(diff_sg) <= {"dumps", "features", "hot_runs", "flag_columns"} | extra
+                               and rec["features_ok"] and rec["hot_runs_ok"] and rec["dumps_ok"] and rec["weights_identical"] and rec["folds_trained"]
                                and rec["flag_columns_ok"])
             ok = ok and rec["pass"]
             out[f"{g}_s{s}"] = rec
