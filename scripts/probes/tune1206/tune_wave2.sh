@@ -65,7 +65,7 @@ PIN_GSC=86e49514b2a1539e5a0a589a9887f07ab718a339d367db918100cd4fbeea5870       #
 PIN_CK=afc320210cd7eb7aecc1594f057be7fd18f330fb23f9b79be33d7e8804579c9c        # tune_ckpt.py (wave 1's)
 PIN_TP=2830352ad6774aef00d9f0d4af7252359bed741db0e3564ddbe137bb308bfc87        # treepeak.py (wave 1's)
 PIN_RD=81bd4f4cee12768422521d1f00756de2c52d7be2aee5a93af21adf6722d50ae5         # read_tune2.py (registration appendix R2-5)
-PIN_GATE=a1337bd9a8478d68bd6fa997c1f79ba0f307acac7d6191f22d10dde87f3fb2f0       # smoke_gate2.py (registration appendix R2-4)
+PIN_GATE=f8df6afcf2ccff6764a63a2eab07815800c83069e3b9263de1ec1a683d993d11       # smoke_gate2.py (registration appendix R2-4)
 sha() { sha256sum "$1" | cut -d' ' -f1; }
 # REGAUDIT's command table, evaluated as wave 1 does (the pinned driver's own assignment lines)
 eval "$(grep -E '^(MLP_BASE=|declare -A CMD|L24B=|CMD\[)' "$RADRV")"
@@ -81,10 +81,10 @@ CMD[MS2]="$L24CMD --struct-cap 30"
 CMD[MS3]="$L24CMD --struct-power 1"
 CMD[GC2]="${GC1CMD/--lr 0.0005/--lr 0.0003} --sched constant --ema-decay 0.9998"
 CMD[GC4]="$GC1CMD --encoder-dropout 0"
-for a in ML48 MD0 MC MS2 MS3; do KIND[$a]=mlp; EP[$a]=24; READS_EMA[$a]=0; RES[$a]=1.9; done
-for a in GC2 GC4; do KIND[$a]=gnn; EP[$a]=8; READS_EMA[$a]=0; RES[$a]=1.8; done
+for a in ML48 MD0 MC MS2 MS3; do KIND[$a]=mlp; EP[$a]=24; READS_EMA[$a]=0; RES[$a]=2.4; done
+for a in GC2 GC4; do KIND[$a]=gnn; EP[$a]=8; READS_EMA[$a]=0; RES[$a]=2.3; done
 # disk reservations (GB): MLP last.pt .9 + best.pt .3 + ema.pt .3 + final .3; GNN last.pt 1.05 + best.pt .35 + final .35 (+ ema.pt .35)
-EP[ML48]=48; READS_EMA[MC]=1; READS_EMA[GC2]=1; RES[GC2]=2.2
+EP[ML48]=48; READS_EMA[MC]=1; READS_EMA[GC2]=1; RES[GC2]=2.7   # appendix B supplement 2: + 0.5 GB each (scoring needs 10.5 GB free)
 ARMS_ORDER="ML48 MS2 MD0 MC GC2 GC4 MS3"   # registration appendix R2-1: one arm at a time, in this order
 SMOKE_L24="$L24CMD --max-steps 200"
 SMOKE_GC1="$GC1CMD --max-steps 200"
@@ -414,7 +414,8 @@ declare -A RETRIED GNN_CKPT_OVERRIDE
 fail_arm() {   # $1 arm, $2 stage, $3 status text: FAILED; the run's checkpoints are abandoned (R2-6; final/ and scores/ kept)
   local rd; FAILS="$FAILS $1:$2"; status $1 "$3"
   rd=$(cat $T/runs/$1.rundir 2> /dev/null || true)
-  drop_ckpts "$rd" "R2-6: abandoned run of the failed arm $1 ($2); final/$1 and scores/$1 kept where present"
+  if [ "$2" = final ]; then say "$1: final weights failed: the run's checkpoints are kept for inspection (appendix B supplement 2)"; else
+  drop_ckpts "$rd" "R2-6: abandoned run of the failed arm $1 ($2); final/$1 and scores/$1 kept where present"; fi
   return 1
 }
 finish_arm() {   # $1 arm: after its training ended: epochs, final weights, score, probe, delete last.pt (and, low disk, best / ema.pt)
@@ -437,6 +438,10 @@ finish_arm() {   # $1 arm: after its training ended: epochs, final weights, scor
   [ "${READS_EMA[$a]}" = 1 ] && ema="--ema"
   $PY $CK final --run $rd --out $fd --expect-epoch $((EP[$a] - 1)) $ema >> $T/logs/final_$a.log 2>&1 || { fail_arm $a final "FAILED final weights"; return 1; }
   say "$a: $(tail -1 $T/logs/final_$a.log | cut -c1-200)"
+  if [ -f $rd/last.pt ]; then   # appendix B supplement 2 (recheck item 1): training over, final/$a written: free the resume state before scoring
+    delete_logged $rd/last.pt "resume state of the finished arm $a, deleted before scoring (TUNE-1206 appendix B supplement 2); its scored weights are final/$a ($([ -n "$ema" ] && echo 'ema.pt' || echo 'last epoch'))"
+    say "$a: deleted $rd/last.pt before scoring (deletions.log)"
+  fi
   if [ -f $sd/provenance.json ]; then say "$a: scored earlier"; else
     if [ ${KIND[$a]} = mlp ]; then
       prepare $NEED_MS 0.5 4000 "$a scoring" 0; say "$a: scoring (rss + shmem $(mem_gb) GB)"

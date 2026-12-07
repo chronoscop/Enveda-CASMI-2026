@@ -138,7 +138,7 @@ def equivalence(C, M, fam, old, new, old2, gnn):
         M[f"EQ_{fam}"]["init_dev_nll_old_new_old2"] = [ia, ib, ia2]
         # R2-4: |new - old| <= max(|old2 - old|, .001) (wave 1's smoke B tolerance); the 3.6028 +- .001 check unchanged
         C[f"EQ_{fam}_init_dev_nll"] = None not in (ia, ib, ia2) and abs(ib - ia) <= max(abs(ia2 - ia), INIT_TOL) + 1e-9 \
-            and abs(ib - INIT_NLL) <= INIT_TOL
+            and abs(ib - INIT_NLL) <= INIT_TOL + 1e-9
 
 
 def main():
@@ -202,8 +202,8 @@ def main():
     dp = json.loads(m.group(1)) if m else None
     M["GC4_dropout"] = dp
     C["GC4_dropout_encoder_0_head_01"] = bool(dp) and set(dp) == {"encoder", "mlp"} and list(dp["encoder"]) == ["0.0"] and list(dp["mlp"]) == ["0.1"]
-    C["GC4_init_dev_nll"] = init_nll(text["GC4"]) is not None and abs(init_nll(text["GC4"]) - INIT_NLL) <= INIT_TOL
-    C["GC2_init_dev_nll"] = init_nll(text["GC2"]) is not None and abs(init_nll(text["GC2"]) - INIT_NLL) <= INIT_TOL
+    C["GC4_init_dev_nll"] = init_nll(text["GC4"]) is not None and abs(init_nll(text["GC4"]) - INIT_NLL) <= INIT_TOL + 1e-9
+    C["GC2_init_dev_nll"] = init_nll(text["GC2"]) is not None and abs(init_nll(text["GC2"]) - INIT_NLL) <= INIT_TOL + 1e-9
     t = traj("GC4")
     C["GC4_lr_equals_gB"] = bool(t and gb) and t["lr"] == gb["lr"]
     # peaks and decisions
