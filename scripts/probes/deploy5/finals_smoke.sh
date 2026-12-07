@@ -49,13 +49,22 @@ GL5_SMOKE=1 GL5_PARTS="inputs trees" flock $MYLOCK bash $HERE/finals5.sh >> $O/l
 log "part 1 exit $? ($(tail -1 $O/logs/finals.log | cut -c1-160))"
 # the GPU parts after the stand-in GPU smoke (the runtime measurement comes first): wait for its SMOKE_END
 until [ -f runs/probes/deploy5/standin/SMOKE_END ]; do sleep 60; done
+DEADLINE=$(date -d "${DEADLINE_AZ:-2026-12-07 23:30} -0700" +%s)
+if grep -q DEFERRED runs/probes/deploy5/standin/SMOKE_END || [ $(date +%s) -ge $DEADLINE ]; then
+  log "stand-in smoke $(cat runs/probes/deploy5/standin/SMOKE_END): the GPU parts (nets, FF-L24 final command) are left to the main session"
+  echo "SMOKE_CHAIN_END DEFERRED (GPU parts not run; part 0 and part 1 done)" > $O/SMOKE_CHAIN_END
+  exit 0
+fi
 log "stand-in smoke ended ($(cat runs/probes/deploy5/standin/SMOKE_END)); part 2 (nets) in a GPU gap"
-GL5_SMOKE=1 GL5_POLITE=1 GL5_PARTS="nets" flock $MYLOCK bash $HERE/finals5.sh >> $O/logs/smoke_chain.out 2>&1
+GL5_SMOKE=1 GL5_POLITE=1 GL5_PARTS="nets" GL5_DEADLINE=$DEADLINE flock $MYLOCK bash $HERE/finals5.sh >> $O/logs/smoke_chain.out 2>&1
 log "part 2 exit $? ($(tail -1 $O/logs/finals.log | cut -c1-160))"
 # part 2b: the FF-L24 final command, --max-steps 40 (ff_final.sh FF_SMOKE=1), in a GPU gap taken here (the lock held for it)
 exec 7> $MYLOCK; flock 7
 since=0
 while true; do
+  if [ $(date +%s) -ge $DEADLINE ]; then
+    log "part 2b: no GPU gap before the deadline: DEFERRED"; echo "SMOKE_CHAIN_END DEFERRED (FF-L24 command smoke not run)" > $O/SMOKE_CHAIN_END; exit 0
+  fi
   if [ -e /tmp/casmi_gpu_priority ]; then since=0; elif [ $since = 0 ]; then since=$(date +%s); fi
   if [ $since -gt 0 ] && [ $(( $(date +%s) - since )) -ge 60 ] && \
      [ "$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1 | tr -dc 0-9)" -ge 14000 ] && \

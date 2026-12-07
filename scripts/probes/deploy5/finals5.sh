@@ -75,6 +75,7 @@ wait_foreign_prio() {   # another job's priority file: wait (ours is ours)
 polite_lock() {   # $1 label: take the GPU lock (fd 8) only in a gap: no priority file for >= 60 s, >= 12 GB free on the GPU, non-blocking
   local since=0 n=0
   while true; do
+    [ -n "${GL5_DEADLINE:-}" ] && [ $(date +%s) -ge $GL5_DEADLINE ] && fail "$1: no GPU gap before the deadline (DEFERRED)"
     if [ -e $PRIO ]; then since=0; elif [ $since = 0 ]; then since=$(date +%s); fi
     if [ $since -gt 0 ] && [ $(( $(date +%s) - since )) -ge 60 ] && \
        [ "$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1 | tr -dc 0-9)" -ge 12000 ]; then
