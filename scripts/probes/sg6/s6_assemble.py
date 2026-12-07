@@ -49,9 +49,9 @@ def provenance_checks(fam, arm, k, src):
     d, scores = Path(src["dir"]), Path(src["scores"])
     ssha = Q.sha256(scores)
     c = {}
-    if src["kind"] == "archive":
+    if src["kind"] in ("archive", "standin_archive"):
         cfg = Q.read_json(d / "config.json")
-        c["archive_sha256_pinned"] = ssha == Q.FAMILIES[fam]["prod_sha"]
+        c["archive_sha256_pinned"] = ssha == Q.FAMILIES[fam if src["kind"] == "archive" else "gnn"]["prod_sha"]
         c["model_dir_exists"] = (Q.absolute(src["model"]) / "best.pt").is_file()
         return c, {"archive": str(d), "archive_sha256": ssha, "model": src["model"],
                    "weights_sha256": Q.sha256(Q.absolute(src["model"]) / "best.pt") if c["model_dir_exists"] else None,
@@ -59,6 +59,14 @@ def provenance_checks(fam, arm, k, src):
     cfg = Q.read_json(d / "config.json")
     model = Q.absolute(src["model"])
     wsha = Q.sha256(model / "best.pt") if (model / "best.pt").is_file() else None
+    if src["kind"] == "standin_l768":
+        c["scores_sha256_pinned"] = ssha == Q.Q4.L768_FOLD_SCORES_SHA[k]
+        c["config_scores_sha256"] = cfg.get("scores_sha256") == ssha
+        c["config_run_is_model"] = Q.same_path(cfg["run"], model)
+        c["config_fold"] = cfg.get("fold") == k and cfg.get("sample_bases") == 0
+        c["config_weights"] = cfg.get("weights_sha256") == wsha
+        c["scorer_pinned"] = cfg.get("script_sha256") == Q.SCORER_GNN_FOLD_SHA
+        return c, cfg
     if src["kind"] == "l24_fold":
         c["scores_sha256_pinned"] = ssha == Q.L24_FOLD_SCORES_SHA[k]
         c["config_scores_sha256"] = cfg.get("scores_sha256") == ssha
@@ -132,9 +140,12 @@ def assemble(ctx, fam):
         configs[str(f)] = cfg
         models[str(f)] = s["model"]
         if s["kind"] == "archive":
+            new = arch[arch_fold == f]
+        elif s["kind"] == "standin_archive":
             if archive_frame is None:
-                archive_frame = arch
-            new = archive_frame[arch_fold == f]
+                archive_frame = pd.read_parquet(s["scores"])
+                archive_fold = fold_of.reindex(archive_frame.qidx.to_numpy()).to_numpy()
+            new = archive_frame[archive_fold == f]
         else:
             new = pd.read_parquet(s["scores"])
         rec["scores_sha256"] = Q.sha256(s["scores"])

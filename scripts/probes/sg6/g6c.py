@@ -252,6 +252,21 @@ def fold_sources(fam, arm):
             out[k] = {"scores": FAMILIES["mlp"]["prod"] / "scores.parquet", "dir": FAMILIES["mlp"]["prod"], "model": cfg["models"][str(k)],
                       "kind": "archive"}
         return out
+    if arm == "L768":     # smoke tags only: GNN768-ADD's L768 per-fold scores as a stand-in GNN-star (known answer: gfwd_* := gfwd768_*)
+        if fam != "gnn":
+            raise SystemExit("L768 is a GNN stand-in")
+        for k in range(5):
+            p = Path(Q4.L768_FOLD_SCORES[k])
+            out[k] = {"scores": p, "dir": p.parent, "model": Q4.L768_MODELS[str(k)], "kind": "standin_l768"}
+        return out
+    if arm == "PRODGNN":  # smoke tags only: the production GNN archive as a stand-in MLP-star (known answer: fwd_* := the dump's gfwd_*)
+        if fam != "mlp":
+            raise SystemExit("PRODGNN is an MLP stand-in")
+        cfg = read_json(FAMILIES["gnn"]["prod"] / "config.json")
+        for k in range(5):
+            out[k] = {"scores": FAMILIES["gnn"]["prod"] / "scores.parquet", "dir": FAMILIES["gnn"]["prod"], "model": cfg["models"][str(k)],
+                      "kind": "standin_archive"}
+        return out
     if arm == "L24":
         if fam != "gnn":
             raise SystemExit("L24 is the GNN family's archive")

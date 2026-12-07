@@ -29,9 +29,10 @@ the CPU runs the same file as the driver.
                     residual run's (missing 0, extra 0), NaN / -inf positions equal, copied pool / PubChem rows = the assembled run's bit
                     for bit, the models = the family's fold models. -> <run root>/res_<fam>/gates/r2.json and gates/res_<fam>.json (both
                     gates, the run and its scores' sha256; build_s6.py reads the run from it)
-  --equiv-residual FAM   (tag equiv) the residual gate on the archived residual run of the current source (MLP: the production residual
-                    run itself, base = the production archive; GNN: S_g's L24 residual run runs/fwdcv_20261204T000032Z, base = the L24
-                    archive); the base archive's sha256 must equal the equivalence assembled run's. -> gates/res_<fam>.json
+  --equiv-residual FAM   (tags equiv / smoke_*) the residual gate on an archived residual run of the arm's source (PROD: the production
+                    MLP residual run, base = the production archive; L24: S_g's L24 residual run runs/fwdcv_20261204T000032Z, base = the
+                    L24 archive; smoke stand-ins L768: S_g4's r768 run, base = the L768 run; PRODGNN: the production GNN residual run, base
+                    = the production GNN archive); the base must hold the assembled run's rows bit for bit. -> gates/res_<fam>.json
 Exit 1 on a failure.
 """
 import argparse
@@ -95,6 +96,15 @@ def copied_equal(run_scores, base_scores):
     same = len(a) == len(b) and all(np.array_equal(a[c].to_numpy(), b[c].to_numpy()) for c in ("qidx", "source", "id"))
     bits = same and all(np.array_equal(a[c].to_numpy().view(np.uint32), b[c].to_numpy().view(np.uint32)) for c in ("fwd_ll", "fwd_cos"))
     return {"rows_run": int(len(a)), "rows_base": int(len(b)), "keys_equal": bool(same), "bit_identical": bool(bits)}
+
+
+def content_equal(a_path, b_path):
+    """Two score files hold the same rows (keys) with bit-identical values (row order free)."""
+    a = pd.read_parquet(a_path).sort_values(["qidx", "source", "id"], kind="stable").reset_index(drop=True)
+    b = pd.read_parquet(b_path).sort_values(["qidx", "source", "id"], kind="stable").reset_index(drop=True)
+    same = len(a) == len(b) and all(np.array_equal(a[c].to_numpy(), b[c].to_numpy()) for c in ("qidx", "source", "id"))
+    bits = same and all(np.array_equal(a[c].to_numpy().view(np.uint32), b[c].to_numpy().view(np.uint32)) for c in ("fwd_ll", "fwd_cos"))
+    return {"rows": [int(len(a)), int(len(b))], "keys_equal": bool(same), "bit_identical": bool(bits)}
 
 
 def path_gate(ctx, fam, run):
@@ -213,10 +223,10 @@ def residual_gate(ctx, fam, run, base_dir=None, need_path=True):
            "residual": {"run": str(Path(run).resolve()), "scores_sha256": Q.sha256(Path(run) / "scores.parquet")}, "models": models,
            "script_sha256": Q.sha256(__file__), "written_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     base_ok = rec["base_sha256"] == rec["assembled_sha256"]
-    if not base_ok and ctx.tag == "equiv" and fam == "mlp" and Q.same_path(base_dir, fdef["prod"]):
-        eqv = Q.read_json(ctx.cv_dir(fam) / "coverage.json").get("equivalence", {})       # PROD: same rows, other row order
-        base_ok = bool(eqv.get("keys_equal") and eqv.get("values_bit_identical"))
-        rec["base_content_equal_assembled (PROD archive, row order differs)"] = base_ok
+    if not base_ok and (ctx.tag == "equiv" or ctx.tag.startswith("smoke")) and not Q.same_path(base_dir, ctx.cv_dir(fam)):
+        ce = content_equal(base_dir / "scores.parquet", ctx.cv_dir(fam) / "scores.parquet")   # an archive with the same rows, other order
+        base_ok = bool(ce["keys_equal"] and ce["bit_identical"])
+        rec["base_content_equal_assembled (archived base, row order differs)"] = ce
     rec["base_equals_assembled"] = base_ok
     rec["pass"] = bool((rec["path_gate_pass"] or not need_path) and rc == 0 and rec["r2_pass"] and r2.get("script_sha256") == Q.SG_PINS["s2_gate_r.py"]
                        and Q.same_path(r2.get("archived_residual_run", ""), fdef["prod_res"]) and base_ok)
@@ -260,15 +270,18 @@ def main():
     elif args.residual:
         ok = residual_gate(ctx, args.residual[0], Q.absolute(args.residual[1]))
     else:
-        if args.tag != "equiv":
-            raise SystemExit("--equiv-residual is for the equiv tag")
+        if not (args.tag == "equiv" or args.tag.startswith("smoke")):
+            raise SystemExit("--equiv-residual is for the equiv and smoke tags")
         fam = args.equiv_residual
-        if fam == "mlp":
-            run, base = Q.FAMILIES["mlp"]["prod_res"], Q.FAMILIES["mlp"]["prod"]
-        else:
-            run, base = Q.L24_RESIDUAL, Q.L24_ARCH
-            if Q.sha256(run / "scores.parquet") != Q.L24_RESIDUAL_SHA:
-                raise SystemExit("S_g's L24 residual run changed")
+        archived = {("mlp", "PROD"): (Q.FAMILIES["mlp"]["prod_res"], Q.FAMILIES["mlp"]["prod"]),
+                    ("gnn", "L24"): (Q.L24_RESIDUAL, Q.L24_ARCH),
+                    ("gnn", "L768"): (Q.ROOT / "runs/fwdcv_20261206T071746Z", Q.Q4.L768_CV),               # S_g4's gate r768 run
+                    ("mlp", "PRODGNN"): (Q.FAMILIES["gnn"]["prod_res"], Q.FAMILIES["gnn"]["prod"])}       # smoke stand-in
+        if (fam, ctx.arms[fam]) not in archived:
+            raise SystemExit(f"no archived residual run for {fam} {ctx.arms[fam]}")
+        run, base = archived[(fam, ctx.arms[fam])]
+        if fam == "gnn" and ctx.arms[fam] == "L24" and Q.sha256(run / "scores.parquet") != Q.L24_RESIDUAL_SHA:
+            raise SystemExit("S_g's L24 residual run changed")
         ok = residual_gate(ctx, fam, run, base_dir=base, need_path=False)
     if not ok:
         raise SystemExit(1)

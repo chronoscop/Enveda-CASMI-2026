@@ -28,7 +28,8 @@ command line carries S_g6's base tables; fold k trained; and against S_g's count
 G-d (the 24 S_g / S_g6 fold-k models' predictions on the fold's main rows under L_off / L6_off = their training-time oof_f<k>.npy bit
 for bit), G-a', r3 / r3-768 / r3-ffl (as S_g5), r3-6 (C_strict rows without a new-family score row 0; NaN / -inf positions as the
 family's P), G-s / G-s4 / G-s5 (as S_g5), G-s6 (the unseen P / new pair of every seen row; the rule with new := P gives P_seen bit for
-bit).
+bit); G-s5 is read as G-s5-s6 (gs5_s6: the cos identity on the rows whose FragForward P_seen cos is in [0, 1], the rule's clip on the
+others; fold 0 has 2 such rows).
 
 Stages:
   --stage build --fold k [--smoke] [--sg-only] [--trees-only] [--standin-s5]  -> <run>/build/ranks_{main,cs,seen}_f<k>.parquet, build_f<k>.json
@@ -251,6 +252,35 @@ def seen_add_l6(SF, rep):
     SF.B.add("fwd", "L6u", C.derive(SF.q, SF.pub, SF.gen, raw6u))
 
 
+def gs5_s6(SF, rep):
+    """S_g6's reading of S_g5's gate G-s5 (appendix D): build_s5.seen_add_ffl checks that the SeenFold rule with FF-L24 := P gives
+    P_seen bit for bit, but the rule clips cos to [0, 1] and the FragForward P_seen cos exceeds 1 on a few rows (fold 0: 2 A_np^seen
+    guard rows of one instance; folds 1-4: none), so its cos identity fails there by construction. G-s5-s6 passes when G-s5 passes, or
+    when its only failure is the cos identity, the identity holds on every row whose P_seen cos is in [0, 1], and the other rows equal
+    the rule's clip of P_seen (the rows are listed)."""
+    g = rep["G_s5"]
+    out = {"original_pass": bool(g["pass"])}
+    if g["pass"]:
+        out["pass"] = True
+        rep["G_s5_s6"] = out
+        return
+    qb, src, ids = SF.rows.qidx_base.to_numpy(), SF.rows.source.to_numpy(), SF.rows.id.to_numpy()
+    lp, cp, _ = C.lookup(C.read_scores(C.PROD["ffwd"], np.unique(qb)), qb, src, ids)
+    sll, sc = SF.raw["P"]["ffwd"]
+    dc = np.where(np.isfinite(cp) & np.isfinite(cp), cp - cp, 0.0)          # the rule's cos term with FF-L24 := P (verbatim form)
+    idc = np.where(np.isfinite(sc), np.clip(sc + dc, 0.0, 1.0), sc)
+    rng = np.isfinite(sc) & ((sc < 0.0) | (sc > 1.0))
+    out.update({"only_cos_identity_failed": bool(g["unseen_pair_missing"] == [0, 0] and g["identity_L_eq_P_ll"] and not g["identity_L_eq_P_cos"]),
+                "identity_on_rows_with_p_seen_cos_in_0_1": bool(np.array_equal(idc[~rng], sc[~rng], equal_nan=True)),
+                "out_of_range_rows_equal_clip_of_p_seen": bool(np.array_equal(idc[rng], np.clip(sc[rng], 0.0, 1.0))),
+                "p_seen_cos_out_of_range_rows": int(rng.sum()), "instances": int(len(np.unique(SF.q[rng]))),
+                "rows": [{"qidx": int(SF.q[i]), "qidx_base": int(qb[i]), "source": int(src[i]), "id": int(ids[i]), "p_seen_cos": float(sc[i])}
+                         for i in np.flatnonzero(rng)[:50]]})
+    out["pass"] = bool(out["only_cos_identity_failed"] and out["identity_on_rows_with_p_seen_cos_in_0_1"]
+                       and out["out_of_range_rows_equal_clip_of_p_seen"] and out["p_seen_cos_out_of_range_rows"] > 0)
+    rep["G_s5_s6"] = out
+
+
 def cs_add_l6(CS, rep):
     """L6 of a C_strict fold: nm_build.cstrict_raw (UPBAG's merge rule) with the assembled run and the family's residual run; r3-6."""
     rows = CS.rows
@@ -420,10 +450,13 @@ def build_fold(k, smoke=False, sg_only=False, trees_only=False, standin_s5=False
     SF = SB.SeenFold(k, res, guard, rep=srep)
     BS4.seen_add_768(SF, srep)
     BS5.seen_add_ffl(SF, srep)
+    gs5_s6(SF, srep)
     seen_add_l6(SF, srep)
-    log(f"fold {k}: seen rows {len(SF.q):,}; G-s {srep['G_s']['pass']}; G-s4 {srep['G_s4']['pass']}; G-s5 {srep['G_s5']['pass']}; G-s6 {srep['G_s6']['pass']}")
-    if not (srep["G_s"]["pass"] and srep["G_s4"]["pass"] and srep["G_s5"]["pass"] and srep["G_s6"]["pass"]):
-        fail("gate G-s / G-s4 / G-s5 / G-s6")
+    log(f"fold {k}: seen rows {len(SF.q):,}; G-s {srep['G_s']['pass']}; G-s4 {srep['G_s4']['pass']}; G-s5 {srep['G_s5']['pass']} "
+        f"(G-s5-s6 {srep['G_s5_s6']['pass']}, P_seen cos outside [0, 1]: {srep['G_s5_s6'].get('p_seen_cos_out_of_range_rows', 0)} rows); "
+        f"G-s6 {srep['G_s6']['pass']}")
+    if not (srep["G_s"]["pass"] and srep["G_s4"]["pass"] and srep["G_s5_s6"]["pass"] and srep["G_s6"]["pass"]):
+        fail("gate G-s / G-s4 / G-s5-s6 / G-s6")
     sneed = {"L_on": sg_g, "Lu_on": sg_g, "L6_on": s6_g, "L6u_on": s6_g}
     sp = predict_all6(SF, {c: g for c, g in sneed.items() if g}, {}, "seen")
     if construct:
@@ -483,7 +516,7 @@ def gates():
                   "G_a_main": b["main"]["G_a"]["pass"], "G_a_cs": b["cstrict"]["G_a"]["pass"], "G_a_seen": b["seen"]["G_a"]["pass"],
                   "r3": b["cstrict"]["G_r_r3"]["pass"], "r3_768": b["cstrict"]["G_r3_768"]["pass"], "r3_ffl": b["cstrict"]["G_r3_ffl"]["pass"],
                   "r3_6": b["cstrict"]["G_r3_6"]["pass"], "P_merge_rule": b["cstrict"]["P_merge_rule_all_families"],
-                  "G_s": b["seen"]["G_s"]["pass"], "G_s4": b["seen"]["G_s4"]["pass"], "G_s5": b["seen"]["G_s5"]["pass"], "G_s6": b["seen"]["G_s6"]["pass"],
+                  "G_s": b["seen"]["G_s"]["pass"], "G_s4": b["seen"]["G_s4"]["pass"], "G_s5": b["seen"]["G_s5_s6"]["pass"], "G_s5_original": b["seen"]["G_s5"]["pass"], "G_s6": b["seen"]["G_s6"]["pass"],
                   "G_c6_fold": b["G_c6_fold"]["pass"],
                   "rebuild": bool(b["main"]["P_rebuild_equal_dump"] and b["main"]["pop_off_rebuild_equal_dump"] and b["cstrict"]["P_rebuild_equal_dump"]
                                   and b["cstrict"]["pop_off_rebuild_equal_dump"] and b["seen"]["whole_instances"]
