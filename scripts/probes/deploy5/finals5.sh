@@ -17,7 +17,8 @@
 # Then: finals_check_g5.py (T1 / T2 / structure) -> derive_g5_bundle.py -> bundle_check_g5.py (design section 4).
 # Resources: a process starts only with (total_rss + total_shmem) + its measured peak <= 115 GB (inputs 14, nets 30, trees 40 GB) and
 # total_rss < 80 GiB (S_g5's rule) and >= 11 GB free disk. Smoke (path check, never the finals): GL5_SMOKE=1 -> out
-# runs/probes/deploy5/finals5_smoke, trees --rounds 5 --threads 8 (hot_base_s0 and hot_C_s0 only), nets --epochs 1 --seeds 0.
+# runs/probes/deploy5/finals5_smoke, trees --rounds 5 --threads 8 (hot_base_s0 and hot_C_s0 only), nets --epochs 1 --seeds 0;
+# GL5_POLITE=1 takes the GPU only in a gap (no priority file for >= 60 s, the lock free), never with a priority file of its own.
 #     cd /root/Enveda-CASMI-2026 && setsid nohup bash /root/wt-deploy5/scripts/probes/deploy5/finals5.sh \
 #         > runs/probes/deploy5/finals5.out 2>&1 < /dev/null &
 set -u
@@ -71,6 +72,23 @@ wait_foreign_prio() {   # another job's priority file: wait (ours is ours)
   done
 }
 
+polite_lock() {   # $1 label: take the GPU lock (fd 8) only in a gap: no priority file for >= 60 s, >= 12 GB free on the GPU, non-blocking
+  local since=0 n=0
+  while true; do
+    if [ -e $PRIO ]; then since=0; elif [ $since = 0 ]; then since=$(date +%s); fi
+    if [ $since -gt 0 ] && [ $(( $(date +%s) - since )) -ge 60 ] && \
+       [ "$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1 | tr -dc 0-9)" -ge 12000 ]; then
+      exec 8> $LOCK
+      if flock -n 8; then
+        [ -e $PRIO ] || return 0
+        flock -u 8
+      fi
+      exec 8>&-
+    fi
+    [ $((n % 40)) -eq 0 ] && log "$1: waiting for a GPU gap ($([ -e $PRIO ] && head -c 80 $PRIO || echo 'no priority file'))"
+    n=$((n + 1)); sleep 30
+  done
+}
 rm -f $OUT/FINALS_FAILED
 echo $$ > $L/finals.pid
 log "finals start: PID $$, smoke $SMOKE, out $OUT, repo HEAD $(git rev-parse --short HEAD), inputs $INP, hot $HOT"
@@ -81,8 +99,9 @@ log "finals start: PID $$, smoke $SMOKE, out $OUT, repo HEAD $(git rev-parse --s
   || fail "the main tree's src / training scripts have tracked changes"
 [ "$NN_SCRIPT" = scripts/train_nn_rankers.py ] || log "nets: NNRREG ride-along trainer $NN_SCRIPT ($(sha256sum $NN_SCRIPT | cut -c1-16)), extra arguments: $NN_ARGS"
 
+PARTS=" ${GL5_PARTS:-inputs nets trees} "   # a subset runs only those parts (smokes: e.g. "inputs trees" on the CPU first)
 # ---- 0. inputs
-if [ "${GL5_REGEN:-1}" = 1 ]; then
+if [ "${GL5_REGEN:-1}" = 1 ] && [[ "$PARTS" == *" inputs "* ]]; then
   for k in 0 1 2 3 4; do
     admit "inputs fold $k" 14
     log "inputs fold $k: regen_inputs5.py"
@@ -90,7 +109,7 @@ if [ "${GL5_REGEN:-1}" = 1 ]; then
       --gates $OUT/gates >> $L/inputs.log 2>&1 || fail "inputs fold $k (logs/inputs.log)"
   done
   log "inputs: five tables = S_g5's records"
-else
+elif [ "${GL5_REGEN:-1}" != 1 ]; then
   IFS=, read -ra WANT <<< "${GL5_TABLE_SHA:?GL5_REGEN=0 needs GL5_TABLE_SHA (five sha256, fold order)}"
   for k in 0 1 2 3 4; do
     h=$(sha256sum $INP/base_f$k/inputs.parquet | cut -d' ' -f1)
@@ -102,19 +121,31 @@ fi
 # ---- 1. nets
 if [ "$SMOKE" = 1 ]; then NSEEDS=0; NEP=1; else NSEEDS=0,1,2; NEP=24; fi
 for T in M2 C; do
+  [[ "$PARTS" == *" nets "* ]] || break
   last=${NSEEDS##*,}
   if [ -f $OUT/nets/${T}_s$last/final.pt ]; then log "nets $T: done earlier"; continue; fi
   ok=0
   for try in 1 2 3; do
     admit "nets $T" 30
-    wait_foreign_prio
-    prio_take
-    log "nets $T: start (try $try); waiting for the GPU lock"
-    flock $LOCK env OMP_NUM_THREADS=8 MKL_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8 PYTHONPATH=$REPO/src \
-      $PY -u $NN_SCRIPT --table $T --seeds $NSEEDS --final --folds "" --epochs $NEP --hot-runs $HOT --m1-run $M1 \
-      --base-dumps $BASE --c-dumps $CD --check-weights runs/probes/hot_c/hot_C_s0/weights.parquet --out-root $OUT/nets $NN_ARGS \
-      >> $L/nets_$T.log 2>&1
-    rc=$?
+    if [ "${GL5_POLITE:-0}" = 1 ]; then   # smoke: only in a gap (no priority file for >= 60 s, the lock free: non-blocking)
+      polite_lock "nets $T"
+      log "nets $T: start (try $try); GPU lock held in a gap"
+      env OMP_NUM_THREADS=8 MKL_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8 PYTHONPATH=$REPO/src \
+        $PY -u $NN_SCRIPT --table $T --seeds $NSEEDS --final --folds "" --epochs $NEP --hot-runs $HOT --m1-run $M1 \
+        --base-dumps $BASE --c-dumps $CD --check-weights runs/probes/hot_c/hot_C_s0/weights.parquet --out-root $OUT/nets $NN_ARGS \
+        >> $L/nets_$T.log 2>&1 8>&-
+      rc=$?
+      flock -u 8; exec 8>&-
+    else
+      wait_foreign_prio
+      prio_take
+      log "nets $T: start (try $try); waiting for the GPU lock"
+      flock $LOCK env OMP_NUM_THREADS=8 MKL_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8 PYTHONPATH=$REPO/src \
+        $PY -u $NN_SCRIPT --table $T --seeds $NSEEDS --final --folds "" --epochs $NEP --hot-runs $HOT --m1-run $M1 \
+        --base-dumps $BASE --c-dumps $CD --check-weights runs/probes/hot_c/hot_C_s0/weights.parquet --out-root $OUT/nets $NN_ARGS \
+        >> $L/nets_$T.log 2>&1
+      rc=$?
+    fi
     prio_drop
     log "nets $T: exit $rc"
     if [ $rc = 0 ] && [ -f $OUT/nets/${T}_s$last/final.pt ]; then ok=1; break; fi
@@ -125,6 +156,7 @@ done
 # ---- 2. trees
 if [ "$SMOKE" = 1 ]; then RUNS="base:0 C:0"; TARGS="--rounds 5 --threads 8"; else RUNS="base:0 base:1 base:2 C:0 C:1 C:2"; TARGS="--threads 27"; fi
 for run in $RUNS; do
+  [[ "$PARTS" == *" trees "* ]] || break
   arm=${run%:*}; s=${run#*:}; d=$OUT/trees/hot_${arm}_s$s
   [ -f $d/final.txt ] && { log "tree $d: done earlier"; continue; }
   cargs=""
@@ -141,5 +173,4 @@ for run in $RUNS; do
   done
   [ $ok = 1 ] || fail "tree hot_${arm}_s$s failed twice"
 done
-log "FINALS_DONE (smoke $SMOKE)"
-touch $OUT/FINALS_DONE
+if [ "$PARTS" = " inputs nets trees " ]; then log "FINALS_DONE (smoke $SMOKE)"; touch $OUT/FINALS_DONE; else log "PARTS_DONE:$PARTS(smoke $SMOKE)"; fi
