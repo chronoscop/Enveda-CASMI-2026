@@ -22,8 +22,9 @@
 #     network call, as S_g5's); build_s6.py --stage build per fold (12 threads, two folds at a time) -> --stage gates -> the reader's two
 #     formal dry runs (S_g6 := the build's S_g columns, kind sg; S_g6 := S_g5's tables, kind s5; both need S_g5's RANKS_DONE and its
 #     reading) -> RANKS_DONE (or RANKS_FAIL <reason>); then the models' small records to s2/model_records and the RAM input tables deleted.
-# Resources: a process starts only when cgroup (total_rss + total_shmem) + its reserve <= 115 GB (reserves from measured peaks: assemble 5,
-# path MLP 30 / GNN 20, residual 15, gates 6, inputs 12, trees 40, networks 30, build 40, build gates 10, dry run 8 GB), and, for trees and
+# Resources: a process starts only when cgroup (total_rss + total_shmem) + its reserve <= 115 GB (reserves from measured peaks: assemble 5
+# (4.0), path MLP 40 (34.8) / GNN 20, residual 15 (MLP 11.6, GNN 5.6 with 4 workers), gates 6 (1.5), inputs 12 (9.9), trees 40 (S_g5 ~37),
+# networks 30 (not measured here), build 40 (S_g5 ~37), build gates 10, dry run 8 (6.1) GB; CPU-run smokes), and, for trees and
 # builds, total_rss < 80 GiB (S_g5's rule); free disk >= 10 GB (+1 GB for the score runs). The S_g5 build (TREES_DONE without RANKS_*) is
 # waited for before any start. Deadlines: training starts 12-08 08:00 AZ (15:00Z); rank tables 12-08 16:00 AZ (23:00Z).
 #   cd /root/Enveda-CASMI-2026 && setsid nohup bash /root/wt-sg6/scripts/probes/sg6/s6_train.sh --mlp <arm|-> --gnn <arm|-> \
@@ -203,7 +204,7 @@ train_side() {
     acquire_gpu "S_g6 path / residual runs ($FAMS)"
     for fam in $FAMS; do
       arm=$(arm_of $fam); CV=$S2/cv/${fam}_$arm; MODELS=$(models_of $fam)
-      local pres=20; [ $fam = mlp ] && pres=30
+      local pres=20; [ $fam = mlp ] && pres=40
       if ! ok_json $S2/gates/path_$fam.json; then
         need_room "path run A $fam" $pres
         log "path run A $fam: forward_cv_dev.py --models $MODELS --workers 8 --pubchem-run $PCX --generated-run $GEN --sample-queries 40 --base $CV"

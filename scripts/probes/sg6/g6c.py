@@ -45,10 +45,11 @@ def sha256(path):
     return h.hexdigest()
 
 
-# ---- S_g5's scripts (pins5.sha256 of /root/wt-ffadd, commit 640cfb8): this branch's copies must be the same bytes
+# ---- S_g5's scripts (pins5.sha256 of /root/wt-ffadd, commit 640cfb8, and build_s5.py of 087f547): this branch's copies, same bytes
 S5_PINS = {"g5c.py": "0bccfef94b3fef9cabd276c9df5d1d0521833aede23b6d0bdca0f7d2bc25405c",
            "s2_inputs5.py": "4e3b5e337a0a3f2976247970b76798fcda6705a0787084ba9e7d086788904318",
-           "build_s5.py": "a8efc676e483c172a9f664fc2e34c51a4ebe29c7cfd8fe6616379b02b269f3d8",
+           "build_s5.py": "4791d9891b9f0442849435addecd3d8884ab9bbb8efc8e91c956bf67b580474c",   # ffadd 087f547: FFADD appendix B
+           # supplement G-s5 (main-session ruling 12-07: the G-s5 cos identity against the rule's clip(P_seen, 0, 1)); 640cfb8 was a8efc676
            "read_s5.py": "d997a0b44347260990da5ea0a8798f2aeefa0eb1f45ff8b9baac15715b84b6a5",
            "s2_gate_rff.py": "0602c0af91982866c73a5a3ccd9bcf3e2b04741a6e08c0f24b8c4f420a317364",
            "s2_train5.sh": "aeceded91f0b8113327eedc1b6a32af5c5112d9230d180b17d575ff31e360ac6"}
