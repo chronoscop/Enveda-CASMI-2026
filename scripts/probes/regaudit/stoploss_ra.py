@@ -46,6 +46,7 @@ Modes:
     .venv/bin/python -I stoploss_ra.py --subset ROOT --subset-fold K   # path test: one fold of forward_cv_dev.py output with provenance
                      # (mlp_folds.sh --test-score layout ROOT/f<K>/ + ROOT/f<K>.rundir; the production fold-K model; sampled queries
                      # allowed), read on the instances of the scored queries only -> runs/probes/regaudit/stoploss_dry/subset_f<K>.{json,txt}
+    .venv/bin/python -I stoploss_ra.py --arm ARM --dry-real DIR   # the reading's code path on a test directory (selftest_stoploss_ra.py)
     --out PATH overrides the output path (.json; the .txt is written next to it); an existing output is never overwritten.
 """
 import argparse
@@ -504,24 +505,31 @@ def main():
     ap.add_argument("--out", help="output .json (default by mode)")
     ap.add_argument("--without-f2", metavar="TEXT", help="real reading without a passed F2 reading (recorded)")
     ap.add_argument("--folds-end-override", metavar="TEXT", help="real reading although FOLDS_END is not SCORE_DONE <arm> (recorded)")
+    ap.add_argument("--dry-real", metavar="DIR", help="with --arm: the reading's own code path on a test directory DIR laid out as "
+                    "runs/probes/regaudit (read.json, read_f2.json, FOLDS_END, runs/<arm>.rundir, folds/<arm>/); registration checked "
+                    "on its frozen prefix only; output DIR/folds/<arm>/stoploss.json; pass = every difference exactly 0 (MLP' := archive)")
     args = ap.parse_args()
     if args.subset and not args.subset_fold:
         ap.error("--subset needs --subset-fold")
+    if args.dry_real and not args.arm:
+        ap.error("--dry-real needs --arm")
     mode = "real" if args.arm else ("dry" if args.dry_archive else "subset")
-    out = Path(args.out) if args.out else (O / "folds" / args.arm / "stoploss.json" if mode == "real" else
+    base = Path(args.dry_real).resolve() if args.dry_real else O     # the real reading: runs/probes/regaudit
+    out = Path(args.out) if args.out else (base / "folds" / args.arm / "stoploss.json" if mode == "real" else
                                            O / "stoploss_dry" / ("dry_archive.json" if mode == "dry" else f"subset_f{args.subset_fold}.json"))
     if out.exists() or out.with_suffix(".txt").exists():
         die(f"{out} exists: each reading / test runs once")
     me = C.file_sha256(__file__)
-    res = {"mode": mode, "started_utc": now_utc(), "reader": str(Path(__file__).resolve()), "reader_sha256": me,
-           "registration": check_registration(me, strict=(mode == "real")),
+    res = {"mode": mode + (" (dry-real copy: " + str(base) + ")" if args.dry_real else ""), "started_utc": now_utc(),
+           "reader": str(Path(__file__).resolve()), "reader_sha256": me,
+           "registration": check_registration(me, strict=(mode == "real" and not args.dry_real)),
            "boot": {"reps": C.BOOT_REPS, "seed": C.BOOT_SEED, "interval": "2.5-97.5% quantiles of the replicate means",
                     "se": "SD (ddof 1) of the replicate means (report only)"},
            "line": f"pooled folds 1-4 NP: point >= +{LINE_DIFF:.3f}, bootstrap 2.5% quantile > 0, every fold's point > 0"}
     res["inputs"] = check_pins()
     f1_cfg = None
     if mode == "real":
-        main_read = O / "read.json"
+        main_read = base / "read.json"
         if not main_read.is_file():
             die(f"{main_read} missing: the main REGAUDIT reading comes first")
         mr = json.loads(main_read.read_text(encoding="utf-8"))
@@ -529,7 +537,7 @@ def main():
                 and mr.get("F3", {}).get("pass") is True):
             die(f"the main reading does not have F0 / F1 / F3 passed with F1 arm {args.arm}")
         res["main_reading"] = {"path": str(main_read), "sha256": C.file_sha256(main_read), "F1_arm": mr["F1"]["arm"]}
-        f2 = O / "read_f2.json"
+        f2 = base / "read_f2.json"
         f2ok = f2.is_file() and json.loads(f2.read_text(encoding="utf-8")).get("pass") is True \
             and json.loads(f2.read_text(encoding="utf-8")).get("F2", {}).get("arm") == f"{args.arm}-s4321"
         res["f2_reading"] = {"path": str(f2), "sha256": C.file_sha256(f2) if f2.is_file() else None, "passed": f2ok}
@@ -537,13 +545,13 @@ def main():
             if not args.without_f2:
                 die("the F2 reading has not passed (read_f2.json): give --without-f2 TEXT to read anyway (recorded)")
             res["without_f2"] = args.without_f2
-        end = (O / "FOLDS_END").read_text(encoding="utf-8").strip() if (O / "FOLDS_END").is_file() else None
+        end = (base / "FOLDS_END").read_text(encoding="utf-8").strip() if (base / "FOLDS_END").is_file() else None
         res["folds_end"] = end
         if not (end or "").startswith(f"SCORE_DONE {args.arm} "):
             if not args.folds_end_override:
                 die(f"FOLDS_END is {end!r}, not 'SCORE_DONE {args.arm} ...' (give --folds-end-override TEXT to read anyway; recorded)")
             res["folds_end_override"] = args.folds_end_override
-        f1_cfg = json.loads((Path((O / "runs" / f"{args.arm}.rundir").read_text(encoding="utf-8").strip()) / "config.json")
+        f1_cfg = json.loads((Path((base / "runs" / f"{args.arm}.rundir").read_text(encoding="utf-8").strip()) / "config.json")
                             .read_text(encoding="utf-8"))
     X = Exam()
     s14 = X.np_sel & np.isin(X.fold, FOLDS)
@@ -554,7 +562,7 @@ def main():
           "ff": X.lookup(FF_ARCH, "FF archive")}
     res["known_numbers"] = known_numbers(X, ll)
     folds = FOLDS if mode != "subset" else (args.subset_fold,)
-    root = O / "folds" / args.arm if mode == "real" else (Path(args.subset).resolve() if mode == "subset" else None)
+    root = base / "folds" / args.arm if mode == "real" else (Path(args.subset).resolve() if mode == "subset" else None)
     label = args.arm if mode == "real" else "test"
     new_ll, inst_cov, recs = new_scores(X, mode, root, folds, label, f1_cfg, ll["mlp"])
     res["new_model"] = {"real": f"folds/{args.arm}/f1..f4 (MLP' = {args.arm} recipe on folds 1-4)" if mode == "real" else None,
@@ -568,7 +576,7 @@ def main():
         die(f"pooled NP read {st['pooled']['n']} / {st['pooled']['components']}, expected {POOLED_N} (instances not covered)")
     res.update({k: st[k] for k in ("pooled", "per_fold", "leave_one_fold_out", "line", "report_only")})
     text = text_lines(res, st)
-    if mode == "dry":
+    if mode == "dry" or args.dry_real:
         z0 = [0.0, 0.0, 0.0]
         ok = bool(np.all(d == 0) and st["pooled"]["diff"] == z0 and all(v["diff"] == z0 for v in st["per_fold"].values())
                   and all(v["point"] == 0.0 and v["diff"] == z0 for v in st["leave_one_fold_out"].values())
@@ -576,7 +584,7 @@ def main():
                   and all(v["replace_minus_fuse3"]["diff"] == z0 and v["add_minus_copy"]["diff"] == z0 for v in st["report_only"]["fusion"].values()))
         res["dry_all_zero"] = ok
         res["pass"] = ok
-        text.append(f"空跑（MLP′ := 生产档案本身）：所有差恰为 0：{ok}")
+        text.append(f"空跑（MLP′ := 生产档案本身{'；正式读数的代码路径，测试目录 ' + str(base) if args.dry_real else ''}）：所有差恰为 0：{ok}")
     elif mode == "subset":
         r = recs[str(args.subset_fold)]["rows"]
         res["pass"] = True
@@ -593,7 +601,7 @@ def main():
     out.write_text(json.dumps(res, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
     out.with_suffix(".txt").write_text("\n".join(text) + "\n", encoding="utf-8")
     print("\n".join(text), flush=True)
-    if mode == "dry" and not res["pass"]:
+    if (mode == "dry" or args.dry_real) and not res["pass"]:
         raise SystemExit(1)
 
 
