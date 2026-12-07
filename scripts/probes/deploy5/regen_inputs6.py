@@ -104,6 +104,15 @@ def rebound_ctx(Q, tag, arms, gates, out_dir):
     return ctx
 
 
+def gate_pass(v):
+    """A build gate's verdict: its "pass", or for a per-family gate (H1 / H2: {family: {..., "pass"}}) every family's."""
+    if isinstance(v, dict) and "pass" in v:
+        return v["pass"]
+    if isinstance(v, dict) and v and all(isinstance(x, dict) and "pass" in x for x in v.values()):
+        return all(x["pass"] is True for x in v.values())
+    return None
+
+
 def child_regen5(args, k):
     """s6_inputs.run_regen5's role, with this script's rebound context (a child process, as the pipeline's)."""
     cmd = [sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--stage", "regen5", "--tag", args.tag, "--fold", str(k),
@@ -164,8 +173,7 @@ def main():
         got = sha256(out)
         b = json.loads(inner.read_text())
         rec.update(kept=False, table_sha256=got, equal=got == want, build_record=str(inner), build_pass=b.get("pass"),
-                   build_gates={key: (v.get("pass") if isinstance(v, dict) else v) for key, v in b.items()
-                                if key.startswith(("E5", "H1", "H2", "H3", "EQ"))})
+                   build_gates={key: gate_pass(v) for key, v in b.items() if key.startswith(("E5", "H1", "H2", "H3", "EQ"))})
     rec["pass"] = bool(rec["equal"] and (rec["kept"] or rec["build_pass"] is True))
     rec["minutes"] = round((time.monotonic() - t0) / 60, 2)
     if args.drop_table and out.is_file():
