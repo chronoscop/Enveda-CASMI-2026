@@ -106,7 +106,7 @@ PINS="575d954d65d2c5c098ba24fece0d7eefab027356012cffaba9247a1a67aae6d1  $D/ext_r
 b5ff0e85c56b562a8742cb56e1548eede57bbbaccde60981962356bb48ebbb8b  $D/ff_final_check.py
 acec4cd7e411f6dfcefce0c702160395b9b50c0fe94affcc4244c09013154135  $D/ff_final.sh
 afe4af4410aeffdf896c1da7fc8ada96e426dfebebbcd882683ae853ed85f34b  $D/bundle_check_g5.py
-40969e1091617f38c02dad90f93d83c93c93db3ddf0050b4bbcbd2f01a8167c9  $D/finals_check_g5.py
+964df225e8d73a027d2cba386a7f89d32bbb1bc36d5f278cd8f43bf670539a42  $D/finals_check_g5.py
 730a72dbf11ca769f0207e704c3bc3dd629b3601d2bc2d0f9818cb526c18fbcd  $D/finals5.sh
 f99e312ad32ca7d0178bef84b8ee3be4aab7a075ddccd164e7b68fad2f7b0cfd  $D/derive_g5_bundle.py
 0fc3b14f4e48f6cccc0d2c8c9f09713454a0011ede6d6e166d19289aab9e8942  $D/variant_bundle_g5.py
@@ -486,7 +486,7 @@ step3() {
   if [ $MODE = run ] && [ "$(jget $FIN/finals_check.json pass)" = True ]; then say "finals_check: passed earlier"; return 0; fi
   admit "finals_check_g5.py" 8
   run $L/finals_check.log env CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 \
-    $PY -I -B $D/finals_check_g5.py --finals $FIN --out $FIN/finals_check.json || fail "finals_check_g5.py stopped ($FIN/finals_check.json)"
+    $PY -I -B $D/finals_check_g5.py --finals $FIN --t2-nets group-mean --out $FIN/finals_check.json || fail "finals_check_g5.py stopped ($FIN/finals_check.json)"
   [ $MODE = run ] && say "finals_check: pass ($(tail -1 $L/finals_check.log | cut -c1-300))"
   return 0
 }

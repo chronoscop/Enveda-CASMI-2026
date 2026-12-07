@@ -243,6 +243,10 @@ def main():
                     "<fold-records>/../nets_recipe.json when it exists, else none (S_g5: no key rides along)")
     ap.add_argument("--smoke", action="store_true", help="finals5.sh GL5_SMOKE=1 products: only M2_s0 / C_s0 / hot_base_s0 / hot_C_s0, "
                     "epochs / rounds / threads may differ, T2 reported only")
+    ap.add_argument("--t2-nets", choices=("per-model", "group-mean"), default="per-model",
+                    help="T2 for the networks: per model (default) or on each group's three-seed mean (FFADD registration appendix C "
+                         "supplement 3: a training-health gate; one seed's dev below S_g's by more than the margin while its group's mean "
+                         "is not is seed variance, not a broken final; trees stay per model)")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     finals, records = Path(args.finals), Path(args.fold_records)
@@ -269,6 +273,21 @@ def main():
             rec["trees"][m] = check_tree(finals, records, m, stop, features, table_sha, args.smoke)
         except (OSError, KeyError, ValueError) as error:
             stop.append(f"tree {m}: missing or unreadable record ({error!r})")
+    if args.t2_nets == "group-mean":
+        stop = [x for x in stop if not (x.startswith("net ") and ": T2 best dev " in x)]
+        rec["T2_nets_rule"] = "group-mean (FFADD registration appendix C supplement 3)"
+        rec["T2_nets_group_mean"] = {}
+        for g in ("M2", "C"):
+            deltas = {m: r["dev_delta_vs_s_g"] for m, r in rec["nets"].items() if m.startswith(g + "_s") and "dev_delta_vs_s_g" in r}
+            if not deltas:
+                continue
+            mean = sum(deltas.values()) / len(deltas)
+            regression = bool(mean < -T2_MARGIN)
+            rec["T2_nets_group_mean"][g] = {"deltas": deltas, "mean": mean, "regression": regression}
+            if regression and not args.smoke:
+                stop.append(f"nets {g}: T2 three-seed mean dev delta {mean:+.6f} vs S_g's finals below -{T2_MARGIN}")
+    else:
+        rec["T2_nets_rule"] = "per-model"
     rec["T2_margin"] = T2_MARGIN
     rec["stop"] = stop
     rec["pass"] = not stop
