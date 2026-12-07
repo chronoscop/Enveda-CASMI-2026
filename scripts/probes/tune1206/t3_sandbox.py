@@ -431,13 +431,13 @@ def main():
     want = {**{j: "DONE" for j in folds8}, "GC1:3": "FAILED"}
     record("scoring_retry", rc == 0 and st == want and "MS1:2: TRAINED (scoring rc 1" in log and "(second attempt)" in (text(sb / "T" / "folds" / "GC1" / "status" / "f3") or "")
            and (sb / "T" / "folds" / "MS1" / "logs" / "score_f2.failed1.log").is_file(), rc=rc, states=st, expected=want)
-    # 15. item 7: MB5 (one of the longest MLP folds) -> MLP folds first in the queue
-    sb = sandbox(work, "queue_order_mlp_first")
+    # 15. appendix R6 (replaces R5-3): GNN folds first whatever the MLP arm (MB5 here); the second training slot goes to MLP
+    sb = sandbox(work, "queue_order_gnn_first")
     rc = wait(start(sb, "folds", ["--mlp", "MB5", "--gnn", "GC1"]))
     st = states(sb, "folds", [f"GC1:{k}" for k in (1, 2, 3, 4)] + [f"MB5:{k}" for k in (1, 2, 3, 4)])
     fs = first_starts(sb, 2)
-    record("queue_order_mlp_first", rc == 0 and fs == ["MB5:1", "MB5:2"] and all(v == "DONE" for v in st.values())
-           and "jobs (queue order):  MB5:1 MB5:2 MB5:3 MB5:4 GC1:1" in log_of(sb), first_starts=fs, rc=rc, states=st)
+    record("queue_order_gnn_first", rc == 0 and fs == ["GC1:1", "MB5:1"] and all(v == "DONE" for v in st.values())
+           and "jobs (queue order):  GC1:1 GC1:2 GC1:3 GC1:4 MB5:1" in log_of(sb), first_starts=fs, rc=rc, states=st)
     # 16. item 7: before LOCK_OPEN_UTC the driver holds no descriptor of the lock file
     sb = sandbox(work, "lock_open_wait", files={"lock_open": iso_in(3)})
     p = start(sb, "folds", ["--mlp", "MS1"])

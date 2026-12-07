@@ -38,7 +38,7 @@
 #                                                       # time, scored with --max-queries 20 / --sample-bases 20; no NNRREG gate;
 #                                                       # output runs/probes/tune1206/folds_smoke/
 set -u
-LIB=/root/wt-tune3/scripts/probes/tune1206/t3lib.sh; PIN_LIB=704b18cb073bc8eed684bedd3f420e80f0329639a3de92c072ff0025fe000b36
+LIB=/root/wt-tune3/scripts/probes/tune1206/t3lib.sh; PIN_LIB=07c1aa246b403651c8785d86e267d8d083a03ac034f96a3b3588782080ecc90c
 [ "$(sha256sum $LIB | cut -d' ' -f1)" = "$PIN_LIB" ] || { echo "t3lib.sh is not the pinned $PIN_LIB" >&2; exit 2; }
 DRV_NAME=tune_folds.sh
 . $LIB
@@ -72,7 +72,7 @@ JOBS=""; GJOBS=""; MJOBS=""
 if [ $SMOKE = 1 ]; then [ -n "$MLPA" ] && JOBS="$MLPA:$SFOLD"; [ -n "$GNNA" ] && JOBS="$JOBS $GNNA:$SFOLD"
 else
   [ -n "$GNNA" ] && for k in $FOLDS; do GJOBS="$GJOBS $GNNA:$k"; done; [ -n "$MLPA" ] && for k in $FOLDS; do MJOBS="$MJOBS $MLPA:$k"; done
-  case "$MLPA" in ML48|MB5) JOBS="$MJOBS$GJOBS" ;; *) JOBS="$GJOBS$MJOBS" ;; esac   # R5-3: the longest MLP folds first
+  JOBS="$GJOBS$MJOBS"   # registration appendix R6 (replaces R5-3): GNN folds first (the GNN chain, at most one at a time, is the critical path)
 fi
 all_problems() {
   local p a k

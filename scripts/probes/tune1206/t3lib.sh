@@ -39,7 +39,7 @@ ARCH_CFG=$R/runs/fwdcv_20261020T132042Z/config.json
 INIT0=runs/probes/upstream_f0/gnnlong/models/l24
 L24FINAL=runs/fwd_20261203T182200Z
 MEM_LIMIT_GB=115; DISK_FLOOR_GB=10; NEED_MS=54; NEED_GS=24
-GPU_SCORE_MLP=4000; GPU_SCORE_GNN=7600   # free GPU MiB before a scoring: wave 1 measured MLP 1,718 MiB alone; GNN 6,402 MiB (its cap .30 = 7,369)
+GPU_SCORE_MLP=4000; GPU_SCORE_GNN=7900   # R6: 7,900 >= the scorer cap .30 (7,369 MiB) + CUDA context (recheck item 2)   # free GPU MiB before a scoring: wave 1 measured MLP 1,718 MiB alone; GNN 6,402 MiB (its cap .30 = 7,369)
 declare -A L24F L24F_SHA L24F_NLL
 L24F[1]=runs/fwd_20261203T030137Z; L24F[2]=runs/fwd_20261203T030336Z; L24F[3]=runs/fwd_20261203T081525Z; L24F[4]=runs/fwd_20261203T081915Z
 L24F_SHA[1]=3eb49422757b105dc3bbd137d1c9ae74e6aa5bd1e86934ab449ca46b3e3c181a; L24F_SHA[2]=362da4731813017d14ca7ac778511cd40b0789ac9f0c63ab38fe1fff8fee1b1d

@@ -25,7 +25,7 @@
 #   bash tune_final.sh --smoke --mlp MS1 --gnn GC1      # --max-steps 100 each, one at a time (config and rows checked); no NNRREG
 #                                                       # gate; output runs/probes/tune1206/finals_smoke/
 set -u
-LIB=/root/wt-tune3/scripts/probes/tune1206/t3lib.sh; PIN_LIB=704b18cb073bc8eed684bedd3f420e80f0329639a3de92c072ff0025fe000b36
+LIB=/root/wt-tune3/scripts/probes/tune1206/t3lib.sh; PIN_LIB=07c1aa246b403651c8785d86e267d8d083a03ac034f96a3b3588782080ecc90c
 [ "$(sha256sum $LIB | cut -d' ' -f1)" = "$PIN_LIB" ] || { echo "t3lib.sh is not the pinned $PIN_LIB" >&2; exit 2; }
 DRV_NAME=tune_final.sh
 . $LIB
