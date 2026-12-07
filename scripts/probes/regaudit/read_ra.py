@@ -1,10 +1,21 @@
 #!/usr/bin/env python
 """REGAUDIT reading: MLP forward-model training length / regularisation arms, fold 0 (registration
 runs/probes/regaudit/registration.md: frozen first 4,142 bytes sha256 a1586bed...; appendix B = the design in force, it replaces
-section 1's arm table and section 2's MLP lines; appendix C = this reader's record, appended before any arm was read).
+section 1's arm table and section 2's MLP lines; appendix C = the reader's first record; appendix E = the scoring path revision and
+this version's record; both appended before any arm was read).
 
-Arms (each scored by scripts/probes/gnnlong5f/fwd_score_fold.py --fold 0, sha 86e49514..., on every fold-0 candidate row into
-runs/probes/regaudit/scores/<arm>/scores.parquet by train_arms.sh; run directory in runs/probes/regaudit/runs/<arm>.rundir):
+Scoring path (appendix E). The pinned fold scorer scripts/probes/gnnlong5f/fwd_score_fold.py builds structure inputs for graph
+encoders only and crashed on the MLP gate arm G (train_arms.sh wrote ARMS_END = "FAIL G scoring"; no arm score was read). Every arm is
+scored instead by scripts/probes/regaudit/forward_cv_dev.py (= scripts/forward_cv.py, the production MLP CV scoring path, with only the
+device taken from RA_DEVICE; sha 2532b836...; pinned below as SCORER), run as
+`--models 0=<arm run> --folds 0 --pubchem-run runs/pcx_20261014T172314Z --generated-run runs/gen_20261020T084817Z`, on every fold-0
+candidate row, into <set>/<arm>/{scores.parquet, config.json (forward_cv's own), provenance.json (arm, run, weights_sha256, epoch,
+vocab_sha256, scorer, scorer_sha256, device, scores_sha256)} with an end marker "SCORE_DONE ..." once every arm is scored. Two sets
+(--scores-set, one per reading, recorded; F2 reads the main reading's set): scores/ + SCORES_END (score_cpu.sh, RA_DEVICE=cpu; the
+default) and scores_gpu/ + SCORES_GPU_END (score_gpu.sh, RA_DEVICE=cuda, one arm at a time). The device is recorded per arm, not
+checked. forward_cv writes rows query by query (sources 0, 1, 2 in candidate-table order), not sorted as fwd_score_fold did: G is
+matched to the exam and to the archive by (qidx, source, id); every other arm must repeat G's row order exactly.
+Arms (run directory in runs/probes/regaudit/runs/<arm>.rundir):
   G                    the production fold-0 MLP runs/fwd_20261011T091325Z re-scored (gate F0)
   C8a, C8b             production recipe, 8 epochs, seed 1234 / 4321 (same-day controls)
   L24 W D B R RL       the six candidates, 24 epochs, seed 1234: L24 only longer (EMA .999 kept); W + weight decay .05 on weight
@@ -32,22 +43,30 @@ Report only: every arm vs archive and vs the control mean on NP / NPtims / E / A
 z(arm) vs fuse3 and vs the MLP copy control fuse3 + z(archive); single factors (W, D, B, R, RL, P3, A1 vs L24); EMA vs its arm;
 C8a - C8b; dev NLL curves; G vs archive row by row.
 Reader checks, READER STOP on failure (all before any arm statistic is computed; F0 before any arm other than G is opened):
-  registration: frozen prefix sha; (read / --f2 / --preflight) registration.sha256's first line = the file's sha256 and appendix C
-  carries this reader's sha256; pinned inputs (exam copy, gl5_common, scorer, L24 scores, the GNN-long premise's and GNN768's readings,
-  the archive and its config, G's run files); exam populations; known numbers within 1e-12: archive RR (read_gnnlong.json), L24 RR and
-  fuse3 point and interval (gnn768 read.json); the exam's fwd_ll_stored = the archive's fold-0 scores bit for bit.
-  Per arm: scores dir present (required arms); its config: scores sha, fold 0, all rows, the pinned scorer and gl5_common; scored run =
-  the run pointer, weights = that run's best.pt (EMA arms: = the run's ema.pt, config copied unchanged); run config = appendix B's recipe
-  (C8a absolutely, the others as their registered changes against C8a, G's keys equal to the recipe); history has all epochs; scored
-  epoch = the dev-NLL argmin (EMA: last epoch). Row set, row order and non-finite positions identical to G's (every arm).
+  registration: frozen prefix sha; (read / --f2 / --preflight) registration.sha256's first line = the file's sha256 and appendix E
+  carries this reader's sha256; pinned inputs (exam copy, gl5_common, the scorer forward_cv_dev.py, L24 scores, the GNN-long premise's
+  and GNN768's readings, the archive and its config, G's run files); exam populations; known numbers within 1e-12: archive RR
+  (read_gnnlong.json), L24 RR and fuse3 point and interval (gnn768 read.json); the exam's fwd_ll_stored = the archive's fold-0 scores
+  bit for bit.
+  Per arm: scores dir present (required arms). provenance.json: scores_sha256 = scores.parquet's, arm = the arm, scorer_sha256 = the
+  pinned forward_cv_dev.py's (its current sha), run = the run pointer (F2 replica: the pointer may be absent), weights_sha256 = that
+  run's best.pt now (EMA arms: = the run's ema.pt, config copied unchanged), epoch = the epoch that best.pt records, vocab_sha256 = the
+  run's vocab.npz now. forward_cv's config.json: models = {"0": the run}, folds "0", pubchem_run / generated_run / m1_run =
+  runs/pcx_20261014T172314Z / runs/gen_20261020T084817Z / runs/m1_20261011T042236Z, sample_queries = max_queries = 0, base "",
+  generated_queries = shuffle_spectra = false. Run config = appendix B's recipe (C8a absolutely, the others as their registered changes
+  against C8a, G's keys equal to the recipe); history has all epochs; scored epoch = the dev-NLL argmin (EMA: last epoch). Row set
+  (G: 3,748,070 rows = the archive's fold-0 rows), row order and non-finite positions identical to G's (every arm).
   Required arms (G, C8a, C8b, the six candidates, the F2 arm) stop on any failure; report-only arms stop on a row set / non-finite
-  mismatch and are flagged (not stopped) on the other provenance checks. ARMS_END must start with SCORE_DONE (main reading) unless
-  --arms-end-override TEXT is given (recorded). The output exists -> refuse (each reading runs once).
+  mismatch and are flagged (not stopped) on the other provenance checks. The read set's end marker (SCORES_END / SCORES_GPU_END) must
+  start with SCORE_DONE (main reading) unless --scores-end-override TEXT is given (recorded); ARMS_END (the driver's FAIL) is no
+  condition: it and every end marker's text are recorded in the output's disclosure field. The F2 reading reads no end marker (it needs
+  the main reading, made on the same set, and the replica's provenance). The output exists -> refuse (each reading runs once).
 
-    .venv/bin/python -I <this>                     # main reading, once -> runs/probes/regaudit/read.{json,txt}
-    .venv/bin/python -I <this> --f2                # F2 reading, once -> read_f2.{json,txt}; needs read.json with F0, F1, F3 passed
+    .venv/bin/python -I <this> [--scores-set scores_gpu]   # main reading, once -> runs/probes/regaudit/read.{json,txt}
+    .venv/bin/python -I <this> --f2 [--scores-set ...]     # F2 reading, once -> read_f2.{json,txt}; needs read.json (same set) with
+                                                   # F0, F1, F3 passed
     .venv/bin/python -I <this> --preflight         # every check that needs no arm score; opens no arm; writes nothing
-    .venv/bin/python -I <this> --dry-copy DIR [--f2]   # dry run on DIR (scores/, runs/, ARMS_END laid out as in the real directory;
+    .venv/bin/python -I <this> --dry-copy DIR [--f2]   # dry run on DIR (scores/, runs/, SCORES_END, ARMS_END as in the real directory;
                                                    # selftest_ra.py builds it with every arm := archive): DIR/dry_copy[_f2].{json,txt};
                                                    # registration checked on its frozen prefix only; F2 preconditions relaxed
 """
@@ -77,11 +96,24 @@ O = R / "runs" / "probes" / "regaudit"
 REG = O / "registration.md"
 REG_SHA_FILE = O / "registration.sha256"
 REG_LEN0, REG_SHA0 = 4142, "a1586bed5b8751a83f0d214934bf098eaaf7dae98d60a21a13a3237701611c15"
-APPX_C = "\n## 附录 C".encode("utf-8")
+APPX_E = "\n## 附录 E".encode("utf-8")
 EXAM = O / "exam"
-SCORER = R / "scripts" / "probes" / "gnnlong5f" / "fwd_score_fold.py"
-SCORER_SHA = "86e49514b2a1539e5a0a589a9887f07ab718a339d367db918100cd4fbeea5870"
+# the arms' scorer (appendix E): scripts/forward_cv.py with the device from RA_DEVICE, next to this reader on branch regaudit
+SCORER = Path(__file__).resolve().parent / "forward_cv_dev.py"
+SCORER_SHA = "2532b8360ab8f9896037ef4f2cade067cdca6b3948088a22d56d37bef796b0b8"
+OLD_SCORER = R / "scripts" / "probes" / "gnnlong5f" / "fwd_score_fold.py"   # the registered scorer; crashed on G (graph inputs only)
 GL5_SHA = "f07a9eaa35bf032db0a937381cbb345a560a1c5970f5bd31f3e4d69fd9378a43"
+# forward_cv's own config.json for score_cpu.sh's command (--models 0=<run> --folds 0 --pubchem-run ... --generated-run ...)
+FWDCV_FIXED = {"folds": "0", "sample_queries": 0, "max_queries": 0, "base": "", "generated_queries": False, "shuffle_spectra": False}
+FWDCV_RUNS = {"pubchem_run": C.PCX, "generated_run": C.GEN, "m1_run": C.M1}
+# score sets and their end markers: score_cpu.sh (scores/, SCORES_END; the spec of appendix E) and score_gpu.sh (scores_gpu/,
+# SCORES_GPU_END; every arm on the GPU, one at a time); a reading reads exactly one set (--scores-set, recorded; F2 = the main's set)
+SCORE_SETS = {"scores": "SCORES_END", "scores_gpu": "SCORES_GPU_END"}
+MARKERS = ("ARMS_END", "SCORES_END", "SCORES_GPU_END")
+DISCLOSURE = ("train_arms.sh scored with the registered fold scorer fwd_score_fold.py, which builds graph inputs only: it crashed on the "
+              "MLP gate arm G (ARMS_END) before any arm was scored or read; every arm was then scored by forward_cv_dev.py "
+              "(scripts/forward_cv.py with the device from RA_DEVICE; score_cpu.sh on CPU, arms moved to the GPU by the main session; the "
+              "device of each arm is in its provenance, not checked) (appendix E); the reading opens on SCORES_END")
 L24_SCORES = R / "runs" / "probes" / "gnn768" / "scores" / "l24" / "scores.parquet"
 ARCHIVE = R / "runs" / "fwdcv_20261020T132042Z" / "scores.parquet"
 ARCHIVE_CFG = ARCHIVE.parent / "config.json"
@@ -146,6 +178,15 @@ _MISSING = object()
 
 def die(msg):
     raise SystemExit(f"READER STOP: {msg}")
+
+
+def rpath(x):
+    """A path as the scorers recorded it (absolute, or relative to the repository root, their working directory), resolved."""
+    return (R / str(x)).resolve()
+
+
+def exact(a, b):
+    return type(a) is type(b) and a == b
 
 
 def now_utc():
@@ -318,11 +359,12 @@ class Exam:
 
 
 class Ctx:
-    def __init__(self, mode, dry_dir=None):
+    def __init__(self, mode, dry_dir=None, scores_set="scores"):
         self.mode, self.real = mode, dry_dir is None
         self.base = O if self.real else Path(dry_dir).resolve()
-        self.scores, self.runs, self.logs = self.base / "scores", self.base / "runs", self.base / "logs"
-        self.arms_end = self.base / "ARMS_END"
+        self.scores_set, self.end_name = scores_set, SCORE_SETS[scores_set]
+        self.scores, self.runs, self.logs = self.base / scores_set, self.base / "runs", self.base / "logs"
+        self.scores_end = self.base / self.end_name
         stem = {"read": "read", "f2": "read_f2", "dry": "dry_copy", "dry_f2": "dry_copy_f2"}.get(mode)
         self.out = self.base / f"{stem}.json" if stem else None
         self.main_out = self.base / ("read.json" if self.real else "dry_copy.json")
@@ -337,11 +379,22 @@ def check_registration(me, strict):
         first = REG_SHA_FILE.read_text(encoding="utf-8").splitlines()[0].split()[0]
         if first != rec["file_sha256"]:
             die("registration.sha256's first line is not registration.md's sha256")
-        i = reg.find(APPX_C)
+        i = reg.find(APPX_E)
         if i < REG_LEN0 or me.encode() not in reg[i:]:
-            die(f"appendix C of the registration does not carry this reader's sha256 {me}")
-        rec["appendix_c_offset"] = i
+            die(f"appendix E of the registration does not carry this reader's sha256 {me}")
+        rec["appendix_e_offset"] = i
     return rec
+
+
+def scoring_path():
+    """Report only: the arms' scorer against the current scripts/forward_cv.py (the lines that differ)."""
+    import difflib
+    prod = R / "scripts" / "forward_cv.py"
+    a = prod.read_text(encoding="utf-8").splitlines()
+    b = SCORER.read_text(encoding="utf-8").splitlines()
+    diff = [x for x in difflib.unified_diff(a, b, lineterm="", n=0) if x[:1] in "+-" and not x.startswith(("+++", "---"))]
+    return {"scorer": str(SCORER), "scorer_sha256": SCORER_SHA, "forward_cv": str(prod), "forward_cv_sha256": C.file_sha256(prod),
+            "lines_differing_from_forward_cv": diff, "registered_scorer_not_used": str(OLD_SCORER)}
 
 
 def check_pins():
@@ -368,40 +421,75 @@ def history_summary(h):
                       for r in h]}
 
 
+def check_fwdcv_config(arm, cfg, rd):
+    """Problems of forward_cv's own config.json against score_cpu.sh's command for the run rd (one fold-0 model, the whole fold,
+    the production candidate tables; nothing sampled, shuffled or copied from a base run)."""
+    probs = []
+    m = cfg.get("models")
+    if not (isinstance(m, dict) and list(m) == ["0"] and isinstance(m["0"], str) and rpath(m["0"]) == rd.resolve()):
+        probs.append(f"{arm}: forward_cv models {m!r}, expected {{'0': '{rd}'}}")
+    for k, v in FWDCV_FIXED.items():
+        if not exact(cfg.get(k, _MISSING), v):
+            probs.append(f"{arm}: forward_cv {k} = {cfg.get(k, '<absent>')!r}, expected {v!r}")
+    for k, p in FWDCV_RUNS.items():
+        v = cfg.get(k)
+        if not (isinstance(v, str) and v and rpath(v) == p.resolve()):
+            probs.append(f"{arm}: forward_cv {k} = {v!r}, expected {p.relative_to(R)}")
+    return probs
+
+
+def checkpoint_epoch(path):
+    """The epoch a train_forward.py checkpoint records (memory-mapped load: the tensors are not read)."""
+    import torch
+    torch.set_num_threads(2)
+    return int(torch.load(path, map_location="cpu", weights_only=False, mmap=True)["epoch"])
+
+
 def provenance(ctx, arm, c8a_cfg=None, f1_arm=None, f1_cfg=None):
-    """(record, problems) of one arm's scores directory and run (problems empty = all checks passed)."""
+    """(record, problems) of one arm's scores directory (score_cpu.sh's provenance.json, forward_cv's config.json) and run
+    (problems empty = all checks passed)."""
     d = ctx.scores / arm
     rec, probs = {"scores_dir": str(d)}, []
     try:
+        prov = json.loads((d / "provenance.json").read_text(encoding="utf-8"))
         scfg = json.loads((d / "config.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
-        return rec, [f"{arm}: scores config.json unreadable ({e})"]
+        return rec, [f"{arm}: provenance.json / forward_cv config.json unreadable ({e})"]
     rec["scores_sha256"] = C.file_sha256(d / "scores.parquet")
-    if rec["scores_sha256"] != scfg.get("scores_sha256"):
-        probs.append(f"{arm}: scores.parquet differs from its config's sha256")
-    if scfg.get("fold") != 0 or scfg.get("sample_bases") != 0 or scfg.get("n_rows") != N_ROWS:
-        probs.append(f"{arm}: not a full fold-0 scoring ({scfg.get('fold')}, {scfg.get('sample_bases')}, {scfg.get('n_rows')})")
-    if scfg.get("script_sha256") != SCORER_SHA or scfg.get("common_sha256") != GL5_SHA:
-        probs.append(f"{arm}: not scored by the pinned path ({str(scfg.get('script_sha256'))[:12]}, {str(scfg.get('common_sha256'))[:12]})")
-    for k in ("run", "epoch", "weights_sha256", "nonfinite_ll", "nan_ll", "neginf_ll", "memfrac", "workers", "threads", "minutes"):
-        rec[k] = scfg.get(k)
+    if rec["scores_sha256"] != prov.get("scores_sha256"):
+        probs.append(f"{arm}: scores.parquet differs from its provenance's sha256")
+    if prov.get("arm") != arm:
+        probs.append(f"{arm}: provenance names arm {prov.get('arm')!r}")
+    if prov.get("scorer_sha256") != SCORER_SHA:
+        probs.append(f"{arm}: not scored by the pinned path (scorer_sha256 {str(prov.get('scorer_sha256'))[:12]}, "
+                     f"pinned forward_cv_dev.py {SCORER_SHA[:12]})")
+    for k in ("run", "epoch", "weights_sha256", "vocab_sha256", "scorer", "scorer_sha256", "device", "written_utc"):
+        rec[k] = prov.get(k)
+    rec["forward_cv_config"] = scfg
     ptr = ctx.runs / f"{arm}.rundir"
     if ptr.is_file():
         rd = Path(ptr.read_text(encoding="utf-8").strip())
-    elif f1_arm is not None:                                   # the F2 replica: the pointer is optional
-        rd = Path(str(scfg.get("run")))
+    elif f1_arm is not None and prov.get("run"):               # the F2 replica: the pointer is optional
+        rd = rpath(prov["run"])
     else:
         return rec, probs + [f"{arm}: run pointer {ptr} missing"]
     rec["run_dir"] = str(rd)
-    if not scfg.get("run") or Path(scfg["run"]).resolve() != rd.resolve():
-        probs.append(f"{arm}: scored run {scfg.get('run')} is not the run pointer's {rd}")
+    if not prov.get("run") or rpath(prov["run"]) != rd.resolve():
+        probs.append(f"{arm}: scored run {prov.get('run')} is not the run pointer's {rd}")
+    probs += check_fwdcv_config(arm, scfg, rd)
     try:
         w = C.file_sha256(rd / "best.pt")
-    except OSError as e:
-        return rec, probs + [f"{arm}: best.pt unreadable ({e})"]
-    rec["best_pt_sha256"] = w
-    if w != scfg.get("weights_sha256"):
+        ck_epoch = checkpoint_epoch(rd / "best.pt")
+        voc = C.file_sha256(rd / "vocab.npz")
+    except Exception as e:   # unreadable, not a checkpoint, no epoch: a provenance failure like the others
+        return rec, probs + [f"{arm}: best.pt / vocab.npz unreadable ({type(e).__name__}: {e})"]
+    rec["best_pt_sha256"], rec["best_pt_epoch"], rec["vocab_npz_sha256"] = w, ck_epoch, voc
+    if w != prov.get("weights_sha256"):
         probs.append(f"{arm}: scored weights are not the run's best.pt")
+    if not exact(prov.get("epoch"), ck_epoch):
+        probs.append(f"{arm}: provenance epoch {prov.get('epoch')!r}, best.pt records epoch {ck_epoch}")
+    if voc != prov.get("vocab_sha256"):
+        probs.append(f"{arm}: scored vocabulary is not the run's vocab.npz")
     if ctx.real and arm == "G" and (rd.resolve() != G_RUN.resolve() or w != G_WEIGHTS_SHA):
         probs.append(f"G: run {rd} / weights {w[:12]} are not the production fold-0 MLP")
     hist_dir, ema = rd, arm in EMA_OF
@@ -434,8 +522,8 @@ def provenance(ctx, arm, c8a_cfg=None, f1_arm=None, f1_cfg=None):
     if h["epochs"] != ep:
         probs.append(f"{arm}: history has {h['epochs']} epochs, config {ep}")
     want = (h["epochs"] - 1) if ema else h["best_epoch"]
-    if scfg.get("epoch") != want:
-        probs.append(f"{arm}: scored epoch {scfg.get('epoch')}, expected {want} ({'last epoch' if ema else 'dev NLL argmin'})")
+    if prov.get("epoch") != want:
+        probs.append(f"{arm}: scored epoch {prov.get('epoch')}, expected {want} ({'last epoch' if ema else 'dev NLL argmin'})")
     log = ctx.logs / f"train_{EMA_OF.get(arm, arm)}.log"
     rec["resumed_in_log"] = log.read_text(encoding="utf-8", errors="replace").count("Resumed after epoch") if log.is_file() else None
     rec["_train_config_full"] = tcfg
@@ -462,6 +550,9 @@ class Arms:
         idx = pd.Index(C.key(q, s, i))
         if not idx.is_unique:
             die("G: duplicated (qidx, source, id) rows")
+        q0 = pd.read_parquet(C.M1 / "queries.parquet", columns=["qidx", "fold"])
+        if not np.isin(q, q0.qidx.to_numpy()[q0.fold.to_numpy() == 0]).all():
+            die("G: rows of queries outside fold 0")
         self.posE = idx.get_indexer(X.kE)
         if (self.posE < 0).any():
             die(f"G: {int((self.posE < 0).sum())} exam rows without a score")
@@ -504,6 +595,7 @@ class Arms:
         fin = np.isfinite(ll)
         if not np.array_equal(fin, gfin):
             die(f"arm {arm}: non-finite positions differ from G's ({int((fin != gfin).sum())} rows)")
+        rec["nonfinite_ll"] = int((~fin).sum())
         self.prov[arm] = rec
         self._keep(arm, ll)
         return rec.get("_train_config_full")
@@ -551,7 +643,12 @@ def write_out(ctx, res, text):
 
 def head(ctx, res):
     return [f"REGAUDIT {res['mode']}（{res['started_utc']}）；登记冻结前缀 {REG_SHA0[:12]}、全文件 {res['registration']['file_sha256'][:12]}；"
-            f"读数器 {res['reader_sha256'][:12]}；目录 {ctx.base}",
+            f"读数器 {res['reader_sha256'][:12]}；打分器 forward_cv_dev.py {SCORER_SHA[:12]}；目录 {ctx.base}",
+            f"披露：ARMS_END = {res.get('arms_end')!r}（驱动用登记的 fwd_score_fold.py 打分，它只会给图编码器构造结构输入，在 G 处崩溃，"
+            f"当时没有任何臂被打分或读过）；各臂改由 forward_cv_dev.py 打分（设备由 RA_DEVICE 定，逐臂记在 provenance；附录 E）；"
+            f"读分数集 {res.get('scores_set')}/（结束标记 {SCORE_SETS.get(res.get('scores_set'))} = {res.get('scores_end')!r}；"
+            + "，".join(f"{k} = {v!r}" for k, v in (res.get("disclosure") or {}).get("markers", {}).items() if k != "ARMS_END") + "）"
+            + (f"；--scores-end-override：{res['scores_end_override']!r}" if res.get("scores_end_override") else ""),
             f"已知数复现（≤ 1e-12）：存档 MLP NP {res['reader_checks']['NP']['archive_rr'][0]:.10f}；fuse3 NP "
             f"{res['reader_checks']['NP']['fuse3'][0][0]:.10f}（GNN768 读数 {res['reader_checks']['NP']['fuse3'][1][0]:.10f}）；"
             f"L24 NP {res['reader_checks']['NP']['L24'][0][0]:.10f}；fwd_ll_stored = 存档逐位 "
@@ -623,7 +720,7 @@ def run_main(ctx, X, res, args):
     res.update({"F1": F1, "F2": F2, "F3": F3, "lines": {"F0": True, "F1": F1["pass"], "F2": "待复核", "F3": F3["pass"]},
                 "pass_so_far": bool(F1["pass"] and F3["pass"]), "verdict": verdict,
                 "report_only": {"arms": report, "attribution": attrib, "copy_control_minus_fuse3": copy, "fuse3_reference": fuse_ref,
-                                "dev_curves": curves, "arms_end": res.get("arms_end")}})
+                                "dev_curves": curves, "arms_end": res.get("arms_end"), "scores_end": res.get("scores_end")}})
     # ---- text
     text += ["F1：六候选 NP RR：" + "，".join(f"{a} {np_rr[a][0]:.4f}" for a in CANDIDATES) + f"；最高 = {best}（多臂取最好）",
              f"   {best} − 存档：{dline(va)}（线 ≥ +.020 且下界 > 0）→ {'过' if F1['cond_archive'] else '不过'}",
@@ -634,6 +731,7 @@ def run_main(ctx, X, res, args):
              f"F2：待复核（{best} 换种子 {SEED2} 重训 → scores/{best}-s{SEED2} → --f2）",
              f"=> {verdict}",
              "只报告（区间 = 组件自助 2.5–97.5%；下界 z 1.96）："]
+    text.append("  打分来源（provenance：设备 / 打分轮）：" + "，".join(f"{a} {A.prov[a].get('device')} / {A.prov[a].get('epoch')}" for a in A.prov))
     if A.absent:
         text.append(f"  缺席的只报告臂：{', '.join(A.absent)}")
     for a, pr in A.flags.items():
@@ -687,6 +785,8 @@ def run_f2(ctx, X, res):
     main = json.loads(ctx.main_out.read_text(encoding="utf-8"))
     if main.get("reader_sha256") != res["reader_sha256"]:
         die("the main reading was made by another reader version")
+    if main.get("scores_set") != ctx.scores_set:
+        die(f"the main reading read the score set {main.get('scores_set')!r}, this reading {ctx.scores_set!r}: F2 reads the main's set")
     if not (main.get("F0", {}).get("pass") is True and "F1" in main):
         die("the main reading has no F1 (F0 failed)")
     arm = main["F1"]["arm"]
@@ -724,6 +824,7 @@ def run_f2(ctx, X, res):
         f"F2：{rep_arm} − 存档（NP n 9,040）：{dline(v)}（线 ≥ +.015 且下界 > 0）→ {'过' if F2['pass'] else '不过'}",
         f"=> {verdict}",
         "只报告：",
+        "  打分来源（provenance：设备 / 打分轮）：" + "，".join(f"{a} {A.prov[a].get('device')} / {A.prov[a].get('epoch')}" for a in A.prov),
         f"  {rep_arm} − {arm}：" + "；".join(f"{p} {d4(rep['replica_minus_F1_arm'][p]['diff'])}" for p in POPS),
         f"  {rep_arm} − 存档：" + "；".join(f"{p} {d4(rep['replica_F3_numbers'][p]['diff'])}" for p in ("E", "Aseen", "NPtims")),
         "  两种子均值 − 存档：" + "；".join(f"{p} {d4(rep['two_seed_mean_minus_archive'][p]['diff'])}" for p in POPS),
@@ -747,14 +848,16 @@ def run_f2(ctx, X, res):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--f2", action="store_true", help="the F2 reading (replica of the F1 arm, seed 4321)")
-    ap.add_argument("--dry-copy", metavar="DIR", help="dry run on DIR (scores/, runs/, ARMS_END as in the real directory)")
+    ap.add_argument("--dry-copy", metavar="DIR", help="dry run on DIR (scores/, runs/, SCORES_END, ARMS_END as in the real directory)")
     ap.add_argument("--preflight", action="store_true", help="the checks that need no arm score; opens no arm, writes nothing")
-    ap.add_argument("--arms-end-override", metavar="TEXT", help="main reading although ARMS_END is not SCORE_DONE (recorded)")
+    ap.add_argument("--scores-set", choices=sorted(SCORE_SETS), default="scores",
+                    help="the score set read: scores/ (score_cpu.sh, end marker SCORES_END) or scores_gpu/ (score_gpu.sh, SCORES_GPU_END)")
+    ap.add_argument("--scores-end-override", metavar="TEXT", help="main reading although the set's end marker is not SCORE_DONE (recorded)")
     args = ap.parse_args()
     if args.preflight and (args.f2 or args.dry_copy):
         ap.error("--preflight stands alone")
     mode = "preflight" if args.preflight else ("dry_f2" if args.f2 else "dry") if args.dry_copy else ("f2" if args.f2 else "read")
-    ctx = Ctx(mode, args.dry_copy)
+    ctx = Ctx(mode, args.dry_copy, args.scores_set)
     me = C.file_sha256(__file__)
     if ctx.out is not None and ctx.out.exists():
         die(f"{ctx.out} exists: each reading runs once")
@@ -764,20 +867,27 @@ def main():
            "lines_constants": {"F0_tol": F0_TOL, "F1_archive": [F1_ARCH, F1_ARCH_Z], "F1_control": [F1_CTRL, F1_CTRL_Z],
                                "F2": [F2_LINE, F2_Z], "F3": F3_LINE}}
     res["inputs"] = check_pins()
+    res["scoring_path"] = scoring_path()
     X = Exam()
     res["reader_checks"] = X.reference_checks()
-    end = ctx.arms_end.read_text(encoding="utf-8").strip() if ctx.arms_end.is_file() else None
-    res["arms_end"] = end
+    markers = {k: (ctx.base / k).read_text(encoding="utf-8").strip() if (ctx.base / k).is_file() else None for k in MARKERS}
+    end = markers[ctx.end_name]
+    res["scores_set"], res["scores_dir"], res["scores_end"], res["arms_end"] = ctx.scores_set, str(ctx.scores), end, markers["ARMS_END"]
+    res["disclosure"] = {"ARMS_END": markers["ARMS_END"], "scores_set": ctx.scores_set, "end_marker": ctx.end_name, "markers": markers,
+                         "note": DISCLOSURE}
     if mode == "preflight":
         present = {a: (ctx.scores / a / "scores.parquet").is_file() for a in ARMS}
-        print("\n".join(head(ctx, res) + [f"PREFLIGHT 过：登记（含附录 C 与 registration.sha256）、{len(PINS)} 个钉住输入、考卷人群、已知数复现全过",
-                                          f"ARMS_END：{end}；已有分数目录（未打开）：{[a for a, v in present.items() if v]}"]), flush=True)
+        print("\n".join(head(ctx, res) + [f"PREFLIGHT 过：登记（含附录 E 与 registration.sha256）、{len(PINS)} 个钉住输入（打分器 = forward_cv_dev.py）、"
+                                          "考卷人群、已知数复现全过",
+                                          f"打分器与 scripts/forward_cv.py 的差异行：{res['scoring_path']['lines_differing_from_forward_cv']}",
+                                          f"分数集 {ctx.scores_set}/ 已有分数的臂（未打开）：{[a for a, v in present.items() if v]}"]),
+              flush=True)
         return
     if mode in ("read", "dry"):
         if not (end or "").startswith("SCORE_DONE"):
-            if not args.arms_end_override:
-                die(f"ARMS_END is {end!r}, not SCORE_DONE (give --arms-end-override TEXT to read anyway; it is recorded)")
-            res["arms_end_override"] = args.arms_end_override
+            if not args.scores_end_override:
+                die(f"{ctx.end_name} is {end!r}, not SCORE_DONE (give --scores-end-override TEXT to read anyway; it is recorded)")
+            res["scores_end_override"] = args.scores_end_override
         run_main(ctx, X, res, args)
     else:
         run_f2(ctx, X, res)
