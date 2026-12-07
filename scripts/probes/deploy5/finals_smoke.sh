@@ -47,6 +47,9 @@ fi
 log "S_g5 build over; part 1 (inputs, trees)"
 GL5_SMOKE=1 GL5_PARTS="inputs trees" flock $MYLOCK bash $HERE/finals5.sh >> $O/logs/smoke_chain.out 2>&1
 log "part 1 exit $? ($(tail -1 $O/logs/finals.log | cut -c1-160))"
+# the GPU parts after the stand-in GPU smoke (the runtime measurement comes first): wait for its SMOKE_END
+until [ -f runs/probes/deploy5/standin/SMOKE_END ]; do sleep 60; done
+log "stand-in smoke ended ($(cat runs/probes/deploy5/standin/SMOKE_END)); part 2 (nets) in a GPU gap"
 GL5_SMOKE=1 GL5_POLITE=1 GL5_PARTS="nets" flock $MYLOCK bash $HERE/finals5.sh >> $O/logs/smoke_chain.out 2>&1
 log "part 2 exit $? ($(tail -1 $O/logs/finals.log | cut -c1-160))"
 # part 2b: the FF-L24 final command, --max-steps 40 (ff_final.sh FF_SMOKE=1), in a GPU gap taken here (the lock held for it)
