@@ -24,8 +24,27 @@ until { [ -f runs/probes/ffadd/s2/RANKS_DONE ] || [ -f runs/probes/ffadd/s2/RANK
   [ $((n % 60)) -eq 0 ] && log "waiting for the S_g5 build (RANKS_DONE / RANKS_FAIL and the watcher's priority file gone)"
   n=$((n + 1)); sleep 60
 done
-log "S_g5 build over; part 1 (inputs, trees)"
 MYLOCK=/tmp/claude-0/-root-Enveda-CASMI-2026/6b85bd60-ac47-4111-8511-ed68a300d88e/scratchpad/deploy5/deploy5_jobs.lock   # with standin_smoke.sh
+# part 0: the S arm's whole path on the CPU (no GPU needed): the stand-in's research variant (S_g's groups as ref), placeholder, --smoke 20
+# --gl-arms, 8 threads; then check_gate_gl.py (--expect a_prime --dumps). Not the deployment form (on the CPU the PubChem pass 1 runs
+# without the forward picks), not timed against Kaggle: the path, the three slots' records, the ref arm, the dumps and the gate files.
+S=runs/probes/deploy5/standin
+if [ ! -f $S/dgates/CPU_g5ref/submission_manifest.json ]; then
+  log "part 0: CPU path smoke (CPU_g5ref)"
+  while [ $(( ($(awk '/^total_rss /{print $2}' /sys/fs/cgroup/memory/memory.stat) + $(awk '/^total_shmem /{print $2}' /sys/fs/cgroup/memory/memory.stat)) / 1000000000 + 20 )) -gt 115 ]; do sleep 30; done
+  flock $MYLOCK taskset -c 100-107 env CASMI_ARTIFACTS_DIR=$REPO/artifacts CASMI_DATA_DIR=$REPO/data/raw CASMI_RUNS_DIR=$REPO/runs \
+    CUDA_VISIBLE_DEVICES= PYTHONPATH=/root/wt-deploy5/src OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+    $PY -u $REPO/scripts/probes/ext_v2/guard.py $S/dgates/guard_CPU_g5ref.json 100 -- \
+    $PY -u /root/wt-deploy5/scripts/probes/gnnlong_step2/gl_pipe_run.py --bundle $S/bundles/casmi-v3-s3t17c-nn-g5-standin-ref \
+    --data-dir data/raw --out $S/dgates/CPU_g5ref --threads 8 --mem-fraction 0 --alias outputs/datasets/casmi-popularity-alias \
+    --smoke 20 --gl-arms > $S/logs/CPU_g5ref.log 2>&1
+  log "part 0 exit $?"
+  rm -rf $S/dgates/CPU_g5ref_work
+  env CUDA_VISIBLE_DEVICES= PYTHONPATH=/root/wt-deploy5/src OMP_NUM_THREADS=4 $PY -u /root/wt-deploy5/scripts/probes/gnnlong_step2/check_gate_gl.py \
+    run $S/dgates/CPU_g5ref --expect a_prime --threshold 0.8 --dumps --out $S/dgates/check_CPU_g5ref.json > $S/logs/check_CPU_g5ref.log 2>&1
+  log "part 0 check exit $?"
+fi
+log "S_g5 build over; part 1 (inputs, trees)"
 GL5_SMOKE=1 GL5_PARTS="inputs trees" flock $MYLOCK bash $HERE/finals5.sh >> $O/logs/smoke_chain.out 2>&1
 log "part 1 exit $? ($(tail -1 $O/logs/finals.log | cut -c1-160))"
 GL5_SMOKE=1 GL5_POLITE=1 GL5_PARTS="nets" flock $MYLOCK bash $HERE/finals5.sh >> $O/logs/smoke_chain.out 2>&1
