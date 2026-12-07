@@ -190,7 +190,7 @@ def main():
             ck_old = torch.load(str(base / ref["weights"]), map_location="cpu", weights_only=False)
             load_forward(new, cpu, slot["weights"], slot["vocab"])
             keys = GNN_ARCH if ck_old.get("encoder", "mlp") == "gnn" else MLP_ARCH
-        dflt = FF_DEFAULTS if slot.get("kind") == "fragfwd" else {}   # load_fragforward's defaults for keys older checkpoints lack
+        dflt = FF_DEFAULTS if slot.get("kind") == "fragfwd" else {"encoder": "mlp"}   # the loaders' defaults for keys older checkpoints lack
         arch = {k: [ck_old.get(k, dflt.get(k)), ck_new.get(k, dflt.get(k))] for k in keys}
         same_w = set(ck_new["model"]) == set(ck_old["model"]) and all(
             ck_new["model"][k].shape == ck_old["model"][k].shape and torch.equal(ck_new["model"][k], ck_old["model"][k]) for k in ck_old["model"])
