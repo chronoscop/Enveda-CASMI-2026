@@ -22,8 +22,16 @@ then chosen by the dev MRR of each dev spectrum's structure among up to --dev-de
 (ties count half).
 
 Outputs runs/fwd_<UTC>/: best.pt, last.pt (every epoch; --resume continues it), vocab.npz, history.json, config.json.
+
+TUNE-1206 wave 2 (branch tune1206w2; registration runs/probes/tune1206/registration.md): --sched constant (the 1,000-step warm-up,
+then --lr), --struct-cap N (draws by min(1, N / n) with n = the training spectra of the same (structure, library)), --struct-power p
+(draws by n^-p with n = the structure's training spectra over all libraries), --pin-lib-shares (--lib-shares with this fold's own
+spectrum shares), --encoder-dropout / --head-dropout (gnn: one part's Dropout p), --all-structures (--fold -1 without a dev set),
+--check-setup (CPU: the setup's evidence, no training). At their defaults the trainer is regaudit's 9d509591 (same rows, sampler,
+model, optimizer, schedule and loop; config.json gains the new keys at their defaults).
 """
 import argparse
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -121,6 +129,84 @@ def candidate_ll(logp, targets, n, m):
                             w.repeat(m)).view(m, n).T
 
 
+def structure_weights(struct, lib, cap, power):
+    """TUNE-1206 sampling weight of each training spectrum: cap > 0: min(1, cap / n), n = the training spectra of the same
+    (structure, library) (MS2); else n^-power, n = the training spectra of the structure over all libraries (MS3: power 1)."""
+    if cap > 0:
+        n = pd.DataFrame({"s": struct, "lib": lib}).groupby(["s", "lib"]).s.transform("size").to_numpy(np.float64)
+        return np.minimum(1.0, cap / n)
+    _, inv, cnt = np.unique(struct, return_inverse=True, return_counts=True)
+    return cnt[inv].astype(np.float64) ** -power
+
+
+def sampling_evidence(w, struct, lib, args):
+    """What a sampler does (printed as evidence): library shares of the draws, Kish effective number of structures (1 / sum of the
+    squared structure probabilities) against uniform spectrum sampling, the weight range and, for --struct-cap, the capped rows."""
+    p = w / w.sum()
+    ps = pd.Series(p).groupby(struct).sum().to_numpy()
+    _, cnt = np.unique(struct, return_counts=True)
+    ev = {"rows": int(len(w)), "structures": int(len(cnt)),
+          "shares": {k: round(float(v), 6) for k, v in pd.Series(p).groupby(lib).sum().sort_values(ascending=False).items()},
+          "spectrum_shares": {k: round(float(v), 6) for k, v in pd.Series(lib).value_counts(normalize=True).items()},
+          "kish_structures": round(float(1.0 / np.sum(ps ** 2)), 1),
+          "kish_structures_uniform": round(float(cnt.sum() ** 2 / np.sum(cnt.astype(np.float64) ** 2)), 1),
+          "weight_min_max": [float(w.min()), float(w.max())]}
+    if args.struct_cap > 0:
+        ev.update({"cap": args.struct_cap, "capped_rows_share": round(float(np.mean(w < 1.0)), 6), "sum_w": round(float(w.sum()), 1)})
+    if args.struct_power > 0:
+        ev["power"] = args.struct_power
+    return ev
+
+
+def dropout_map(model):
+    """{top-level part: {p: number of Dropout modules}}."""
+    out = {}
+    for name, module in model.named_modules():
+        if isinstance(module, torch.nn.Dropout):
+            d = out.setdefault(name.split(".")[0], {})
+            d[str(module.p)] = d.get(str(module.p), 0) + 1
+    return out
+
+
+def state_sha(state):
+    h = hashlib.sha256()
+    for k in sorted(state):
+        h.update(k.encode())
+        h.update(state[k].detach().cpu().contiguous().numpy().tobytes())
+    return h.hexdigest()
+
+
+def check_setup_record(out, args, model, opt, sched, ema, total, steps_per_epoch, train_idx, dev_idx, rows, lib_pool, meta, w, sample_w,
+                       lib_shares):
+    """--check-setup: out/check_setup.json (the run's setup as the training loop would use it) and out/check_rows.npz (training rows,
+    their structures and libraries, the dev rows, the sampling probabilities as the GPU would get them)."""
+    lam = sched.lr_lambdas[0]
+    lam_all = np.array([lam(s) for s in range(total + 1)], np.float64)
+    initial = [g["initial_lr"] for g in opt.param_groups]
+    steps = sorted({0, 999, 1000, steps_per_epoch, total // 2, total - 1, total})
+    probs = sample_w.numpy() if sample_w is not None else None
+    lib = meta.ingest_lib.to_numpy()[rows[train_idx]].astype(str)
+    rec = {"args": vars(args), "train_rows": int(len(train_idx)), "train_structures": int(len(np.unique(lib_pool[rows[train_idx]]))),
+           "dev_rows": int(len(dev_idx)), "train_rows_sha256": hashlib.sha256(np.ascontiguousarray(rows[train_idx]).tobytes()).hexdigest(),
+           "dev_rows_sha256": hashlib.sha256(np.ascontiguousarray(rows[dev_idx]).tobytes()).hexdigest(),
+           "steps_per_epoch": int(steps_per_epoch), "total_steps": int(total), "sched": args.sched,
+           "lr_at_step": {str(s): [b * lam(s) for b in initial] for s in steps}, "lambda_all_sha256": hashlib.sha256(lam_all.tobytes()).hexdigest(),
+           "optimizer": [{"lr": g["lr"], "initial_lr": g["initial_lr"], "weight_decay": g["weight_decay"],
+                          "n_params": int(sum(p.numel() for p in g["params"]))} for g in opt.param_groups],
+           "ema_decay": (args.ema_decay if ema is not None else None),
+           "model": {"class": type(model).__name__, "parameters": int(sum(p.numel() for p in model.parameters())),
+                     "state_sha256": state_sha(model.state_dict()), "training_mode": bool(model.training)},
+           "dropout": dropout_map(model), "lib_shares_used": lib_shares,
+           "sampler": ("uniform permutation (default)" if sample_w is None else
+                       dict(sampling_evidence(w, lib_pool[rows[train_idx]], lib, args),
+                            probs_float32_sha256=hashlib.sha256(np.ascontiguousarray(probs).tobytes()).hexdigest()))}
+    np.savez(out / "check_rows.npz", rows=rows[train_idx], struct=lib_pool[rows[train_idx]], lib=lib, dev_rows=rows[dev_idx],
+             probs=(probs if probs is not None else np.zeros(0, np.float32)), lambda_all=lam_all)
+    (out / "check_setup.json").write_text(json.dumps(rec, indent=1, default=str), encoding="utf-8")
+    print("CHECK_SETUP", json.dumps({k: rec[k] for k in ("train_rows", "train_structures", "dev_rows", "total_steps", "sched", "dropout",
+                                                         "ema_decay", "lib_shares_used")}), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--annot")
@@ -172,9 +258,26 @@ def main():
                         help="--frag with --init: train the fragment route only (graph encoder and formula head fixed)")
     parser.add_argument("--seed", type=int, default=None, help="torch / numpy seed of a further seed run (2026-10-21, forward-model "
                         "seed averaging for the final fusion); default unseeded, as the production runs")
+    # TUNE-1206 wave 2 (branch tune1206w2; registration runs/probes/tune1206/registration.md section 1): at their defaults the trainer
+    # is regaudit's 9d509591 unchanged
+    parser.add_argument("--sched", choices=("cosine", "constant"), default="cosine", help="learning rate after the 1,000-step linear "
+                        "warm-up: cosine to 0 over the run (the long-standing default) or constant at --lr")
+    parser.add_argument("--struct-cap", type=int, default=0, help="sample training spectra with replacement by w = min(1, N / n), n = the "
+                        "training spectra of the same (structure, library); 0 = off")
+    parser.add_argument("--struct-power", type=float, default=0.0, help="sample training spectra with replacement by w = n^-p, n = the "
+                        "training spectra of the structure over all libraries; 0 = off")
+    parser.add_argument("--pin-lib-shares", action="store_true", help="--lib-shares with this fold's own training-spectrum share of every "
+                        "library (5 decimals), computed from the training rows (structure-balanced n^-0.5 inside the libraries)")
+    parser.add_argument("--encoder-dropout", type=float, default=None, help="gnn: p of the graph encoder's Dropout modules only "
+                        "(default: --dropout)")
+    parser.add_argument("--head-dropout", type=float, default=None, help="gnn: p of the head MLP's Dropout modules only (default: --dropout)")
+    parser.add_argument("--all-structures", action="store_true", help="with --fold -1: the dev components train too (no dev set and no "
+                        "dev evaluation; best.pt = the weights of every epoch); the vocabulary is still built from the non-dev rows")
+    parser.add_argument("--check-setup", action="store_true", help="CPU check: build the training rows, the sampler, the model, the "
+                        "optimizer and the schedule, write check_setup.json / check_rows.npz to the run directory, exit before any training")
     args = parser.parse_args()
     started = time.monotonic()
-    device = torch.device("cuda")
+    device = torch.device("cpu" if args.check_setup else "cuda")
     if args.seed is not None:
         torch.manual_seed(args.seed)
         np.random.seed(args.seed)
@@ -195,6 +298,18 @@ def main():
             if args.encoder not in ("gnn", "gnnfrag"):
                 parser.error("--frag needs a gnn encoder")
             args.encoder = "gnnfrag"
+        samplers = [name for name, on in (("--lib-shares", bool(args.lib_shares)), ("--pin-lib-shares", args.pin_lib_shares),
+                                          ("--struct-cap", args.struct_cap != 0), ("--struct-power", args.struct_power != 0)) if on]
+        if len(samplers) > 1:
+            parser.error(f"one sampler at a time: {', '.join(samplers)}")
+        if args.struct_cap < 0 or args.struct_power < 0:
+            parser.error("--struct-cap and --struct-power must be >= 0")
+        for name in ("encoder_dropout", "head_dropout"):
+            p = getattr(args, name)
+            if p is not None and (args.encoder not in ("gnn", "gnnfrag") or not 0.0 <= p < 1.0):
+                parser.error(f"--{name.replace('_', '-')} needs a gnn encoder and 0 <= p < 1")
+        if args.all_structures and (args.fold != -1 or args.rank_weight > 0 or args.stage2_share > 0 or args.stage2_only):
+            parser.error("--all-structures needs --fold -1 (final) and no ranking or two-stage fine-tuning")
         if not args.annot:
             parser.error("--annot is required (or --init / --resume)")
         out = paths.new_run_dir("fwd")
@@ -260,6 +375,9 @@ def main():
     dev_idx = np.flatnonzero(usable & dev_flag[rows] & ok)
     rng = np.random.default_rng(0)
     dev_idx = np.sort(rng.permutation(dev_idx)[:args.dev_max])
+    if args.all_structures:   # final on every usable row: the dev components' rows train too (the vocabulary stays the non-dev one)
+        train_idx = np.flatnonzero((train_spec | (usable & dev_flag[rows])) & ok)
+        dev_idx = dev_idx[:0]
     print(f"{len(spec):,} annotated spectra; train {len(train_idx):,} ({len(np.unique(lib_pool[rows[train_idx]])):,} structures), "
           f"dev {len(dev_idx):,}; vocabulary {vocab.n_product:,} products + {len(vocab.loss):,} losses; vocabulary share of "
           f"intensity: train mean {share[train_idx].mean():.3f}", flush=True)
@@ -270,7 +388,7 @@ def main():
         maccs = np.load(dirs["pool"] / "maccs167.npy")
         pool_bits = torch.as_tensor(unpack_fingerprints(ecfp, maccs), device=device)
         del ecfp, maccs
-    else:   # graphs of the structures the training and dev rows use (all pool structures for decoys), by a compact id
+    elif not args.check_setup:   # graphs of the structures the training and dev rows use (all pool structures for decoys), by a compact id
         from casmi.chem.structures import limit_child_threads
         from casmi.models.graph import GraphStore, featurize
         import concurrent.futures, multiprocessing
@@ -345,6 +463,13 @@ def main():
             assert not unexpected and all(not k.startswith(("encoder.", "mlp.")) for k in missing), (missing, unexpected)
         else:
             model.load_state_dict(state)
+    for part, p in (("encoder", args.encoder_dropout), ("mlp", args.head_dropout)):   # TUNE-1206 GC4: one part's dropout p only
+        if p is not None:
+            for module in getattr(model, part).modules():
+                if isinstance(module, torch.nn.Dropout):
+                    module.p = p
+    if args.encoder_dropout is not None or args.head_dropout is not None:
+        print("dropout p:", json.dumps(dropout_map(model)), flush=True)
     if args.encoder == "gnnfrag" and args.init and args.freeze_base:   # the route learns on top of the fixed gnn model
         route = {id(p) for p in model.route_parameters()}
         for p in model.parameters():
@@ -374,7 +499,10 @@ def main():
            if args.ema_decay > 0 else None)
     steps_per_epoch = math.ceil(len(train_idx) / args.batch_size)
     total = steps_per_epoch * args.epochs if not args.max_steps else args.max_steps
-    sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 1000) * 0.5 * (1 + math.cos(math.pi * min(s, total) / total)))
+    if args.sched == "constant":   # TUNE-1206 MC / GC2: the same warm-up, then --lr to the end (read with the EMA)
+        sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 1000))
+    else:
+        sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 1000) * 0.5 * (1 + math.cos(math.pi * min(s, total) / total)))
     print(f"Model {sum(p.numel() for p in model.parameters()) / 1e6:.1f} M parameters; GPU memory "
           f"{torch.cuda.memory_allocated() / 1e9:.1f} GB; loaded in {time.monotonic() - started:.0f} s", flush=True)
 
@@ -459,11 +587,17 @@ def main():
         return nll / n, cos / n
 
     sample_w = None
-    if args.lib_shares:   # structure-balanced (n^-0.5) sampling with library shares moved towards natural-product chemistry
+    lib_shares = args.lib_shares
+    if args.pin_lib_shares:   # TUNE-1206: MS1 / GC3's sampler on any fold = each library pinned at this fold's own spectrum share
+        lib_shares = ",".join(f"{k}={v:.5f}" for k, v in pd.Series(meta.ingest_lib.to_numpy()[rows[train_idx]].astype(str))
+                              .value_counts(normalize=True).items())
+        print("pinned library shares:", lib_shares, flush=True)
+    w = None
+    if lib_shares:   # structure-balanced (n^-0.5) sampling with library shares moved towards natural-product chemistry
         _, inv, cnt = np.unique(lib_pool[rows[train_idx]], return_inverse=True, return_counts=True)
         base = cnt[inv] ** -0.5
         lib = pd.Series(meta.ingest_lib.to_numpy()[rows[train_idx]].astype(str))
-        target = {k: float(v) for k, v in (pair.split("=") for pair in args.lib_shares.split(","))}
+        target = {k: float(v) for k, v in (pair.split("=") for pair in lib_shares.split(","))}
         rest = target.pop("rest", 0.0)
         mass = pd.Series(base).groupby(lib.to_numpy()).sum()
         others = [name for name in mass.index if name not in target]
@@ -473,13 +607,27 @@ def main():
         sample_w = torch.as_tensor(w / w.sum(), device=device, dtype=torch.float)
         print("sampling shares:", (pd.Series(w / w.sum()).groupby(lib.to_numpy()).sum().round(3).to_dict()),
               "(spectrum shares:", lib.value_counts(normalize=True).round(3).to_dict(), ")", flush=True)
+    elif args.struct_cap > 0 or args.struct_power > 0:   # TUNE-1206 MS2 (cap by (structure, library) count) / MS3 (global n^-p)
+        w = structure_weights(lib_pool[rows[train_idx]], meta.ingest_lib.to_numpy()[rows[train_idx]].astype(str), args.struct_cap,
+                              args.struct_power)
+        sample_w = torch.as_tensor(w / w.sum(), device=device, dtype=torch.float)
+        lib = pd.Series(meta.ingest_lib.to_numpy()[rows[train_idx]].astype(str))
+        print("sampling shares:", (pd.Series(w / w.sum()).groupby(lib.to_numpy()).sum().round(3).to_dict()),
+              "(spectrum shares:", lib.value_counts(normalize=True).round(3).to_dict(), ")", flush=True)
+    if w is not None:
+        print("sampling evidence:", json.dumps(sampling_evidence(w, lib_pool[rows[train_idx]], meta.ingest_lib.to_numpy()[rows[train_idx]]
+                                                                 .astype(str), args)), flush=True)
+    if args.check_setup:   # CPU check of the setup (scripts/probes/tune1206/check_switches_w2.py): evidence, then exit
+        check_setup_record(out, args, model, opt, sched, ema, total, steps_per_epoch, train_idx, dev_idx, rows, lib_pool, meta, w,
+                           sample_w, lib_shares)
+        return
     history, best, step, start_epoch = [], (-1.0 if rank else float("inf")), 0, 0
     if args.resume and (out / "last.pt").is_file():
         state = torch.load(out / "last.pt", map_location=device, weights_only=False)
         model.load_state_dict(state["model"]); opt.load_state_dict(state["opt"]); sched.load_state_dict(state["sched"])
         history, best, step, start_epoch = state["history"], state["best"], state["step"], state["epoch"] + 1
         print(f"Resumed after epoch {state['epoch']} (best {best:.4f})", flush=True)
-    elif args.init:
+    elif args.init and not args.all_structures:
         dev_nll, dev_cos = evaluate(dev_idx)
         record = {"epoch": -1, "dev_nll": dev_nll, "dev_cosine": dev_cos}
         if rank:
@@ -537,16 +685,20 @@ def main():
                 block = []
             if args.max_steps and step >= args.max_steps:
                 break
-        dev_nll, dev_cos = evaluate(dev_idx)
+        dev_nll, dev_cos = evaluate(dev_idx) if not args.all_structures else (None, None)
         record = {"epoch": epoch, "train_nll": run_loss / max(n_batches, 1), "dev_nll": dev_nll, "dev_cosine": dev_cos,
                   "seconds": round(time.monotonic() - t, 1)}
         if rank:
             record["train_rank_loss"] = run_rank / max(n_batches, 1)
             record["dev_mrr"] = evaluate_rank()
         history.append(record)
-        improved = record["dev_mrr"] > best if rank else dev_nll < best
-        if improved:
+        if args.all_structures:   # no dev set: best.pt = this epoch's weights (fixed epoch count, the last one is read)
+            improved = True
+        else:
+            improved = record["dev_mrr"] > best if rank else dev_nll < best
+        if improved and not args.all_structures:
             best = record["dev_mrr"] if rank else dev_nll
+        if improved:
             torch.save({"model": model.state_dict(), "epoch": epoch, "k": len(vocab), "hidden": args.hidden,
                         "layers": args.layers, "dropout": args.dropout, **meta_ckpt}, out / "best.pt")
         if args.save_epochs:
@@ -559,7 +711,9 @@ def main():
         torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(), "history": history,
                     "best": best, "step": step, "epoch": epoch}, out / "last.pt")
         (out / "history.json").write_text(json.dumps(history, indent=1), encoding="utf-8")
-        print(f"epoch {epoch}: train NLL {record['train_nll']:.4f}, dev NLL {dev_nll:.4f}, dev matched cosine {dev_cos:.4f}"
+        dev_text = (f"dev NLL {dev_nll:.4f}, dev matched cosine {dev_cos:.4f}" if not args.all_structures
+                    else "no dev set (--all-structures)")
+        print(f"epoch {epoch}: train NLL {record['train_nll']:.4f}, {dev_text}"
               + (f", train rank loss {record['train_rank_loss']:.4f}, dev isomer MRR {record['dev_mrr']:.4f}" if rank else "")
               + f", {record['seconds']} s{' *' if improved else ''}", flush=True)
         if args.max_steps and step >= args.max_steps:
