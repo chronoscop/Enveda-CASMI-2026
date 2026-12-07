@@ -30,6 +30,24 @@ GL5_SMOKE=1 GL5_PARTS="inputs trees" flock $MYLOCK bash $HERE/finals5.sh >> $O/l
 log "part 1 exit $? ($(tail -1 $O/logs/finals.log | cut -c1-160))"
 GL5_SMOKE=1 GL5_POLITE=1 GL5_PARTS="nets" flock $MYLOCK bash $HERE/finals5.sh >> $O/logs/smoke_chain.out 2>&1
 log "part 2 exit $? ($(tail -1 $O/logs/finals.log | cut -c1-160))"
+# part 2b: the FF-L24 final command, --max-steps 40 (ff_final.sh FF_SMOKE=1), in a GPU gap taken here (the lock held for it)
+exec 7> $MYLOCK; flock 7
+since=0
+while true; do
+  if [ -e /tmp/casmi_gpu_priority ]; then since=0; elif [ $since = 0 ]; then since=$(date +%s); fi
+  if [ $since -gt 0 ] && [ $(( $(date +%s) - since )) -ge 60 ] && \
+     [ "$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1 | tr -dc 0-9)" -ge 14000 ] && \
+     [ $(( ($(awk '/^total_rss /{print $2}' /sys/fs/cgroup/memory/memory.stat) + $(awk '/^total_shmem /{print $2}' /sys/fs/cgroup/memory/memory.stat)) / 1000000000 + 20 )) -le 115 ]; then
+    exec 8> /tmp/casmi_gpu.lock
+    if flock -n 8; then [ -e /tmp/casmi_gpu_priority ] || break; flock -u 8; fi
+    exec 8>&-
+  fi
+  sleep 30
+done
+log "part 2b: FF-L24 final smoke (GPU lock held in a gap)"
+FF_SMOKE=1 FF_LOCK_HELD=1 taskset -c 100-107 bash $HERE/ff_final.sh >> $O/logs/smoke_chain.out 2>&1 8>&- 7>&-
+log "part 2b exit $? ($(cat runs/probes/deploy5/ff_final_smoke/FINAL_END 2> /dev/null))"
+flock -u 8; exec 8>&-; flock -u 7; exec 7>&-
 env CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=4 $PY -I -B $HERE/finals_check_g5.py --finals $O --smoke --out $O/finals_check_smoke.json \
   > $O/logs/finals_check_smoke.log 2>&1
 rc=$?

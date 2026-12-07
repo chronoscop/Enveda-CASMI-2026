@@ -29,19 +29,24 @@ trap 'say "signal: exiting"; exit 143' TERM INT HUP
 [ "$(sha256sum scripts/train_fragforward.py | cut -d' ' -f1)" = "$FF_SHA" ] || { say "STOP: scripts/train_fragforward.py is not main 5b45970's"; exit 1; }
 [ -z "$(git status --porcelain --untracked-files=no -- src scripts/train_fragforward.py)" ] || { say "STOP: the main tree has tracked changes"; exit 1; }
 say "driver PID $$ start (smoke $SMOKE); disk $(df -BG --output=avail / | tail -1 | tr -dc 0-9) GB free"
-n=0
-while [ -e $PRIO ] && ! grep -q "PID $$ " $PRIO 2> /dev/null; do
-  [ $((n % 30)) -eq 0 ] && say "waiting for another job's priority file ($(head -c 120 $PRIO 2> /dev/null))"
-  n=$((n + 1)); sleep 60
-done
-if [ "${FF_PRIORITY:-0}" = 1 ]; then
-  until ( set -o noclobber; echo "DEPLOY5 FF-L24 final PID $$ ($(date -u +%FT%TZ))" > $PRIO ) 2> /dev/null; do sleep 30; done
-  PRIO_MINE=1; say "priority file written"
+if [ "${FF_LOCK_HELD:-0}" = 1 ]; then   # the caller holds /tmp/casmi_gpu.lock (a smoke chain that took it in a gap)
+  exec 9> /dev/null
+  say "GPU lock held by the caller (free $(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1) MiB)"
+else
+  n=0
+  while [ -e $PRIO ] && ! grep -q "PID $$ " $PRIO 2> /dev/null; do
+    [ $((n % 30)) -eq 0 ] && say "waiting for another job's priority file ($(head -c 120 $PRIO 2> /dev/null))"
+    n=$((n + 1)); sleep 60
+  done
+  if [ "${FF_PRIORITY:-0}" = 1 ]; then
+    until ( set -o noclobber; echo "DEPLOY5 FF-L24 final PID $$ ($(date -u +%FT%TZ))" > $PRIO ) 2> /dev/null; do sleep 30; done
+    PRIO_MINE=1; say "priority file written"
+  fi
+  exec 9> $LOCK
+  flock 9
+  say "GPU lock held (free $(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1) MiB)"
+  prio_drop
 fi
-exec 9> $LOCK
-flock 9
-say "GPU lock held (free $(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1) MiB)"
-prio_drop
 export CASMI_RUNS_DIR=$G/runs PYTHONPATH=$R/src:$R/scripts OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 NUMEXPR_NUM_THREADS=4 \
   PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True CUDA_VISIBLE_DEVICES=0
 EPOCHS=24; EXTRA=""
@@ -66,7 +71,7 @@ for a in 1 2 3 4; do
   say "attempt $a rc $?; epochs $( [ -n "$rd" ] && epochs $rd || echo 0)"
   [ "$SMOKE" = 1 ] && break
 done
-flock -u 9
+[ "${FF_LOCK_HELD:-0}" = 1 ] || flock -u 9
 rd=$(cat $G/final.rundir 2> /dev/null)
 ls artifacts/fragment_sets 2> /dev/null | sort > $G/logs/caches_after.txt
 if [ -n "$rd" ] && [ -f $rd/best.pt ] && { [ "$(epochs $rd)" -ge $EPOCHS ] || [ "$SMOKE" = 1 ]; }; then
