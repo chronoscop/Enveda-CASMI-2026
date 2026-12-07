@@ -228,19 +228,24 @@ def _net_dirs(tmp_path, final_extra, fold_extra):
     return feats
 
 
-@pytest.mark.parametrize("final_extra, fold_extra, ok", [
-    ({}, {}, True),
-    ({"weight_decay": 0.05, "ema_decay": 0.999}, {"weight_decay": 0.05, "ema_decay": 0.999}, True),   # NNRREG ride-along
-    ({"weight_decay": 0.05, "ema_decay": 0.0}, {"weight_decay": 0.05, "ema_decay": 0.0}, True),
-    ({"weight_decay": 0.05}, {}, False),                                                              # not in the fold record
-    ({"weight_decay": 0.05}, {"weight_decay": 0.01}, False),                                          # differs from the fold record
-    ({"lr": 0.002}, {"lr": 0.002}, False),                                                            # other keys still stop
+# deploy5 recheck S6-2 (fix2): the ride-along keys come from the network recipe (S_g6's nets_recipe.json; R1 / R4 here) with the recipe's
+# values, not from whatever keys the configs share; without a recipe (S_g5, R0) weight_decay / ema_decay stop like any other key
+@pytest.mark.parametrize("final_extra, fold_extra, recipe, ok", [
+    ({}, {}, None, True),
+    ({"weight_decay": 1e-4, "ema_decay": 0.999}, {"weight_decay": 1e-4, "ema_decay": 0.999}, "R4", True),   # NNRREG ride-along
+    ({"weight_decay": 0.01, "ema_decay": 0.0}, {"weight_decay": 0.01, "ema_decay": 0.0}, "R1", True),
+    ({"weight_decay": 0.01, "ema_decay": 0.0}, {"weight_decay": 0.01, "ema_decay": 0.0}, None, False),      # no recipe given
+    ({"weight_decay": 0.05, "ema_decay": 0.0}, {"weight_decay": 0.05, "ema_decay": 0.0}, "R1", False),      # not the recipe's value
+    ({"weight_decay": 0.01, "ema_decay": 0.0}, {}, "R1", False),                                            # not in the fold record
+    ({"weight_decay": 0.01, "ema_decay": 0.0}, {"weight_decay": 0.05, "ema_decay": 0.0}, "R1", False),      # differs from the fold record
+    ({"lr": 0.002}, {"lr": 0.002}, "R1", False),                                                            # other keys still stop
 ])
-def test_finals_check_ride_along_keys(tmp_path, monkeypatch, final_extra, fold_extra, ok):
+def test_finals_check_ride_along_keys(tmp_path, monkeypatch, final_extra, fold_extra, recipe, ok):
     monkeypatch.setattr(FN, "SG_FINALS", tmp_path / "sg")
     feats = _net_dirs(tmp_path, final_extra, fold_extra)
     stop = []
-    r = FN.check_net(tmp_path / "finals", tmp_path / "records", "C_s0", stop, feats, 24, False, {})
+    values = {} if recipe is None else {**FN.NNRREG_KEYS, **FN.NETS_RECIPES[recipe]}
+    r = FN.check_net(tmp_path / "finals", tmp_path / "records", "C_s0", stop, feats, 24, False, {}, values)
     assert (stop == []) is ok, stop
     if ok:
-        assert r["ride_along_keys_equal_fold_run"] == {k: v for k, v in final_extra.items() if k in FN.RIDE_ALONG_KEYS}
+        assert r["ride_along_keys_equal_fold_run"] == {k: v for k, v in final_extra.items() if k in values}

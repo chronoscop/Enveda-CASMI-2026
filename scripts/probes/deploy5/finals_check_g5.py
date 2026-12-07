@@ -6,10 +6,17 @@ S_g's finals_check_gl.py with S_g5's references.
   nets (NM / NC finals, <finals>/nets/<T>_s<k>)
     structure  config.json = the candidate's fold run's (--fold-records <dir>/nets/<T>_s<k>/config.json: S_g5's model_records) except the
                git fields; and = S_g's final's (runs/probes/gnnlong/step2/finals/nets/<T>_s<k>) except features / hot_runs / git, and
-               except weight_decay / ema_decay when the fold run's config has them with the same values (the NNRREG ride-along trainer
-               of S_g6 writes both keys; S_g's final has neither; deploy5 review item 2);
-               24 epoch records; the saved epoch = the best nested-dev epoch; train / dev queries = S_g's final's; final.pt's features =
-               the hot85 list, hidden / dropout = S_g's, flag columns = S_g's + only columns >= 73
+               except the keys of the network recipe that rides along (S_g6, TUNE registration section 3; deploy5 recheck S6-2):
+               --nets-recipe, default <fold-records>/../nets_recipe.json when it exists (S_g6's s6_train.sh writes
+               runs/probes/sg6/s2/nets_recipe.json: {"recipe", "trainer", "args"}), else none (S_g5: R0, no key rides along). A recipe
+               R1..R5 (NNRREG's trainer copy) lets its keys differ from S_g's final - weight_decay and ema_decay (that trainer records
+               both) and the keys its arguments set (build_s6.py's NETS_RECIPES: R1 weight_decay .01, R2 dropout .3, R3 hidden 1024 and
+               dropout .3, R4 ema_decay .999, R5 epochs 36, hidden 1024, dropout .3, weight_decay .01, ema_decay .999) - and each of them
+               must hold the recipe's value in the final's and the fold run's config alike; the recipe record's name, arguments and
+               trainer must agree;
+               as many epoch records as the fold run's config "epochs" (S_g5: 24); the saved epoch = the best nested-dev epoch; train /
+               dev queries = S_g's final's; final.pt's features = the hot85 list, hidden / dropout = the fold run's config's, flag columns
+               = S_g's + only columns >= 73
     T1         every epoch's train loss and dev MRR finite
     T2         best dev below S_g's final's by more than .002 -> stop
   trees (H / HC finals, <finals>/trees/hot_<arm>_s<k>)
@@ -35,9 +42,17 @@ SG_FINALS = ROOT / "runs/probes/gnnlong/step2/finals"
 HOT_C = ROOT / "runs/probes/hot_c"
 S5_GATES = ROOT / "runs/probes/ffadd/s2/gates"
 GIT_KEYS = {"git_commit", "git_dirty", "git_diff_sha256", "git_untracked_code"}
-RIDE_ALONG_KEYS = ("weight_decay", "ema_decay")   # NNRREG's train_nn_rankers_reg.py records them (S_g6 section 3 ride-along)
 T2_MARGIN = 0.002
-EPOCHS = 24
+# the network recipes that may ride into S_g6 (TUNE registration section 3, NNRREG; s6_train.sh --nets-recipe R0..R5, recorded in
+# runs/probes/sg6/s2/nets_recipe.json): the config keys each sets and their values (= build_s6.py's NETS_RECIPES, sg6 c89db27)
+NETS_RECIPES = {"R0": {}, "R1": {"weight_decay": 0.01}, "R2": {"dropout": 0.3}, "R3": {"hidden": 1024, "dropout": 0.3},
+                "R4": {"ema_decay": 0.999}, "R5": {"epochs": 36, "hidden": 1024, "dropout": 0.3, "weight_decay": 0.01, "ema_decay": 0.999}}
+NNRREG_KEYS = {"weight_decay": 1e-4, "ema_decay": 0.0}   # train_nn_rankers_reg.py records both (its defaults = the production values)
+RECIPE_FLAGS = {"--epochs": ("epochs", int), "--hidden": ("hidden", int), "--dropout": ("dropout", float),
+                "--weight-decay": ("weight_decay", float), "--ema-decay": ("ema_decay", float)}
+PROD_TRAINER = "scripts/train_nn_rankers.py"
+NNRREG_TRAINER = "train_nn_rankers_reg.py"
+RECIPE_KEY_ORDER = ("epochs", "hidden", "dropout", "weight_decay", "ema_decay")
 N_MAIN = 73
 NETS = [f"{t}_s{s}" for t in ("M2", "C") for s in range(3)]
 TREES = [f"hot_{a}_s{s}" for a in ("base", "C") for s in range(3)]
@@ -59,13 +74,51 @@ def diff_keys(a, b):
     return sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
 
 
-def check_net(finals, records, m, stop, features, epochs, smoke, table_sha):
+def nets_recipe(path):
+    """S_g6's network recipe record (s6_train.sh's nets_recipe.json: {"recipe", "trainer", "args"}) -> (record, the ride-along values).
+    R0 = the production trainer and command: nothing rides along; R1..R5 = NNRREG's trainer copy: weight_decay / ema_decay (it records
+    both; its defaults) and the recipe's keys, with the recipe's values. The name, the arguments and the trainer must agree, else stop."""
+    path = Path(path)
+    try:
+        rec = json.loads(path.read_text())
+        name, trainer, args = rec.get("recipe"), str(rec.get("trainer", "")), str(rec.get("args", ""))
+    except (OSError, ValueError, AttributeError) as error:
+        raise SystemExit(f"{path}: not a readable network recipe record ({error!r})")
+    if name not in NETS_RECIPES:
+        raise SystemExit(f"{path}: recipe {name!r} is not one of {sorted(NETS_RECIPES)}")
+    toks, given = args.split(), {}
+    if len(toks) % 2:
+        raise SystemExit(f"{path}: arguments {args!r} are not flag / value pairs")
+    for flag, value in zip(toks[::2], toks[1::2]):
+        if flag not in RECIPE_FLAGS or RECIPE_FLAGS[flag][0] in given:
+            raise SystemExit(f"{path}: argument {flag} is not a recipe flag (or given twice)")
+        key, kind = RECIPE_FLAGS[flag]
+        try:
+            given[key] = kind(value)
+        except ValueError:
+            raise SystemExit(f"{path}: argument {flag} {value!r} is not a {kind.__name__}")
+    want_args = {"epochs": NETS_RECIPES[name].get("epochs", 24), **NETS_RECIPES[name]}
+    if given != want_args:
+        raise SystemExit(f"{path}: recipe {name}'s arguments {args!r} are not {want_args}")
+    if (name == "R0") != (trainer == PROD_TRAINER) or (name != "R0" and Path(trainer).name != NNRREG_TRAINER):
+        raise SystemExit(f"{path}: trainer {trainer} does not go with recipe {name}")
+    values = {} if name == "R0" else {**NNRREG_KEYS, **NETS_RECIPES[name]}
+    t = Path(trainer) if Path(trainer).is_absolute() else ROOT / trainer
+    return {"file": str(path), "sha256": sha256(path), "recipe": name, "trainer": trainer, "args": args,
+            "trainer_sha256": sha256(t) if t.is_file() else None, "ride_along_values": values}, values
+
+
+def check_net(finals, records, m, stop, features, epochs, smoke, table_sha, recipe=None):
+    """One network final against its fold run's record and S_g's final. epochs: the expected number of epoch records (None = the fold
+    run's config "epochs"); recipe: the ride-along values of nets_recipe() (None / {} = none: S_g5, R0)."""
     import torch
+    want = dict(recipe or {})
     new_dir, fold_dir, sg_dir = finals / "nets" / m, records / "nets" / m, SG_FINALS / "nets" / m
     r = {}
     cfg = json.loads((new_dir / "config.json").read_text())
     cfg_fold = json.loads((fold_dir / "config.json").read_text())
     cfg_sg = json.loads((sg_dir / "config.json").read_text())
+    epochs = cfg_fold["epochs"] if epochs is None else epochs
     r["config_differences_vs_fold_run (dumps compared by content)"] = diff_keys(strip(cfg, ("dumps",)), strip(cfg_fold, ("dumps",)))
     if r["config_differences_vs_fold_run (dumps compared by content)"] not in ([], ["epochs"] if smoke else []):
         stop.append(f"net {m}: config differs from the candidate's fold run's: {r['config_differences_vs_fold_run (dumps compared by content)']}")
@@ -77,8 +130,14 @@ def check_net(finals, records, m, stop, features, epochs, smoke, table_sha):
     if not ok:
         stop.append(f"net {m}: dumps are not the candidate's tables / C dumps")
     r["config_differences_vs_S_g_final"] = diff_keys(strip(cfg), strip(cfg_sg))
-    ride = [k for k in RIDE_ALONG_KEYS if k in cfg and k in cfg_fold and cfg[k] == cfg_fold[k]]
+    ride = [k for k in RECIPE_KEY_ORDER if k in want and k in cfg and k in cfg_fold and cfg[k] == cfg_fold[k] == want[k]]
     r["ride_along_keys_equal_fold_run"] = {k: cfg[k] for k in ride}
+    if want:            # the recipe's keys hold its values in the final's and the fold run's config alike
+        off = {k: [cfg.get(k), cfg_fold.get(k), v] for k, v in want.items() if k not in ride}
+        r["nets_recipe_values"] = {"recipe": want, "final = fold run = recipe": not off, "differing (final, fold run, recipe)": off}
+        if off:
+            stop.append(f"net {m}: the network recipe's keys do not hold its values in the final's and the fold run's config "
+                        f"(final, fold run, recipe): {off}")
     allowed = {"features", "hot_runs", "dumps"} | set(ride) | ({"epochs"} if smoke else set())
     if not set(r["config_differences_vs_S_g_final"]) <= allowed:
         stop.append(f"net {m}: config differs from S_g's final beyond features / hot_runs (/ ride-along keys equal to the fold run's): "
@@ -109,8 +168,8 @@ def check_net(finals, records, m, stop, features, epochs, smoke, table_sha):
     blob = torch.load(str(new_dir / "final.pt"), map_location="cpu", weights_only=True)
     blob_sg = torch.load(str(sg_dir / "final.pt"), map_location="cpu", weights_only=True)
     flags, flags_sg = list(blob["flag_columns"]), list(blob_sg["flag_columns"])
-    same = {"features": list(blob["features"]) == features, "hidden": blob["hidden"] == blob_sg["hidden"],
-            "dropout": blob["dropout"] == blob_sg["dropout"],
+    same = {"features": list(blob["features"]) == features, "hidden": blob["hidden"] == cfg_fold["hidden"],
+            "dropout": blob["dropout"] == cfg_fold["dropout"],
             "flag_columns": flags[:len(flags_sg)] == flags_sg and all(c >= N_MAIN for c in flags[len(flags_sg):])}
     r["final_pt"] = {"sha256": sha256(new_dir / "final.pt"), "structure": same, "extra": blob.get("extra")}
     if not all(same.values()):
@@ -180,6 +239,8 @@ def main():
                     help="the candidate's fold models' records (rankers/hot_<arm>_s<k>, nets/<T>_s<k>: config / fits / history)")
     ap.add_argument("--hot", default=str(ROOT / "runs/probes/ffadd/s2/hot85/m3_20261025T063530Z"), help="a hot view (its features)")
     ap.add_argument("--table-sha", help="five sha256 of the candidate's input tables (comma separated, fold order); default S_g5's records")
+    ap.add_argument("--nets-recipe", help="S_g6: the network recipe record (s6_train.sh's nets_recipe.json); default "
+                    "<fold-records>/../nets_recipe.json when it exists, else none (S_g5: no key rides along)")
     ap.add_argument("--smoke", action="store_true", help="finals5.sh GL5_SMOKE=1 products: only M2_s0 / C_s0 / hot_base_s0 / hot_C_s0, "
                     "epochs / rounds / threads may differ, T2 reported only")
     ap.add_argument("--out", required=True)
@@ -190,13 +251,17 @@ def main():
         table_sha = dict(enumerate(args.table_sha.split(",")))
     else:
         table_sha = {k: json.loads((S5_GATES / f"inputs5_f{k}.json").read_text())["table_sha256"] for k in range(5)}
+    recipe_file = Path(args.nets_recipe) if args.nets_recipe else records.parent / "nets_recipe.json"
+    recipe_rec, recipe = nets_recipe(recipe_file) if (args.nets_recipe or recipe_file.is_file()) else (None, {})
     nets = ["M2_s0", "C_s0"] if args.smoke else NETS
     trees = ["hot_base_s0", "hot_C_s0"] if args.smoke else TREES
     rec, stop = {"finals": str(finals), "fold_records": str(records), "features": len(features), "smoke": args.smoke, "nets": {},
                  "trees": {}}, []
+    if recipe_rec is not None:
+        rec["nets_recipe"] = recipe_rec
     for m in nets:
         try:
-            rec["nets"][m] = check_net(finals, records, m, stop, features, 1 if args.smoke else EPOCHS, args.smoke, table_sha)
+            rec["nets"][m] = check_net(finals, records, m, stop, features, 1 if args.smoke else None, args.smoke, table_sha, recipe)
         except (OSError, KeyError, ValueError) as error:
             stop.append(f"net {m}: missing or unreadable record ({error!r})")
     for m in trees:

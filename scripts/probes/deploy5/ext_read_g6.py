@@ -1,5 +1,6 @@
 #!/usr/bin/env python
-"""S_g6 deployment step 3 (TUNE-1206 registration runs/probes/tune1206/registration.md section 3, appendix R8; deploy5 review item 6):
+"""S_g6 deployment step 3 (TUNE-1206 registration runs/probes/tune1206/registration.md section 3, appendix R8 and its supplement 1;
+deploy5 review item 6, recheck S6-1 / S6-3):
 the single external-set reading of S_g6 on the v2 external set (800) + R2 (392) = 1,192 molecules and the MycoMSBase exam (161).
 S_g6's S table is not S_g's (its fwd_* / gfwd_* columns are replaced), so S_g cannot ride along in the same run as a reference arm (as
 it does for S_g5, ext_read_g5.py). Appendix R8's ruling, per molecule:
@@ -11,8 +12,13 @@ the label's; the dump's own rank, the smallest when several; not among the candi
 own gate (gl_gate.csv, = the rule s* >= .8 on its A' dump) says a_prime, else the run's S arm's. Unit = molecule; a molecule whose answer
 is in neither run has d6 = 0 and stays in every denominator.
 The A' comparison comes first, before anything of S_g6 is read: per molecule the two runs' A' submission lists (gl_gate_arm_a_prime.csv),
-the A' dumps' s*, answer rank and first place, and the gate; more than 5 molecules with a different A' list -> stop (exit 2,
-ext_read_g6_stopped.json with the comparison only) for the main session's ruling.
+the A' dumps' s*, answer rank and first place, and the gate. Stop rule (appendix R8 supplement 1, deploy5 recheck S6-1): the statistic =
+the number of molecules whose A' answer rank differs between the two runs (the four v2 / R2 batches and MycoMSBase, 1,353 molecules);
+stop when it is above max(25, 2 x the noise floor) (exit 2, ext_read_g6_stopped.json with the comparison only) for the main session's
+ruling; the number of molecules with a different A' list is reported only. The noise floor = the same statistic measured by this
+reader's --dry on another run of the deployment code against S_g's archive (the S_g5 external runs: --dry --runs
+runs/probes/deploy5/ext --name G5), given by --noise-floor N or --noise-floor-record <that dry record>; every mode writes this run's own
+measurement ("noise_floor": answer ranks differing, A' lists differing, mean and mean absolute RR(this run's A') - RR(archived A')).
 Lines (appendix R8: S_g5's step 3 on d6; point estimates, unrounded; equality passes):
   X0  gate identity: the 131 stored class-1-like molecules (runs/probes/final_pair/ext_rr.parquet `high`) are the gated molecules of the
       four v2 / R2 batches in both runs, and d6 = 0 on each
@@ -29,20 +35,28 @@ Reported only: molecule bootstrap (2,000, seed 0) intervals, up / down counts; p
 terms separately (S_g6 - same-run A'; S_g - archived A' = S_g's reading); the A' comparison; the cross-run source-shift records;
 first-place and answer-rank changes.
 
-  --known-answer  the S_g6 run := S_g's archived runs themselves (d6 := 0): every d6 exactly 0, no A' list differs, and the S_g6 -
+  --known-answer  the S_g6 run := S_g's archived runs themselves (d6 := 0): every d6 exactly 0, no A' list or answer rank differs, the S_g6 -
                   same-run A' term reproduces S_g's reading ext_read_gl.json "S_g - same-run A' (main)" (every group's mean and interval,
                   the four lines) and its per-molecule d exactly
   --dry           the S_g6 run := --runs / --name (default S_g's archive, GL): its S arm := its own A' and S_g's := the archived A' (both
-                  terms 0; no S_g6 candidate dump is read): every d6 exactly 0, denominators 1,192 / 486 / 131 / 500 / 161, X0, the A'
-                  comparison (more than 5 -> exit 2); run it on the real S_g6 runs before the reading
+                  terms 0; no S_g6 candidate dump is read; only the run's A' dumps, gates and A' lists): every d6 exactly 0, denominators
+                  1,192 / 486 / 131 / 500 / 161, X0; the run's noise floor measurement; the stop rule only when a noise floor is given
+                  (exit 2 when it would stop). The main session measures the noise floor with it on the S_g5 external runs; run it on
+                  the real S_g6 runs (with the registered noise floor) before the reading
 Real reading refusals: no GO marker (--go, default runs/probes/sg6/STEP3_GO, written by the main session after S_g6 was chosen and its
 CV reading passed); the registration (--registration, default TUNE-1206's) does not match the first field of its .sha256 file or does
 not carry this reader's SHA256; any output exists; no --gates, or a gate record (JSON with "pass" true, e.g. finals_check, bundle_check,
-smoke_check, the check_gate_gl.py ext record of the S_g6 runs) that does not pass.
-Writes <out>/ext_read_g6.json, ext_rr_g6.parquet (the 1,192: ranks, RRs, both terms, d6, rr_A_pk, rr_N_pk, rr_B_pk) and
-ext_rr_g6_myco.parquet.
+smoke_check, the check_gate_gl.py ext record of the S_g6 runs) that does not pass; --gates carries no FF-L24 final check
+(ff_final_check.py's record: passed, not a smoke, every check true, the registered recipe, its run's best.pt still the checked file) or
+the external runs' bundles (run_<name>_<batch>.json / the dumps' "bundle") do not carry that best.pt as their ffwdl slot (the file's
+SHA256 and the block's record) (ext_read_g5.py's two checks and their wiring, unchanged: S_g6 carries the same ffwdl_* columns from the
+same FF-L24 final; deploy5 recheck S6-3); no noise floor, or a --noise-floor-record whose SHA256 the registration does not carry.
+Writes <out>/ext_read_g6.json (with the two parquet files' SHA256), ext_rr_g6.parquet (the 1,192: ranks, RRs, both terms, d6, rr_A_pk,
+rr_N_pk, rr_B_pk) and ext_rr_g6_myco.parquet.
 
-    python ext_read_g6.py --runs runs/probes/deploy5/ext6 --name G6 --go runs/probes/sg6/STEP3_GO --gates <finals_check>,<bundle_check>,...
+    python ext_read_g6.py --dry --runs runs/probes/deploy5/ext --name G5 --out <dir>            (the noise floor: <dir>/ext_read_g6_dry.json)
+    python ext_read_g6.py --runs runs/probes/deploy5/ext6 --name G6 --go runs/probes/sg6/STEP3_GO --noise-floor-record <dir>/ext_read_g6_dry.json \
+        --gates <finals_check>,<bundle_check>,<smoke_check>,<check_gate_gl ext>,runs/probes/deploy5/ff_final/ff_final_check.json
 """
 import argparse
 import hashlib
@@ -71,7 +85,11 @@ LINES = {"X1 all": 0.0, "X4 batch e180": -0.002, "X4 NP-like": -0.004, "X6 MycoM
 DENOM = {"all": 1192, "batch e180": 486, "class-1-like": 131, "NP-like": 500, "MycoMSBase": MYCO_N}
 IDENTITY = ("pi_hat", "o_gen_raw", "o_gen", "queries", "queries_left_out", "generated_rows_shifted")
 SOURCES = {0: "pool", 1: "pubchem", 2: "generated", -1: "not among the candidates"}
-A_LIST_STOP = 5
+STOP_MIN, STOP_FACTOR = 25, 2          # appendix R8 supplement 1: stop when the statistic > max(25, 2 x noise floor)
+STATISTIC = "molecules whose A' answer rank differs between the two runs (v2 / R2 batches + MycoMSBase)"
+FF_RECIPE_CONFIG_SHA = "aab40a3cc2a3ee3dcaaa5ccfc82388acd49f7d69b48e0031cd9d4caaa70ac0de"   # ff_final_check.py's recipe pins (FF-LEN fold 0)
+FF_RECIPE_BEST_SHA = "00cd33230139e948cd34902255f1d2330549e2c8cd6097164bc319fcc88210dd"
+FF_SLOT = "ffwdl"
 MAIN_PAIR = "S_g6 - S_g (d6: S_g6 run (S_g6 - A') - archived run (S_g - A'))"
 TERM6 = "S_g6 - same-run A' (term 1, report)"
 TERMS = "S_g - archived A' (term 2 = S_g's reading, report)"
@@ -155,15 +173,116 @@ def compare_a(b, run6, runs_, lab):
         raise SystemExit(f"{b}: gl_gate_arm_a_prime.csv's molecules are not the dumps'")
     lists_differ = l6.reindex(a6.index).to_numpy(object) != lS.reindex(a6.index).to_numpy(object)
     s6, sS = a6.s_star.to_numpy(), aS.s_star.to_numpy()
+    drr = rr(a6["rank"].to_numpy()) - rr(aS["rank"].to_numpy())
     rec = {"molecules": int(len(a6)), "a_lists_differ": int(lists_differ.sum()),
            "a_lists_differ_molecules": sorted(a6.index[lists_differ].tolist())[:50],
            "s_star_differ": int((~((s6 == sS) | (np.isnan(s6) & np.isnan(sS)))).sum()), "gate_differ": int((g6 != gS).sum()),
            "a_answer_rank_differ": int((a6["rank"].to_numpy() != aS["rank"].to_numpy()).sum()),
            "a_top1_differ": int((a6.top1.astype(str).to_numpy() != aS.top1.astype(str).to_numpy()).sum()),
            "a_answer_source_differ": int((a6.source.to_numpy() != aS.source.to_numpy()).sum()),
+           "a_answer_rr_delta_sum": float(drr.sum()), "a_answer_rr_abs_delta_sum": float(np.abs(drr).sum()),
            "a_source_shift_equal (report)": {k: bool(shift_record(run6 / "candidate_dump_gl_off").get(k) == shift_record(runs_ / "candidate_dump_gl_off").get(k))
                                              for k in IDENTITY}}
     return rec, a6, aS, g6, gS
+
+
+def noise_floor_measure(acmp):
+    """This run's A' noise floor against S_g's archived runs (appendix R8 supplement 1): the stop statistic (molecules whose A' answer
+    rank differs), the molecules whose A' list differs (report), mean RR(this run's A') - RR(archived A') and its mean absolute value."""
+    main_b, all_b = list(BATCHES), list(BATCHES) + ["myco"]
+
+    def mean(key, bs):
+        return float(sum(acmp[b][key] for b in bs) / sum(acmp[b]["molecules"] for b in bs))
+    groups = {"all (1,353)": all_b, "v2 / R2 (1,192)": main_b, "MycoMSBase (161)": ["myco"]}
+    return {"statistic": STATISTIC, "a_answer_rank_differ": int(sum(acmp[b]["a_answer_rank_differ"] for b in all_b)),
+            "a_lists_differ (report)": int(sum(acmp[b]["a_lists_differ"] for b in all_b)),
+            "molecules": int(sum(acmp[b]["molecules"] for b in all_b)),
+            "mean_delta_rr (this run's A' - archived A')": {g: mean("a_answer_rr_delta_sum", bs) for g, bs in groups.items()},
+            "mean_abs_delta_rr": {g: mean("a_answer_rr_abs_delta_sum", bs) for g, bs in groups.items()},
+            "per batch": {b: {k: acmp[b][k] for k in ("molecules", "a_answer_rank_differ", "a_lists_differ")} for b in all_b}}
+
+
+def floor_given(args):
+    """The noise floor from --noise-floor N or --noise-floor-record (an ext_read_g6.py --dry record: its noise_floor's statistic);
+    (None, None) when neither is given."""
+    if args.noise_floor is not None and args.noise_floor_record:
+        raise SystemExit("give the noise floor once: --noise-floor or --noise-floor-record")
+    if args.noise_floor is not None:
+        if args.noise_floor < 0:
+            raise SystemExit("--noise-floor: a molecule count >= 0")
+        return int(args.noise_floor), {"source": "parameter", "value": int(args.noise_floor)}
+    if not args.noise_floor_record:
+        return None, None
+    p = Path(args.noise_floor_record)
+    rec = json.loads(p.read_text()) if p.is_file() else {}
+    nf = rec.get("noise_floor") or {}
+    v = nf.get("a_answer_rank_differ")
+    if not (rec.get("mode") == "dry" and nf.get("statistic") == STATISTIC and isinstance(v, int) and not isinstance(v, bool) and v >= 0):
+        raise SystemExit(f"{p}: not an ext_read_g6.py --dry record with a noise floor")
+    return v, {"source": "record", "value": v, "record": str(p), "record_sha256": sha256(p), "record_runs": rec.get("runs"),
+               "record_name": rec.get("name"), "record_reader_sha256": rec.get("reader_sha256")}
+
+
+def stop_rule(statistic, floor, source):
+    """Appendix R8 supplement 1: stop when the statistic is above max(25, 2 x the noise floor); not evaluated without a noise floor (a
+    dry run that measures it)."""
+    if floor is None:
+        return {"evaluated": False, "statistic": int(statistic), "stop": False, "why": "no noise floor given (this run measures it)"}
+    threshold = max(STOP_MIN, STOP_FACTOR * int(floor))
+    return {"evaluated": True, "statistic": int(statistic), "noise_floor": int(floor), "noise_floor_source": source, "threshold": threshold,
+            "rule": f"stop when the statistic > max({STOP_MIN}, {STOP_FACTOR} x the noise floor)", "stop": bool(statistic > threshold)}
+
+
+def ff_final_record(path):
+    """ff_final_check.py's record (deploy5 review item 1): (problems, record); no problems = passed, not a smoke, every check true, the
+    registered recipe (FF-LEN fold 0's config / best.pt), and its run's best.pt is still the checked file. (ext_read_g5.py's, unchanged.)"""
+    rec = json.loads(Path(path).read_text()) if Path(path).is_file() else {}
+    best = Path(str(rec.get("run", ""))) / "best.pt"
+    problems = [k for k, ok in (
+        ("kind ff_final_check", rec.get("kind") == "ff_final_check"),
+        ("pass", rec.get("pass") is True and rec.get("stop") == []),
+        ("not a smoke", rec.get("smoke") is False),
+        ("every check true", bool(rec.get("checks")) and all(v is True for v in rec["checks"].values())),
+        ("the registered recipe", rec.get("recipe_config_sha256") == FF_RECIPE_CONFIG_SHA and rec.get("recipe_best_pt_sha256") == FF_RECIPE_BEST_SHA),
+        ("best.pt still the checked file", bool(rec.get("best_pt_sha256")) and best.is_file() and sha256(best) == rec.get("best_pt_sha256")))
+        if not ok]
+    return problems, rec
+
+
+def run_bundle(runs, run_name):
+    """The bundle a gl_pipe_run.py run used: its run record <runs>/run_<run_name>.json and its dumps' dump.json must agree.
+    (ext_read_g5.py's, unchanged.)"""
+    named = []
+    rj = Path(runs) / f"run_{run_name}.json"
+    if rj.is_file():
+        named.append(json.loads(rj.read_text()).get("bundle"))
+    for dump in ("candidate_dump", "candidate_dump_gl_off", "candidate_dump_gl_ref"):
+        dj = Path(runs) / run_name / dump / "dump.json"
+        if dj.is_file():
+            named.append(json.loads(dj.read_text()).get("bundle"))
+    seen = {(Path(b) if Path(b).is_absolute() else ROOT / b).resolve() for b in named if b}
+    if len(seen) != 1:
+        raise SystemExit(f"{run_name}: no single bundle in its run record / dumps: {sorted(map(str, seen))}")
+    return seen.pop()
+
+
+def ffwdl_pin(runs, name, digest):
+    """Every external run's bundle carries the checked FF-L24 final as its ffwdl slot: the slot's weights file SHA256 and the block's
+    record equal ff_final_check.py's best_pt_sha256. (ext_read_g5.py's, unchanged.)"""
+    out = {}
+    for b in list(BATCHES) + ["myco"]:
+        bundle = run_bundle(runs, f"{name}_{b}")
+        block = json.loads((bundle / "casmi_bundle.json").read_text()).get("gnnlong") or {}
+        slots = [s for s in (block.get("forwards") or []) if isinstance(s, dict) and s.get("prefix") == FF_SLOT]
+        if len(slots) != 1:
+            raise SystemExit(f"{name}_{b}: bundle {bundle} has no single {FF_SLOT} slot")
+        w = slots[0].get("weights")
+        got, recd = sha256(bundle / w), (block.get("sha256") or {}).get(w)
+        out[b] = {"bundle": str(bundle), "weights": w, "sha256": got, "block_record": recd, "equal": got == recd == digest}
+        if not out[b]["equal"]:
+            raise SystemExit(f"{name}_{b}: the {FF_SLOT} slot of {bundle} is not the checked FF-L24 final ({str(got)[:16]} / record "
+                             f"{str(recd)[:16]} / check {digest[:16]})")
+    return out
 
 
 def refusals(args, outputs):
@@ -180,17 +299,32 @@ def refusals(args, outputs):
     existing = [str(p) for p in outputs if p.exists()]
     if existing:
         raise SystemExit(f"the reading runs once; its outputs exist: {existing}")
-    gates = {}
+    gates, ff = {}, {}
     for path in [Path(p) for p in (args.gates or "").split(",") if p]:
         rec = json.loads(path.read_text()) if path.is_file() else {}
         ok = rec.get("pass") is True or (rec.get("stop") == [] and "pass" not in rec)
         gates[str(path)] = {"sha256": sha256(path) if path.is_file() else None, "pass": ok}
+        if rec.get("kind") == "ff_final_check":
+            problems, _ = ff_final_record(path)
+            gates[str(path)]["ff_final_check_problems"] = problems
+            ok = ok and not problems
+            ff[str(path)] = rec.get("best_pt_sha256")
         if not ok:
             raise SystemExit(f"gate {path} did not pass")
     if not gates:
         raise SystemExit("no gate records given (--gates)")
+    if len(set(ff.values())) != 1:
+        raise SystemExit(f"--gates must carry the FF-L24 final check (ff_final_check.py's record), one best.pt: {ff}")
+    digest = next(iter(ff.values()))
+    pin = ffwdl_pin(Path(args.runs), args.name, digest)
+    floor, source = floor_given(args)
+    if floor is None:
+        raise SystemExit("the reading needs the registered noise floor (--noise-floor N or --noise-floor-record <ext_read_g6.py --dry record>)")
+    if source["source"] == "record" and source["record_sha256"] not in reg.read_text():
+        raise SystemExit(f"the noise floor record {source['record']} (SHA256 {source['record_sha256']}) is not in {reg}")
     return {"reader_sha256": me, "registration_sha256": recorded, "go": {"file": str(go), "sha256": sha256(go), "text": go.read_text()[:500]},
-            "gates": gates}
+            "gates": gates, "ff_final_check": {"records": sorted(ff), "best_pt_sha256": digest}, "ffwdl_pin": pin,
+            "noise_floor": {**source, "registered (record SHA256 in the registration)": source["source"] == "record"}}
 
 
 def main():
@@ -202,6 +336,8 @@ def main():
     ap.add_argument("--gates", help="comma separated gate records (JSON with pass true)")
     ap.add_argument("--dry", action="store_true")
     ap.add_argument("--known-answer", action="store_true")
+    ap.add_argument("--noise-floor", type=int, help="the registered A' noise floor (molecules with a different A' answer rank)")
+    ap.add_argument("--noise-floor-record", help="an ext_read_g6.py --dry record whose noise_floor is the registered one")
     ap.add_argument("--out")
     args = ap.parse_args()
     mode = "dry" if args.dry else ("known-answer" if args.known_answer else "real")
@@ -220,6 +356,7 @@ def main():
     out_json, out_rr, out_myco = out_dir / f"ext_read_g6{tag}.json", out_dir / f"ext_rr_g6{tag}.parquet", out_dir / f"ext_rr_g6_myco{tag}.parquet"
     out_stop = out_dir / f"ext_read_g6_stopped{tag}.json"
     pre = refusals(args, [out_json, out_rr, out_myco, out_stop]) if mode == "real" else None
+    floor, floor_source = floor_given(args)
     hashes = {}
     for k, (p, want) in FILES.items():
         hashes[k] = sha256(p)
@@ -243,16 +380,20 @@ def main():
             raise SystemExit(f"{b}: {len(a6)} molecules, expected {n_want}")
         acmp[b] = rec
         parts[b] = (run6, runS, a6, aS, g6, gS)
-    a_total = int(sum(v["a_lists_differ"] for v in acmp.values()))
-    acmp["total"] = {"a_lists_differ": a_total, "stop_above": A_LIST_STOP, "stop": a_total > A_LIST_STOP,
-                     **{k: int(sum(v[k] for b, v in acmp.items() if b != "total")) for k in
-                        ("s_star_differ", "gate_differ", "a_answer_rank_differ", "a_top1_differ", "a_answer_source_differ")}}
+    acmp["total"] = {k: int(sum(v[k] for v in acmp.values())) for k in
+                     ("a_lists_differ", "s_star_differ", "gate_differ", "a_answer_rank_differ", "a_top1_differ", "a_answer_source_differ")}
+    a_total = acmp["total"]["a_lists_differ"]
+    noise = noise_floor_measure(acmp)
+    rule = stop_rule(noise["a_answer_rank_differ"], floor, floor_source)
     print("A' comparison: " + json.dumps(acmp["total"]), flush=True)
-    if acmp["total"]["stop"]:
+    print("noise floor (this run's A' against S_g's archived A'): " + json.dumps({k: v for k, v in noise.items() if k != "per batch"}), flush=True)
+    print("stop rule: " + json.dumps(rule), flush=True)
+    if rule["stop"]:
         out_dir.mkdir(parents=True, exist_ok=True)
-        out_stop.write_text(json.dumps({"mode": mode, "a_prime_comparison": acmp, "preconditions": pre, "runs": str(runs6), "name": name6,
-                                        "reader_sha256": sha256(__file__)}, indent=1, default=float))
-        print(f"stopped: {a_total} molecules with a different A' list (> {A_LIST_STOP}); the main session rules ({out_stop})", flush=True)
+        out_stop.write_text(json.dumps({"mode": mode, "a_prime_comparison": acmp, "noise_floor": noise, "stop_rule": rule, "preconditions": pre,
+                                        "runs": str(runs6), "name": name6, "reader_sha256": sha256(__file__)}, indent=1, default=float))
+        print(f"stopped: {rule['statistic']} molecules with a different A' answer rank (> {rule['threshold']} = max({STOP_MIN}, "
+              f"{STOP_FACTOR} x {rule['noise_floor']})); the main session rules ({out_stop})", flush=True)
         sys.exit(2)
     # ---- 2. the two terms
     frames, identity = [], {}
@@ -365,9 +506,10 @@ def main():
     if mode == "dry":
         dry = {"all_d6_zero": bool((frame.d6 == 0).all()), "denominators": {g: (mp[g]["n"] if g in mp else None) for g in DENOM},
                "every_line_d6_exactly_0": all(v["mean_d"] == 0 for v in lines.values() if isinstance(v, dict) and "mean_d" in v),
-               "x0_pass": lines["X0 gate identity (131)"]["pass"], "a_prime_comparison_within_stop": not acmp["total"]["stop"]}
+               "x0_pass": lines["X0 gate identity (131)"]["pass"], "a_prime_stop_rule_not_triggered": not rule["stop"],
+               "stop_rule_evaluated": rule["evaluated"]}
         dry["passes"] = bool(dry["all_d6_zero"] and dry["denominators"] == DENOM and dry["every_line_d6_exactly_0"] and dry["x0_pass"]
-                             and dry["a_prime_comparison_within_stop"])
+                             and dry["a_prime_stop_rule_not_triggered"])
         checks["dry"] = dry
     if mode == "known-answer":
         sgr = json.loads(FILES["sg_ext_read"][0].read_text())
@@ -379,13 +521,15 @@ def main():
         mine = {"X1 all": t6["all"]["delta"]["mean"], "X4 batch e180": t6["batch e180"]["delta"]["mean"],
                 "X4 NP-like": t6["NP-like"]["delta"]["mean"], "X6 MycoMSBase": t6["MycoMSBase"]["delta"]["mean"]}
         line_diffs = {k: abs(mine[k] - sg_lines[k]["mean_d"]) for k in mine}
-        ka = {"d6_all_zero": bool((frame.d6 == 0).all()), "a_lists_differ": a_total, "term1_groups": len(diffs),
+        ka = {"d6_all_zero": bool((frame.d6 == 0).all()), "a_lists_differ": a_total,
+              "a_answer_rank_differ": acmp["total"]["a_answer_rank_differ"], "term1_groups": len(diffs),
               "term1_max_abs_diff": max(diffs.values()), "term1_ci_equal": all(cis.values()), "term1_line_max_abs_diff": max(line_diffs.values()),
               "term1_per_molecule_d_equal": bool(np.array_equal(main.d6A.to_numpy(), sg.d.reindex(main.index).to_numpy(np.float64))
                                                  and np.array_equal(myco.d6A.to_numpy(), sgm.d.reindex(myco.index).to_numpy(np.float64))),
               "every_line_d6_exactly_0": all(v["mean_d"] == 0 for v in lines.values() if isinstance(v, dict) and "mean_d" in v),
               "x0_pass": lines["X0 gate identity (131)"]["pass"]}
-        ka["passes"] = bool(ka["d6_all_zero"] and ka["a_lists_differ"] == 0 and ka["term1_max_abs_diff"] == 0 and ka["term1_ci_equal"]
+        ka["passes"] = bool(ka["d6_all_zero"] and ka["a_lists_differ"] == 0 and ka["a_answer_rank_differ"] == 0
+                            and ka["term1_max_abs_diff"] == 0 and ka["term1_ci_equal"]
                             and ka["term1_line_max_abs_diff"] == 0 and ka["term1_per_molecule_d_equal"] and ka["every_line_d6_exactly_0"]
                             and ka["x0_pass"] and ka["term1_groups"] == 18)
         checks["known_answer"] = ka
@@ -394,13 +538,16 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
     main[cols].reset_index().to_parquet(out_rr, index=False)
     myco[[c for c in cols if c in myco.columns]].reset_index().to_parquet(out_myco, index=False)
-    rec = {"mode": mode, "lines": lines, "identity": identity, "a_prime_comparison": acmp, "pairs": out, "first_place": first, "checks": checks,
-           "inputs_sha256": hashes, "preconditions": pre, "runs": str(runs6), "name": name6, "archive": str(SG_EXT), "reader_sha256": sha256(__file__)}
+    rec = {"mode": mode, "lines": lines, "identity": identity, "a_prime_comparison": acmp, "noise_floor": noise, "stop_rule": rule,
+           "pairs": out, "first_place": first, "checks": checks, "inputs_sha256": hashes,
+           "outputs_sha256": {"ext_rr_g6": sha256(out_rr), "ext_rr_g6_myco": sha256(out_myco)}, "preconditions": pre, "runs": str(runs6),
+           "name": name6, "archive": str(SG_EXT), "reader_sha256": sha256(__file__)}
     out_json.write_text(json.dumps(rec, indent=1, default=float))
     for g in ["all", "batch e180", "NP-like", "class-1-like"] + [f"batch {b}" for b in BATCHES if b != "e180"] + ["MycoMSBase"]:
         x = mp[g]
         print(f"{g:16s} n {x['n']:5d}  d6 {x['delta']['mean']:+.5f} {[round(v, 5) for v in x['delta']['ci95']]}  up {x['delta']['up']} down {x['delta']['down']}")
-    print(json.dumps({"lines": lines, "first_place": first, "checks": checks}, default=float))
+    print(json.dumps({"lines": lines, "first_place": first, "checks": checks, "noise_floor": {k: v for k, v in noise.items() if k != "per batch"},
+                      "stop_rule": rule}, default=float))
     if mode == "dry":
         sys.exit(0 if checks["dry"]["passes"] else 1)
     if mode == "known-answer":
