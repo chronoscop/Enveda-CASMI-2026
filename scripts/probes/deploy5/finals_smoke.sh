@@ -25,9 +25,10 @@ until { [ -f runs/probes/ffadd/s2/RANKS_DONE ] || [ -f runs/probes/ffadd/s2/RANK
   n=$((n + 1)); sleep 60
 done
 log "S_g5 build over; part 1 (inputs, trees)"
-GL5_SMOKE=1 GL5_PARTS="inputs trees" bash $HERE/finals5.sh >> $O/logs/smoke_chain.out 2>&1
+MYLOCK=/tmp/claude-0/-root-Enveda-CASMI-2026/6b85bd60-ac47-4111-8511-ed68a300d88e/scratchpad/deploy5/deploy5_jobs.lock   # with standin_smoke.sh
+GL5_SMOKE=1 GL5_PARTS="inputs trees" flock $MYLOCK bash $HERE/finals5.sh >> $O/logs/smoke_chain.out 2>&1
 log "part 1 exit $? ($(tail -1 $O/logs/finals.log | cut -c1-160))"
-GL5_SMOKE=1 GL5_POLITE=1 GL5_PARTS="nets" bash $HERE/finals5.sh >> $O/logs/smoke_chain.out 2>&1
+GL5_SMOKE=1 GL5_POLITE=1 GL5_PARTS="nets" flock $MYLOCK bash $HERE/finals5.sh >> $O/logs/smoke_chain.out 2>&1
 log "part 2 exit $? ($(tail -1 $O/logs/finals.log | cut -c1-160))"
 env CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=4 $PY -I -B $HERE/finals_check_g5.py --finals $O --smoke --out $O/finals_check_smoke.json \
   > $O/logs/finals_check_smoke.log 2>&1

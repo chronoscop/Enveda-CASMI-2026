@@ -31,6 +31,7 @@ ALIAS=outputs/datasets/casmi-popularity-alias
 X=$CODE/scripts/probes/gnnlong_step2
 D=$CODE/scripts/probes/deploy5
 CORES=${SMOKE_CORES:-100-107}
+MYLOCK=/tmp/claude-0/-root-Enveda-CASMI-2026/6b85bd60-ac47-4111-8511-ed68a300d88e/scratchpad/deploy5/deploy5_jobs.lock   # with finals_smoke.sh
 DEADLINE=$(date -d "${DEADLINE_AZ:-2026-12-07 23:30} -0700" +%s)
 DIRS="CASMI_ARTIFACTS_DIR=$REPO/artifacts CASMI_DATA_DIR=$REPO/data/raw CASMI_RUNS_DIR=$REPO/runs"
 PENV="env $DIRS CASMI_GPU_WORKERS=4 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True PYTHONPATH=$CODE/src OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1"
@@ -49,8 +50,9 @@ gpu_run() {   # gpu_run <name> <bundle> <threads> <args...>: one run in a gap of
   local name=$1 b=$2 thr=$3; shift 3
   local out=$DG/$name n=0 clear_since=0
   if [ -f $out/submission_manifest.json ]; then log "$name: done earlier"; return 0; fi
+  exec 7> $MYLOCK; flock 7          # this pipeline's own jobs one at a time (<= 8 CPU threads in all)
   while true; do
-    if [ $(date +%s) -ge $DEADLINE ]; then log "$name: deadline reached before a GPU gap: DEFERRED"; return 2; fi
+    if [ $(date +%s) -ge $DEADLINE ]; then log "$name: deadline reached before a GPU gap: DEFERRED"; flock -u 7; exec 7>&-; return 2; fi
     if [ -e $PRIO ]; then clear_since=0; elif [ $clear_since = 0 ]; then clear_since=$(date +%s); fi
     # a gap = no priority file for >= 60 s (queued jobs claim theirs within 5 s), room in memory, >= 12 GB free on the GPU
     if [ $clear_since -gt 0 ] && [ $(( $(date +%s) - clear_since )) -ge 60 ] && [ $(( $(gb total_rss) + $(gb total_shmem) + 16 )) -le 115 ] \
@@ -71,6 +73,7 @@ gpu_run() {   # gpu_run <name> <bundle> <threads> <args...>: one run in a gap of
     > $L/$name.log 2>&1 8>&-
   local rc=$?
   flock -u 8; exec 8>&-
+  flock -u 7; exec 7>&-
   log "$name: exit $rc; GPU lock released"
   [ -d ${out}_work ] && rm -rf ${out}_work
   return $rc
