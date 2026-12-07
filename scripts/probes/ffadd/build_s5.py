@@ -258,8 +258,16 @@ def seen_add_ffl(SF, rep):
         dc = np.where(np.isfinite(pc) & np.isfinite(ncos), ncos - pc, 0.0)
         return np.where(np.isfinite(sll), sll + dll, sll), np.where(np.isfinite(sc), np.clip(sc + dc, 0.0, 1.0), sc)
     idl, idc = rule(lp, cp, lp, cp)
+    # FFADD appendix B supplement G-s5 (main-session ruling, 2026-12-07, before any S_g5 rank): the rule clips cos to [0, 1] by design,
+    # and FragForward's stored seen cos exceeds 1 on a few rows (runs/probes/m1/scores/ffwd_new_f0.parquet max 1.277), so the identity
+    # with L := P is checked against the rule's own clip of P_seen; the rows whose P_seen cos lies outside [0, 1] are counted and listed
+    sc_rule = np.where(np.isfinite(sc), np.clip(sc, 0.0, 1.0), sc)
+    oor = np.isfinite(sc) & ((sc < 0.0) | (sc > 1.0))
     gs = {"unseen_pair_missing": [int(mp), int(mn)], "identity_L_eq_P_ll": bool(np.array_equal(idl, sll, equal_nan=True)),
-          "identity_L_eq_P_cos": bool(np.array_equal(idc, sc, equal_nan=True)),
+          "identity_L_eq_P_cos": bool(np.array_equal(idc, sc_rule, equal_nan=True)),
+          "identity_L_eq_P_cos_unclipped (report)": bool(np.array_equal(idc, sc, equal_nan=True)),
+          "P_seen_cos_outside_0_1_rows": int(oor.sum()),
+          "P_seen_cos_outside_0_1_keys": [f"{a}|{b}|{c}" for a, b, c in zip(qb[oor], src[oor], ids[oor])][:100],
           "nonfinite_pattern_FFL24_equals_P_unseen": bool(np.array_equal(np.isfinite(ln), np.isfinite(lp)))}
     gs["pass"] = bool(mp == 0 and mn == 0 and gs["identity_L_eq_P_ll"] and gs["identity_L_eq_P_cos"])
     rep["G_s5"] = gs
