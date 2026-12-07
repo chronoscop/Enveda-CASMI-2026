@@ -5,7 +5,9 @@ S_g's finals_check_gl.py with S_g5's references.
 
   nets (NM / NC finals, <finals>/nets/<T>_s<k>)
     structure  config.json = the candidate's fold run's (--fold-records <dir>/nets/<T>_s<k>/config.json: S_g5's model_records) except the
-               git fields; and = S_g's final's (runs/probes/gnnlong/step2/finals/nets/<T>_s<k>) except features / hot_runs / git;
+               git fields; and = S_g's final's (runs/probes/gnnlong/step2/finals/nets/<T>_s<k>) except features / hot_runs / git, and
+               except weight_decay / ema_decay when the fold run's config has them with the same values (the NNRREG ride-along trainer
+               of S_g6 writes both keys; S_g's final has neither; deploy5 review item 2);
                24 epoch records; the saved epoch = the best nested-dev epoch; train / dev queries = S_g's final's; final.pt's features =
                the hot85 list, hidden / dropout = S_g's, flag columns = S_g's + only columns >= 73
     T1         every epoch's train loss and dev MRR finite
@@ -33,6 +35,7 @@ SG_FINALS = ROOT / "runs/probes/gnnlong/step2/finals"
 HOT_C = ROOT / "runs/probes/hot_c"
 S5_GATES = ROOT / "runs/probes/ffadd/s2/gates"
 GIT_KEYS = {"git_commit", "git_dirty", "git_diff_sha256", "git_untracked_code"}
+RIDE_ALONG_KEYS = ("weight_decay", "ema_decay")   # NNRREG's train_nn_rankers_reg.py records them (S_g6 section 3 ride-along)
 T2_MARGIN = 0.002
 EPOCHS = 24
 N_MAIN = 73
@@ -74,9 +77,12 @@ def check_net(finals, records, m, stop, features, epochs, smoke, table_sha):
     if not ok:
         stop.append(f"net {m}: dumps are not the candidate's tables / C dumps")
     r["config_differences_vs_S_g_final"] = diff_keys(strip(cfg), strip(cfg_sg))
-    allowed = {"features", "hot_runs", "dumps"} | ({"epochs"} if smoke else set())
+    ride = [k for k in RIDE_ALONG_KEYS if k in cfg and k in cfg_fold and cfg[k] == cfg_fold[k]]
+    r["ride_along_keys_equal_fold_run"] = {k: cfg[k] for k in ride}
+    allowed = {"features", "hot_runs", "dumps"} | set(ride) | ({"epochs"} if smoke else set())
     if not set(r["config_differences_vs_S_g_final"]) <= allowed:
-        stop.append(f"net {m}: config differs from S_g's final beyond features / hot_runs: {r['config_differences_vs_S_g_final']}")
+        stop.append(f"net {m}: config differs from S_g's final beyond features / hot_runs (/ ride-along keys equal to the fold run's): "
+                    f"{r['config_differences_vs_S_g_final']}")
     if cfg.get("features") != features:
         stop.append(f"net {m}: config features are not the hot85 list")
     h = json.loads((new_dir / "history.json").read_text())["final"]

@@ -15,12 +15,17 @@ finals and its slot runs, before any run uses it. S_g's bundle_check_gl.py gener
              features; each net: the block's features, the incumbent net's hidden / dropout, flag columns = the incumbent's plus only
              columns >= the incumbent's feature count (G-c5's rule); each slot: loads with the deployment loader (load_forward /
              load_fragforward), its architecture = the reference's (--arch-differs PREFIX lets a slot differ, e.g. gfwd768: dim 768,
-             10 layers), weights different from the reference's; --expect-slot PREFIX=SHA256 pins a slot's weights
+             10 layers), weights different from the reference's; --expect-slot PREFIX=SHA256 pins a slot's weights;
+             --expect-slot PREFIX=@RECORD pins them to an FF-L24 final check (ff_final_check.py's record, deploy5 review item 1:
+             passed, not a smoke, every check true, the registered recipe, its run's best.pt still the checked file; the pinned SHA256 =
+             its best_pt_sha256). A FragForward slot (kind fragfwd: S_g5 / S_g6's ffwdl, the FF-L24 final) of a bundle that is not a
+             stand-in must be pinned that way.
 Writes --out (JSON, with the new casmi_bundle.json's SHA256); exit 1 when a check fails.
 
     PYTHONPATH=/root/wt-deploy5/src python bundle_check_g5.py --base outputs/bundles/casmi-v3-s3t17c-nn \
         --new outputs/bundles/casmi-v3-s3t17c-nn-g5 --finals <finals> --features-from runs/probes/ffadd/s2/hot85/m3_20261025T063530Z/config.json \
-        --arch-differs gfwd768 --expect-slot gfwd=7875897627... --out <json>
+        --arch-differs gfwd768 --expect-slot gfwd=7875897627... --expect-slot ffwdl=@runs/probes/deploy5/ff_final/ff_final_check.json \
+        --out <json>
 """
 import argparse
 import hashlib
@@ -38,6 +43,8 @@ MLP_ARCH = ("encoder", "n_in", "k", "hidden", "layers", "dropout")
 FF_ARCH = ("encoder", "n_extra", "dim", "layers", "frag_dim", "hidden", "dropout", "null_prior", "null_tau", "context", "inducing",
            "weight_power", "support")
 FF_DEFAULTS = {"context": 0, "inducing": 16, "weight_power": 1.0, "support": "v1"}   # casmi.models.fragforward.load_fragforward
+FF_RECIPE_CONFIG_SHA = "aab40a3cc2a3ee3dcaaa5ccfc82388acd49f7d69b48e0031cd9d4caaa70ac0de"   # ff_final_check.py's recipe pins (FF-LEN fold 0)
+FF_RECIPE_BEST_SHA = "00cd33230139e948cd34902255f1d2330549e2c8cd6097164bc319fcc88210dd"
 
 
 def sha256(path):
@@ -46,6 +53,50 @@ def sha256(path):
         for chunk in iter(lambda: f.read(1 << 24), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def ff_final_record(path):
+    """ff_final_check.py's record (deploy5 review item 1): (problems, record); no problems = passed, not a smoke, every check true, the
+    registered recipe (FF-LEN fold 0's config / best.pt), and its run's best.pt is still the checked file."""
+    rec = json.loads(Path(path).read_text()) if Path(path).is_file() else {}
+    best = Path(str(rec.get("run", ""))) / "best.pt"
+    problems = [k for k, ok in (
+        ("kind ff_final_check", rec.get("kind") == "ff_final_check"),
+        ("pass", rec.get("pass") is True and rec.get("stop") == []),
+        ("not a smoke", rec.get("smoke") is False),
+        ("every check true", bool(rec.get("checks")) and all(v is True for v in rec["checks"].values())),
+        ("the registered recipe", rec.get("recipe_config_sha256") == FF_RECIPE_CONFIG_SHA and rec.get("recipe_best_pt_sha256") == FF_RECIPE_BEST_SHA),
+        ("best.pt still the checked file", bool(rec.get("best_pt_sha256")) and best.is_file() and sha256(best) == rec.get("best_pt_sha256")))
+        if not ok]
+    return problems, rec
+
+
+def slot_pins(expect, slots, files, standin, allow_standin):
+    """--expect-slot items PREFIX=SHA256 or PREFIX=@RECORD (an FF-L24 final check) against the slots' weights (files[name]["sha256"]);
+    a FragForward slot of a bundle that is not a stand-in must be pinned by a check record. (record, stop list)."""
+    rec, stop, pinned_by_check = {}, [], set()
+    for item in expect:
+        prefix, digest = item.split("=", 1)
+        if digest.startswith("@"):   # an FF-L24 final check record (deploy5 review item 1)
+            problems, ffr = ff_final_record(digest[1:])
+            rec[prefix] = {"record": digest[1:], "record_sha256": sha256(digest[1:]) if Path(digest[1:]).is_file() else None,
+                           "problems": problems, "best_pt_sha256": ffr.get("best_pt_sha256"), "best_pt_epoch": ffr.get("best_pt_epoch")}
+            if problems:
+                stop.append(f"slot {prefix}: the FF-L24 final check {digest[1:]} does not pin it: {problems}")
+                continue
+            digest = ffr["best_pt_sha256"]
+            pinned_by_check.add(prefix)
+        else:
+            rec[prefix] = {"sha256": digest}
+        slot = [s for s in slots if s["prefix"] == prefix]
+        if not slot or files[slot[0]["weights"]]["sha256"] != digest:
+            stop.append(f"slot {prefix}: weights are not the pinned {digest[:16]}...")
+    if standin in (None, "") and not allow_standin:
+        for slot in slots:
+            if slot.get("kind") == "fragfwd" and slot["prefix"] not in pinned_by_check:
+                stop.append(f"slot {slot['prefix']}: a FragForward final slot must be pinned by its check "
+                            f"(--expect-slot {slot['prefix']}=@<ff_final_check.json>)")
+    return rec, stop
 
 
 def main():
@@ -58,7 +109,8 @@ def main():
     ap.add_argument("--base-json-sha", default="89988fdad5c84147597b1bc5e67ad6c42504203fac5a522913730cb7eafa7466",
                     help="the incumbent casmi_bundle.json's SHA256 (checked first; S_g's chain pinned this value)")
     ap.add_argument("--arch-differs", action="append", default=[], help="slot prefixes whose architecture may differ from the reference's")
-    ap.add_argument("--expect-slot", action="append", default=[], help="PREFIX=SHA256 of the slot's weights")
+    ap.add_argument("--expect-slot", action="append", default=[], help="PREFIX=SHA256 of the slot's weights, or PREFIX=@RECORD "
+                    "(ff_final_check.py's record: its best_pt_sha256)")
     ap.add_argument("--allow-standin", action="store_true", help="path tests only: a stand-in bundle passes")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
@@ -118,11 +170,8 @@ def main():
             rec[f"vocab_equal_reference_{slot['prefix']}"] = ok
             if not ok:
                 stop.append(f"{slot['vocab']} differs from the reference {slot['reference']}'s vocabulary")
-    for item in args.expect_slot:
-        prefix, digest = item.split("=", 1)
-        slot = [s for s in slots if s["prefix"] == prefix]
-        if not slot or files[slot[0]["weights"]]["sha256"] != digest:
-            stop.append(f"slot {prefix}: weights are not the pinned {digest[:16]}...")
+    rec["expect_slot"], pin_stop = slot_pins(args.expect_slot, slots, files, block.get("standin"), args.allow_standin)
+    stop += pin_stop
     rec["files"] = files
     # json
     diff = sorted(k for k in set(cb) | set(cn) if cb.get(k) != cn.get(k))

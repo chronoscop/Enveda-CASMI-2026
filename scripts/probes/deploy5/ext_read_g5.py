@@ -21,8 +21,8 @@ Lines (registration; point estimates, unrounded; equality passes):
   X6  MycoMSBase exam (161 molecules): mean d >= -.010
   source estimate: in every batch the candidate's, the reference arm's and the A' arm's source-shift records (pi_hat, o_gen_raw, o_gen,
       queries, queries_left_out, generated_rows_shifted) are equal
-  (the ext world model: world_g5.py, to be derived from S_g's world_gl.py: ext columns rr_A_pk := S_g's rr_N_pk of S_g's reading
-   (runs/probes/gnnlong/step2/ext/ext_rr_gl.parquet), rr_N_pk := clip(that + d, 0, 1), rr_B_pk the stored B'; this reader writes them)
+  (the ext world model: world_g5.py, derived from S_g's world_gl.py, reads the ext columns this reader writes: rr_A_pk := S_g's
+   rr_N_pk of S_g's reading (runs/probes/gnnlong/step2/ext/ext_rr_gl.parquet), rr_N_pk := clip(that + d, 0, 1), rr_B_pk the stored B')
 Reported only: molecule bootstrap (2,000, seed 0) intervals and up / down counts; per batch and per set / subset; ungated candidate -
 same-run S_g; candidate - same-run A'; same-run S_g - same-run A' against S_g's own reading (consistency: S_g's ext reading's d per
 molecule, |mean difference| reported); d by the answer's source; first-place and answer-rank changes.
@@ -34,12 +34,14 @@ molecule, |mean difference| reported); d by the answer's source; first-place and
 Real reading refusals: no <go> marker (written by the main session after the candidate's CV reading passed); the registration file
 (--registration, default the FFADD one) does not match the first field of its .sha256 file or does not carry this reader's SHA256; any
 output exists; a gate record (--gates: JSON files whose "pass" must be true, e.g. finals_check, bundle_check, smoke_check, the
-check_gate_gl.py ext record) does not pass.
+check_gate_gl.py ext record) does not pass; --gates carries no FF-L24 final check (ff_final_check.py's record, deploy5 review item 1:
+passed, not a smoke, every check true, the registered recipe, its run's best.pt still the checked file) or the external runs' bundles
+(run_<name>_<batch>.json / the dumps' "bundle") do not carry that best.pt as their ffwdl slot (the file's SHA256 and the block's record).
 Writes <out>/ext_read_g5.json, ext_rr_g5.parquet (the 1,192: ranks, RRs, d, rr_A_pk = S_g's ext RR, rr_N_pk, rr_B_pk) and
 ext_rr_g5_myco.parquet.
 
     python ext_read_g5.py --runs runs/probes/deploy5/ext --name G5 --go runs/probes/ffadd/STEP3_GO \
-        --gates runs/probes/deploy5/finals5/finals_check.json,runs/probes/deploy5/bundle_check.json,runs/probes/deploy5/dgates/smoke_check.json,runs/probes/deploy5/ext/check_ext.json
+        --gates runs/probes/deploy5/finals5/finals_check.json,runs/probes/deploy5/bundle_check.json,runs/probes/deploy5/dgates/smoke_check.json,runs/probes/deploy5/ext/check_ext.json,runs/probes/deploy5/ff_final/ff_final_check.json
 """
 import argparse
 import hashlib
@@ -66,6 +68,9 @@ DENOM = {"all": 1192, "batch e180": 486, "class-1-like": 131, "NP-like": 500, "M
 IDENTITY = ("pi_hat", "o_gen_raw", "o_gen", "queries", "queries_left_out", "generated_rows_shifted")
 SOURCES = {0: "pool", 1: "pubchem", 2: "generated", -1: "not among the candidates"}
 MAIN_PAIR = "candidate - same-run S_g (main)"
+FF_RECIPE_CONFIG_SHA = "aab40a3cc2a3ee3dcaaa5ccfc82388acd49f7d69b48e0031cd9d4caaa70ac0de"   # ff_final_check.py's recipe pins (FF-LEN fold 0)
+FF_RECIPE_BEST_SHA = "00cd33230139e948cd34902255f1d2330549e2c8cd6097164bc319fcc88210dd"
+FF_SLOT = "ffwdl"
 
 
 def sha256(path):
@@ -112,6 +117,57 @@ def gate_arms(run_dir, index):
     return g.arm.reindex(index).to_numpy(object), g.s_star.reindex(index).to_numpy(np.float64)
 
 
+def ff_final_record(path):
+    """ff_final_check.py's record (deploy5 review item 1): (problems, record); no problems = passed, not a smoke, every check true, the
+    registered recipe (FF-LEN fold 0's config / best.pt), and its run's best.pt is still the checked file."""
+    rec = json.loads(Path(path).read_text()) if Path(path).is_file() else {}
+    best = Path(str(rec.get("run", ""))) / "best.pt"
+    problems = [k for k, ok in (
+        ("kind ff_final_check", rec.get("kind") == "ff_final_check"),
+        ("pass", rec.get("pass") is True and rec.get("stop") == []),
+        ("not a smoke", rec.get("smoke") is False),
+        ("every check true", bool(rec.get("checks")) and all(v is True for v in rec["checks"].values())),
+        ("the registered recipe", rec.get("recipe_config_sha256") == FF_RECIPE_CONFIG_SHA and rec.get("recipe_best_pt_sha256") == FF_RECIPE_BEST_SHA),
+        ("best.pt still the checked file", bool(rec.get("best_pt_sha256")) and best.is_file() and sha256(best) == rec.get("best_pt_sha256")))
+        if not ok]
+    return problems, rec
+
+
+def run_bundle(runs, run_name):
+    """The bundle a gl_pipe_run.py run used: its run record <runs>/run_<run_name>.json and its dumps' dump.json must agree."""
+    named = []
+    rj = Path(runs) / f"run_{run_name}.json"
+    if rj.is_file():
+        named.append(json.loads(rj.read_text()).get("bundle"))
+    for dump in ("candidate_dump", "candidate_dump_gl_off", "candidate_dump_gl_ref"):
+        dj = Path(runs) / run_name / dump / "dump.json"
+        if dj.is_file():
+            named.append(json.loads(dj.read_text()).get("bundle"))
+    seen = {(Path(b) if Path(b).is_absolute() else ROOT / b).resolve() for b in named if b}
+    if len(seen) != 1:
+        raise SystemExit(f"{run_name}: no single bundle in its run record / dumps: {sorted(map(str, seen))}")
+    return seen.pop()
+
+
+def ffwdl_pin(runs, name, digest):
+    """Every external run's bundle carries the checked FF-L24 final as its ffwdl slot: the slot's weights file SHA256 and the block's
+    record equal ff_final_check.py's best_pt_sha256."""
+    out = {}
+    for b in list(BATCHES) + ["myco"]:
+        bundle = run_bundle(runs, f"{name}_{b}")
+        block = json.loads((bundle / "casmi_bundle.json").read_text()).get("gnnlong") or {}
+        slots = [s for s in (block.get("forwards") or []) if isinstance(s, dict) and s.get("prefix") == FF_SLOT]
+        if len(slots) != 1:
+            raise SystemExit(f"{name}_{b}: bundle {bundle} has no single {FF_SLOT} slot")
+        w = slots[0].get("weights")
+        got, recd = sha256(bundle / w), (block.get("sha256") or {}).get(w)
+        out[b] = {"bundle": str(bundle), "weights": w, "sha256": got, "block_record": recd, "equal": got == recd == digest}
+        if not out[b]["equal"]:
+            raise SystemExit(f"{name}_{b}: the {FF_SLOT} slot of {bundle} is not the checked FF-L24 final ({str(got)[:16]} / record "
+                             f"{str(recd)[:16]} / check {digest[:16]})")
+    return out
+
+
 def refusals(args, outputs):
     me = sha256(__file__)
     go, reg = Path(args.go), Path(args.registration)
@@ -126,17 +182,26 @@ def refusals(args, outputs):
     existing = [str(p) for p in outputs if p.exists()]
     if existing:
         raise SystemExit(f"the reading runs once; its outputs exist: {existing}")
-    gates = {}
+    gates, ff = {}, {}
     for path in [Path(p) for p in (args.gates or "").split(",") if p]:
         rec = json.loads(path.read_text()) if path.is_file() else {}
         ok = rec.get("pass") is True or (rec.get("stop") == [] and "pass" not in rec)
         gates[str(path)] = {"sha256": sha256(path) if path.is_file() else None, "pass": ok}
+        if rec.get("kind") == "ff_final_check":
+            problems, _ = ff_final_record(path)
+            gates[str(path)]["ff_final_check_problems"] = problems
+            ok = ok and not problems
+            ff[str(path)] = rec.get("best_pt_sha256")
         if not ok:
             raise SystemExit(f"gate {path} did not pass")
     if not gates:
         raise SystemExit("no gate records given (--gates)")
+    if len(set(ff.values())) != 1:
+        raise SystemExit(f"--gates must carry the FF-L24 final check (ff_final_check.py's record), one best.pt: {ff}")
+    digest = next(iter(ff.values()))
+    pin = ffwdl_pin(Path(args.runs), args.name, digest)
     return {"reader_sha256": me, "registration_sha256": recorded, "go": {"file": str(go), "sha256": sha256(go), "text": go.read_text()[:500]},
-            "gates": gates}
+            "gates": gates, "ff_final_check": {"records": sorted(ff), "best_pt_sha256": digest}, "ffwdl_pin": pin}
 
 
 def read_batch(b, folders, labels, mode, run_dir):
