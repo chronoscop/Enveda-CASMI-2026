@@ -33,7 +33,7 @@ if [ ! -f $S/dgates/CPU_g5ref/submission_manifest.json ]; then
   log "part 0: CPU path smoke (CPU_g5ref)"
   while [ $(( ($(awk '/^total_rss /{print $2}' /sys/fs/cgroup/memory/memory.stat) + $(awk '/^total_shmem /{print $2}' /sys/fs/cgroup/memory/memory.stat)) / 1000000000 + 20 )) -gt 115 ]; do sleep 30; done
   flock $MYLOCK taskset -c 100-107 env CASMI_ARTIFACTS_DIR=$REPO/artifacts CASMI_DATA_DIR=$REPO/data/raw CASMI_RUNS_DIR=$REPO/runs \
-    CUDA_VISIBLE_DEVICES= PYTHONPATH=/root/wt-deploy5/src OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+    CUDA_VISIBLE_DEVICES= PYTHONPATH=/root/wt-deploy5/src OMP_NUM_THREADS=8 MKL_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8 \
     $PY -u $REPO/scripts/probes/ext_v2/guard.py $S/dgates/guard_CPU_g5ref.json 100 -- \
     $PY -u /root/wt-deploy5/scripts/probes/gnnlong_step2/gl_pipe_run.py --bundle $S/bundles/casmi-v3-s3t17c-nn-g5-standin-ref \
     --data-dir data/raw --out $S/dgates/CPU_g5ref --threads 8 --mem-fraction 0 --alias outputs/datasets/casmi-popularity-alias \
