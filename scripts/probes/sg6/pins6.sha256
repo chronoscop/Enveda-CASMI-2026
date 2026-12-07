@@ -64,7 +64,7 @@ d997a0b44347260990da5ea0a8798f2aeefa0eb1f45ff8b9baac15715b84b6a5  /root/wt-sg6/s
 3d6ed8e27d93daf12e552d4a1686f85d3066e322d2f15e611c117ddb92edb6a5  /root/wt-sg6/scripts/probes/sg6/build_s6.py
 2532b8360ab8f9896037ef4f2cade067cdca6b3948088a22d56d37bef796b0b8  /root/wt-sg6/scripts/probes/sg6/forward_cv_dev.py
 e2f95d7d0d74bdf029403eb5e096f08e7444581fc078198a3caff38e1127f89d  /root/wt-sg6/scripts/probes/sg6/g6c.py
-0dfc9c5311d97411e38de710b5c432ccf65ad53686cc1a94b4ff33b0acb3748c  /root/wt-sg6/scripts/probes/sg6/read_s6.py
+7e63ee3bec6bdd26cfd296088eb746c966b1a3b4863da53abd48b939528ba232  /root/wt-sg6/scripts/probes/sg6/read_s6.py
 334e07db8cf3b3975893d03a1e00af4e2a25769d3eb8388bd136ad5b1034322b  /root/wt-sg6/scripts/probes/sg6/s6_assemble.py
 d89af404cf7c9f157f4e12ce9900eae7a5cce5ed63ae3c3b8b31b70eb22cf09a  /root/wt-sg6/scripts/probes/sg6/s6_gate_res.py
 920742294f5c15b45d820b8966e3c0bb53bc0f045c9e062a6c3ff0790be95176  /root/wt-sg6/scripts/probes/sg6/s6_inputs.py

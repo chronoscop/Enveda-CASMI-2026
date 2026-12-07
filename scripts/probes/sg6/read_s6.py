@@ -113,15 +113,20 @@ def s5_source(s5_dir):
 
 
 def s5_reading():
-    """S_g5's reading (read_s5.py, run once by the main session): present, a real reading (not a dry run), its decision."""
+    """S_g5's reading (read_s5.py, run once by the main session): present, a real reading (not a dry run) by a reader whose sha256 the
+    FFADD registration carries (appendix B or a later supplement; the frozen prefix and sha256 file intact), its decision. Its numbers are
+    checked by the D5 reference (recomputed from S_g5's tables, <= 1e-12)."""
     p = Q.S5_READ
     if not p.is_file():
         return {"present": False, "ok": False}
     r = json.loads(p.read_text())
-    rec = {"present": True, "path": str(p), "sha256": SR.sha256(p), "dry": r.get("dry"), "reader_sha256": r.get("reader_sha256"),
-           "reader_is_pinned_read_s5": r.get("reader_sha256") == Q.S5_PINS["read_s5.py"],
-           "pass_all": (r.get("decision") or {}).get("pass_all")}
-    rec["ok"] = bool(rec["dry"] is False and rec["reader_is_pinned_read_s5"] and isinstance(rec["pass_all"], bool))
+    reg_text = Q.G5.REG.read_text()
+    rs = r.get("reader_sha256") or ""
+    rec = {"present": True, "path": str(p), "sha256": SR.sha256(p), "dry": r.get("dry"), "reader_sha256": rs,
+           "reader_is_pinned_read_s5": rs == Q.S5_PINS["read_s5.py"], "reader_in_ffadd_registration": bool(len(rs) == 64 and rs in reg_text),
+           "ffadd_registration_ok": bool(Q.G5.registration_ok()), "pass_all": (r.get("decision") or {}).get("pass_all")}
+    rec["ok"] = bool(rec["dry"] is False and rec["reader_in_ffadd_registration"] and rec["ffadd_registration_ok"]
+                     and isinstance(rec["pass_all"], bool))
     return rec
 
 
