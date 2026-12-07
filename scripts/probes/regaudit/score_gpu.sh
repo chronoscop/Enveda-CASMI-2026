@@ -9,6 +9,7 @@ SC=$W/scripts/probes/regaudit/forward_cv_dev.py
 cd $R || exit 1
 say() { echo "[$(date -u +%FT%TZ) | $(TZ=America/Phoenix date '+%m-%d %H:%M') AZ] $*" >> $L; }
 rss_gib() { awk '/^total_rss /{printf "%d", $2/1073741824}' /sys/fs/cgroup/memory/memory.stat; }
+mem_gb() { awk '/^total_rss /{r=$2} /^total_shmem /{s=$2} END {printf "%d", (r+s)/1e9}' /sys/fs/cgroup/memory/memory.stat; }   # rss + shmem, GB
 mkdir -p $O/fwdcv
 say "score_gpu PID $$ start; scorer $(sha256sum $SC | cut -c1-16)"
 score_arm() {   # $1 arm
@@ -38,7 +39,7 @@ PRIO=/tmp/casmi_gpu_priority
 others_prio() { [ -e $PRIO ] && ! grep -q "REGAUDIT score_gpu PID $$ " $PRIO; }
 # the S_g5 GPU segment holds the priority file; when it is gone, claim it (KCPU's GPU driver, the FF-L24 final and NNRREG all give
 # way to it), take the lock, and remove the claim at the end (also on failure)
-while others_prio; do sleep 30; done
+while others_prio; do sleep 5; done
 echo "REGAUDIT score_gpu PID $$ ($(date -u +%FT%TZ)): fold-0 scoring of the MLP arms (~1.5 h)" > $PRIO
 trap 'grep -q "REGAUDIT score_gpu PID $$ " $PRIO 2> /dev/null && rm -f $PRIO' EXIT
 say "priority file claimed"
@@ -49,12 +50,20 @@ while true; do
   break
 done
 say "GPU lock held (free $(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1) MiB, total_rss $(rss_gib) GiB)"
+HELD=1
 for a in G C8a C8b L24 W D B R RL L24-EMA R-EMA P3 A1; do
   n=0
-  until [ "$(rss_gib)" -lt 75 ]; do [ $((n % 10)) -eq 0 ] && say "$a: waiting for host memory (total_rss $(rss_gib) GiB)"; n=$((n + 1)); sleep 30; done
-  say "$a: start"
-  score_arm $a || FAILED=1
+  until [ $(( $(mem_gb) + 48 )) -le 115 ]; do
+    [ $((n % 20)) -eq 0 ] && say "$a: waiting for host memory (rss + shmem $(mem_gb) GB; need <= 67)"
+    n=$((n + 1)); sleep 15
+    if [ $HELD -eq 1 ] && [ $n -ge 60 ]; then flock -u 9; HELD=0; say "$a: 15 min waiting for memory with the lock: lock released (priority file kept)"; fi
+  done
+  if [ $HELD -eq 0 ]; then flock 9; HELD=1; say "$a: lock re-taken"; fi
+  say "$a: start (rss + shmem $(mem_gb) GB)"
+  if ! score_arm $a; then
+    if [ "$a" = P3 ] || [ "$a" = A1 ]; then say "$a: report-only arm not scored (appendix D: absence is not a failure)"; else FAILED=1; fi
+  fi
 done
 flock -u 9; say "GPU lock released"
-for a in G C8a C8b L24 W D B R RL L24-EMA R-EMA P3 A1; do [ -f $O/scores_gpu/$a/provenance.json ] || { FAILED=1; say "$a: missing"; }; done
+for a in G C8a C8b L24 W D B R RL L24-EMA R-EMA; do [ -f $O/scores_gpu/$a/provenance.json ] || { FAILED=1; say "$a: missing"; }; done
 [ $FAILED -eq 0 ] && { say "SCORE_DONE"; echo "SCORE_DONE gpu $(date -u +%FT%TZ)" > $O/SCORES_GPU_END; } || { say "SCORES FAIL"; echo "FAIL $(date -u +%FT%TZ)" > $O/SCORES_GPU_END; }
