@@ -50,16 +50,18 @@ gpu_run() {   # gpu_run <name> <bundle> <threads> <args...>: one run in a gap of
   local name=$1 b=$2 thr=$3; shift 3
   local out=$DG/$name n=0 clear_since=0
   if [ -f $out/submission_manifest.json ]; then log "$name: done earlier"; return 0; fi
-  exec 7> $MYLOCK; flock 7          # this pipeline's own jobs one at a time (<= 8 CPU threads in all)
   while true; do
-    if [ $(date +%s) -ge $DEADLINE ]; then log "$name: deadline reached before a GPU gap: DEFERRED"; flock -u 7; exec 7>&-; return 2; fi
+    if [ $(date +%s) -ge $DEADLINE ]; then log "$name: deadline reached before a GPU gap: DEFERRED"; return 2; fi
     if [ -e $PRIO ]; then clear_since=0; elif [ $clear_since = 0 ]; then clear_since=$(date +%s); fi
     # a gap = no priority file for >= 60 s (queued jobs claim theirs within 5 s), room in memory, >= 12 GB free on the GPU
     if [ $clear_since -gt 0 ] && [ $(( $(date +%s) - clear_since )) -ge 60 ] && [ $(( $(gb total_rss) + $(gb total_shmem) + 16 )) -le 115 ] \
        && [ "$(gpu_free)" -ge 12000 ]; then
       exec 8> $LOCK
       if flock -n 8; then
-        if [ -e $PRIO ]; then flock -u 8; exec 8>&-; log "$name: a priority file appeared; released"; else break; fi
+        exec 7> $MYLOCK                # this pipeline's own jobs one at a time (<= 8 CPU threads in all): non-blocking
+        if [ -e $PRIO ]; then flock -u 8; exec 8>&- 7>&-; log "$name: a priority file appeared; released"
+        elif flock -n 7; then break
+        else flock -u 8; exec 8>&- 7>&-; fi
       else
         exec 8>&-
       fi
@@ -70,7 +72,7 @@ gpu_run() {   # gpu_run <name> <bundle> <threads> <args...>: one run in a gap of
   log "$name: GPU lock held (GPU free $(gpu_free) MiB; rss $(gb total_rss) GB, shmem $(gb total_shmem) GB); $b, threads $thr, $*"
   taskset -c $CORES $PENV $PY -u $REPO/scripts/probes/ext_v2/guard.py $DG/guard_$name.json 100 -- \
     $PY -u $X/gl_pipe_run.py --bundle $b --data-dir data/raw --out $out --threads $thr --mem-fraction 0.5 --alias $ALIAS "$@" \
-    > $L/$name.log 2>&1 8>&-
+    > $L/$name.log 2>&1 8>&- 7>&-
   local rc=$?
   flock -u 8; exec 8>&-
   flock -u 7; exec 7>&-
