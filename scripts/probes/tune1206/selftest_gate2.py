@@ -9,6 +9,12 @@ directories' config.json are the CPU check's real configs), runs the gate's main
   gc4drop  : GC4's dropout line with encoder 0.1 -> GC4_dropout_encoder_0_head_01 fails
   mcprobe  : MC's probe with a provenance problem -> MC_probe_refuses_rows_only fails
   cpu      : a trainer sha other than the CPU check's -> cpu_check_passed_on_this_trainer fails
+Registration appendix R2-4 (the step-0 band and the GNN initial dev NLL):
+  step0_band     : old-vs-old 2e-5 at step 1, zB's step 0 + 1.5e-4 (<= 10 x 2e-5) -> passes
+  step0_over     : old-vs-old 2e-5 at step 1, zB's step 0 + 3e-4 (> 10 x 2e-5) -> EQ_MLP_loss_step0 fails
+  gnn_init_band  : initial dev NLL old 3.6028 / new 3.6034 / old2 3.6028 (|new - old| .0006 <= .001) -> passes
+  gnn_init_over  : old 3.6022 / new 3.6034 / old2 3.6022 (.0012 > max(0, .001); new within 3.6028 +- .001) -> EQ_GNN_init_dev_nll fails
+  gnn_init_oldold: old 3.6022 / new 3.6035 / old2 3.6036 (.0013 <= max(.0014, .001)) -> passes
     .venv/bin/python -I selftest_gate2.py --out DIR
 """
 import argparse
@@ -54,6 +60,9 @@ def build(d, chk, variant):
         zb = [x + (5e-4 if k > 100 else 0.0) for k, x in enumerate(base)]
     if variant == "step0":
         zb[0] += 1e-3
+    if variant in ("step0_band", "step0_over"):
+        za2[1] += 2e-5
+        zb[0] += 1.5e-4 if variant == "step0_band" else 3e-4
     traj("zA", cos, base)
     traj("zB", cos, zb)
     traj("zA2", cos, za2)
@@ -70,12 +79,14 @@ def build(d, chk, variant):
     traj("GC2", [3e-4 * min(1.0, (k + 1) / 1000) for k in range(200)], base)
     traj("GC4", gcos, base)
     rows = "2,077,804 annotated spectra; train 1,665,797 (246,672 structures), dev 5,000; vocabulary 13,887 products + 16,113 losses; x"
+    init = {"gnn_init_band": ("3.6028", "3.6034", "3.6028"), "gnn_init_over": ("3.6022", "3.6034", "3.6022"),
+            "gnn_init_oldold": ("3.6022", "3.6035", "3.6036")}.get(variant, ("3.6028", "3.6028", "3.6028"))
     for name, run_key, extra in (("zA", "L24", ""), ("zB", "L24", ""), ("zA2", "L24", ""), ("MD0", "MD0", ""), ("MC", "MC", ""),
                                  ("MS2", "MS2", "sampling evidence: " + json.dumps(chk["evidence"]["setup_MS2"]["sampler"]) + "\n"),
                                  ("MS3", "MS3", "sampling evidence: " + json.dumps(chk["evidence"]["setup_MS3"]["sampler"]) + "\n"),
-                                 ("gA", "GC1", "initial model: dev NLL 3.6028, dev matched cosine 0.5\n"),
-                                 ("gB", "GC1", "initial model: dev NLL 3.6028, dev matched cosine 0.5\n"),
-                                 ("gA2", "GC1", "initial model: dev NLL 3.6028, dev matched cosine 0.5\n"),
+                                 ("gA", "GC1", f"initial model: dev NLL {init[0]}, dev matched cosine 0.5\n"),
+                                 ("gB", "GC1", f"initial model: dev NLL {init[1]}, dev matched cosine 0.5\n"),
+                                 ("gA2", "GC1", f"initial model: dev NLL {init[2]}, dev matched cosine 0.5\n"),
                                  ("GC2", "GC2", "initial model: dev NLL 3.6028, dev matched cosine 0.5\n"),
                                  ("GC4", "GC4", "initial model: dev NLL 3.6028, dev matched cosine 0.5\ndropout p: "
                                   + json.dumps({"encoder": {"0.1" if variant == "gc4drop" else "0.0": 16}, "mlp": {"0.1": 3}}) + "\n"),
@@ -114,7 +125,9 @@ def main():
     out = Path(args.out)
     cases = {"ok": (True, None), "step0": (False, "EQ_MLP_loss_step0"), "lr": (False, "EQ_GNN_lr_bitwise"), "noise": (True, None),
              "gc4drop": (False, "GC4_dropout_encoder_0_head_01"), "mcprobe": (False, "MC_probe_refuses_rows_only"),
-             "cpu": (False, "cpu_check_passed_on_this_trainer")}
+             "cpu": (False, "cpu_check_passed_on_this_trainer"),
+             "step0_band": (True, None), "step0_over": (False, "EQ_MLP_loss_step0"), "gnn_init_band": (True, None),
+             "gnn_init_over": (False, "EQ_GNN_init_dev_nll"), "gnn_init_oldold": (True, None)}
     res = {}
     for name, (want_pass, want_fail) in cases.items():
         g = load_gate()

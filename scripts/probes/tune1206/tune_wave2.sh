@@ -17,18 +17,23 @@
 # smoke = zB); MC: tune_ckpt final --ema -> forward_cv_dev.py --max-queries 20 -> read_tune2.py --probe must refuse for rows only;
 # GC2: final --ema -> fwd_score_fold.py --sample-bases 20 -> probe must refuse for rows only; report only: --all-structures (fold
 # -1, 50 steps); smoke_gate2.py -> w2/smoke/smoke2.json; on failure WAVE2_END = "FAIL smoke ..." and stop. Each smoke run's
-# checkpoints are deleted as soon as it has served (deletions.log). (4) Arms in order: ML48, MD0, MC together (room permitting) ->
-# GC2 -> GC4 (serial) -> MS2, MS3 together; every arm: train -> last epoch (tune_ckpt final; --ema for MC / GC2) into
-# runs/probes/tune1206/final/<arm>/ -> scored on every fold-0 row into runs/probes/tune1206/scores/<arm>/ (+ provenance.json) ->
-# read_tune2.py --probe -> last.pt deleted (deletions.log); per-arm status in w2/status/<arm> (TRAINING / SCORED / SKIPPED / FAILED).
-# No new training starts after 12-07 10:30 AZ (17:30Z; not done by the 12:00 AZ reading): such arms are SKIPPED (time) and logged.
+# checkpoints are deleted as soon as it has served (deletions.log). (4) Arms one at a time (registration appendix R2-1), in the order
+# ML48, MS2, MD0, MC -> GC2 -> GC4 -> MS3: train -> last epoch (tune_ckpt final; --ema for MC / GC2) into runs/probes/tune1206/final/
+# <arm>/ -> scored on every fold-0 row into runs/probes/tune1206/scores/<arm>/ (+ provenance.json) -> read_tune2.py --probe -> last.pt
+# deleted (deletions.log) -> the next arm; per-arm status in w2/status/<arm> (TRAINING / SCORED / SKIPPED / FAILED).
+# No new training starts after 12-07 09:30 AZ (16:30Z; R2-3), checked in every wait before a training or a smoke step: such arms are
+# SKIPPED (time) and logged (a cutoff passing during the smoke ends the wave with every arm SKIPPED time).
 # Room before each process: cgroup total_rss + total_shmem + the process's measured peak (smoke2.json) <= 115 GB; free disk minus the
 # remaining reservations of the running arms >= 10 GB + this arm's reservation (under disk pressure the report-only ema.pt of
-# finished non-EMA wave-2 arms is deleted first, logged); free GPU memory per the smoke. After 15 min of waiting with the lock and no
-# own GPU process the lock is released (priority file kept) and taken again.
-# Courtesy (as wave 1): before each new training or scoring, while the S_g5 build is on (TREES_DONE in its train2.log, no RANKS_DONE /
-# RANKS_FAIL, its driver alive) nothing new starts; once no own GPU process is left the lock and the priority file are given up until
-# the build is over.
+# finished non-EMA wave-2 arms is deleted first, logged); free GPU memory per the smoke. After 15 min of waiting with no own GPU
+# process, the lock AND the priority file are released and the driver queues again once there is room (R2-2).
+# Courtesy (R2-2): before each new training or scoring the loop "courtesy -> wait for room -> back to courtesy if the S_g5 build has
+# begun"; the build is on when TREES_DONE is in its train2.log, no RANKS_DONE / RANKS_FAIL exists, and its driver (2943461) is alive
+# or the priority file is the S_g5 build watcher's; during it nothing new starts and, with no own GPU process, the lock and the
+# priority file are given up until it is over (the waits notice it too).
+# Checkpoints (R2-6): an abandoned run's best / last / ema.pt (an interrupted EMA arm retrained, a failed arm, an arm skipped after an
+# incomplete training) are deleted (deletions.log); final/<arm> and scores are kept. After an arm's probe ACCEPT its last.pt is deleted
+# and, when the free disk is then below 14.5 GB, also its run's best.pt and ema.pt (the scored weights stay in final/<arm>).
 # Re-runnable: smoke passed -> skipped; trained arms not retrained (an interrupted non-EMA arm resumes from last.pt, an interrupted EMA
 # arm is retrained from scratch: --resume does not restore the EMA); finals / scores / probes kept.
 # End marker runs/probes/tune1206/WAVE2_END: "WAVE2_DONE <UTC> scored: ...; skipped: ...; failed: ..." or "FAIL <reason> (<UTC>)".
@@ -47,7 +52,8 @@ CK=$H/tune_ckpt.py; TP=$H/treepeak.py; RD=$H/read_tune2.py; GATE=$H/smoke_gate2.
 S2=$R/runs/probes/ffadd/s2; S2DRV=2943461; W1DRV=2981966; W1END=$T/WAVE1_END; W1SMOKE=$T/smoke/smoke.json
 PRIO=/tmp/casmi_gpu_priority; LOCK=/tmp/casmi_gpu.lock
 MEM_LIMIT_GB=115; DISK_FLOOR_GB=10
-CUTOFF_UTC=2026-12-07T17:30:00Z    # 12-07 10:30 AZ
+KEEP_RUN_CKPT_MIN_GB=14.5   # R2-6: below this free disk after an arm's probe ACCEPT, its run's best.pt / ema.pt are deleted too (10 + 2.2 + 2.3)
+CUTOFF_UTC=2026-12-07T16:30:00Z    # 12-07 09:30 AZ (registration appendix R2-3)
 PIN_FROZEN=b287b1d4852576a9a202541bb4c604ddbb4cd13ba2a5c76cec801e7dc49b5275    # registration.md, first 5,289 bytes
 PIN_TRAINER=c9952053d8c7383089261c5d3c3ac8f0c36bec4ea7b235dda67c6a856f80a451    # wave-2 train_forward.py (CPU check passed on it)
 PIN_OLDTR=9d509591bf14101cd762f527a1227c0328c454ff4bf611e67589f6bd8c156ed6     # regaudit train_forward.py (byte copy)
@@ -58,8 +64,8 @@ PIN_MSC=2532b8360ab8f9896037ef4f2cade067cdca6b3948088a22d56d37bef796b0b8       #
 PIN_GSC=86e49514b2a1539e5a0a589a9887f07ab718a339d367db918100cd4fbeea5870       # fwd_score_fold.py
 PIN_CK=afc320210cd7eb7aecc1594f057be7fd18f330fb23f9b79be33d7e8804579c9c        # tune_ckpt.py (wave 1's)
 PIN_TP=2830352ad6774aef00d9f0d4af7252359bed741db0e3564ddbe137bb308bfc87        # treepeak.py (wave 1's)
-PIN_RD=d7f295a9321931140a309a723be230e79ff7b2ce6229105b39d96f47ca46fd63         # read_tune2.py
-PIN_GATE=2cdc71c3bd710bb5be9a8603a074d58df158f60d24959d8e72507a8d06b192fe       # smoke_gate2.py
+PIN_RD=81bd4f4cee12768422521d1f00756de2c52d7be2aee5a93af21adf6722d50ae5         # read_tune2.py (registration appendix R2-5)
+PIN_GATE=a1337bd9a8478d68bd6fa997c1f79ba0f307acac7d6191f22d10dde87f3fb2f0       # smoke_gate2.py (registration appendix R2-4)
 sha() { sha256sum "$1" | cut -d' ' -f1; }
 # REGAUDIT's command table, evaluated as wave 1 does (the pinned driver's own assignment lines)
 eval "$(grep -E '^(MLP_BASE=|declare -A CMD|L24B=|CMD\[)' "$RADRV")"
@@ -79,7 +85,7 @@ for a in ML48 MD0 MC MS2 MS3; do KIND[$a]=mlp; EP[$a]=24; READS_EMA[$a]=0; RES[$
 for a in GC2 GC4; do KIND[$a]=gnn; EP[$a]=8; READS_EMA[$a]=0; RES[$a]=1.8; done
 # disk reservations (GB): MLP last.pt .9 + best.pt .3 + ema.pt .3 + final .3; GNN last.pt 1.05 + best.pt .35 + final .35 (+ ema.pt .35)
 EP[ML48]=48; READS_EMA[MC]=1; READS_EMA[GC2]=1; RES[GC2]=2.2
-ARMS_ORDER="ML48 MD0 MC GC2 GC4 MS2 MS3"
+ARMS_ORDER="ML48 MS2 MD0 MC GC2 GC4 MS3"   # registration appendix R2-1: one arm at a time, in this order
 SMOKE_L24="$L24CMD --max-steps 200"
 SMOKE_GC1="$GC1CMD --max-steps 200"
 for a in MD0 MC MS2 MS3 GC2 GC4; do SMK[$a]="${CMD[$a]} --max-steps 200"; done
@@ -115,6 +121,7 @@ if [ "$MODE" = --check ]; then
   for a in $ARMS_ORDER; do echo "$a (${KIND[$a]}, ${EP[$a]} epochs, reads EMA ${READS_EMA[$a]}, disk reservation ${RES[$a]} GB): ${CMD[$a]}"; done
   echo "smoke L24: $SMOKE_L24"; echo "smoke GC1: $SMOKE_GC1"; for a in MD0 MC MS2 MS3 GC2 GC4; do echo "smoke $a: ${SMK[$a]}"; done
   echo "smoke ALL (report only): $SMOKE_ALL"
+  echo "order (one arm at a time, R2-1): $ARMS_ORDER; no new training after $CUTOFF_UTC = $(TZ=America/Phoenix date -d $CUTOFF_UTC '+%m-%d %H:%M') AZ (R2-3); run best.pt / ema.pt deleted after the probe ACCEPT below $KEEP_RUN_CKPT_MIN_GB GB free (R2-6)"
   p=$(pin_problems); echo "pins: ${p:-all ok}"; [ -z "$p" ]; exit $?
 fi
 mkdir -p $O/logs $O/runs $O/fwdcv $SM/runs $SM/fwdcv $ST $T/runs $T/final $T/scores
@@ -129,8 +136,8 @@ before_cutoff() { [ "$(date -u +%s)" -lt "$(date -u -d $CUTOFF_UTC +%s)" ]; }
 status() { echo "$2 ($(date -u +%FT%TZ))" > $ST/$1; say "$1: status $2"; }
 delete_logged() {   # $1 file, $2 reason
   [ -f "$1" ] || return 0
-  local sz; sz=$(du -h "$1" | cut -f1); rm -f "$1"
-  printf '%s AZ\tTUNE1206W2 driver: deleted %s (%s; %s)\n' "$(TZ=America/Phoenix date '+%Y-%m-%d %H:%M')" "$1" "$sz" "$2" >> $R/deletions.log
+  local sz lk; sz=$(du -h "$1" | cut -f1); lk=$(stat -c %h "$1"); rm -f "$1"
+  printf '%s AZ\tTUNE1206W2 driver: deleted %s (%s, links %s; %s)\n' "$(TZ=America/Phoenix date '+%Y-%m-%d %H:%M')" "$1" "$sz" "$lk" "$2" >> $R/deletions.log
 }
 FAILS=""
 fail() { say "FAIL $*"; release_gpu; echo "FAIL $* ($(date -u +%FT%TZ))" > $END; exit 1; }
@@ -139,7 +146,7 @@ echo $$ > $O/logs/driver.pid
 rm -f $END
 MINE="TUNE1206W2 PID $$ "
 own_prio() { grep -q "$MINE" $PRIO 2> /dev/null; }
-claim_prio() { ( set -C; echo "$MINE($(date -u +%FT%TZ)): TUNE-1206 wave 2 (smoke ~35 min; ML48 MD0 MC, GC2, GC4, MS2 MS3; ~4.5 GPU h)" > $PRIO ) 2> /dev/null; }
+claim_prio() { ( set -C; echo "$MINE($(date -u +%FT%TZ)): TUNE-1206 wave 2 (smoke ~35 min; ML48 MS2 MD0 MC GC2 GC4 MS3 one at a time; ~5 GPU h; no new training after 09:30 AZ)" > $PRIO ) 2> /dev/null; }
 trap 'own_prio && rm -f $PRIO' EXIT
 trap 'exit 143' TERM; trap 'exit 130' INT; trap 'exit 129' HUP
 exec 9> $LOCK
@@ -188,9 +195,31 @@ free_reportonly_ema() {   # disk pressure: the report-only EMA copies of finishe
   done
 }
 room_ok() { [ $(( $(mem_gb) + $1 )) -le $MEM_LIMIT_GB ] && disk_ok $2 && [ "$(free_mib)" -ge $3 ]; }
-wait_room() {   # $1 peak GB, $2 disk GB needed above the floor, $3 free GPU MiB, $4 label -> returns with the lock held and room
+# the S_g5 build (registration appendix R2-2): TREES_DONE in its train2.log, no RANKS_DONE / RANKS_FAIL, and its driver alive or the
+# priority file the S_g5 build watcher's (runs/probes/ffadd/s2/watch/build_prio_watch.sh writes "S_g5 build watcher PID <pid> ...")
+sg5_build_on() { grep -q TREES_DONE $S2/logs/train2.log 2> /dev/null && [ ! -f $S2/RANKS_DONE ] && [ ! -f $S2/RANKS_FAIL ] \
+  && { alive $S2DRV || grep -q '^S_g5 build watcher' $PRIO 2> /dev/null; }; }
+give_way() {   # $1 label, $2 why: with no own GPU process, the lock and the priority file are released (queued again later)
+  if [ "$(own_gpu_procs)" -eq 0 ] && { [ $HELD -eq 1 ] || own_prio; }; then say "$1: $2: lock and priority file released"; release_gpu; fi
+  return 0
+}
+courtesy() {   # $1 label, $2 1 = before a training / smoke step (the cutoff applies) -> 0 (build off), 3 (the cutoff passed during it)
+  sg5_build_on || return 0
+  say "$1: S_g5 build in progress (TREES_DONE, no RANKS_*): nothing new starts until it is over"
+  while sg5_build_on; do
+    give_way "$1" "no own GPU process during the S_g5 build"
+    if [ "${2:-0}" = 1 ] && ! before_cutoff; then say "$1: the 09:30 AZ cutoff passed during the S_g5 build"; return 3; fi
+    sleep 60
+  done
+  say "$1: S_g5 build over"
+  return 0
+}
+wait_room() {   # $1 peak GB, $2 disk GB needed above the floor, $3 free GPU MiB, $4 label, $5 1 = training / smoke (the cutoff applies)
+  # -> 0 = room and the lock held; 3 = the cutoff passed ($5 = 1); 4 = the S_g5 build is on (the caller goes back to courtesy)
   local n=0
   while true; do
+    if [ "${5:-0}" = 1 ] && ! before_cutoff; then say "$4: the 09:30 AZ cutoff passed while waiting"; return 3; fi
+    sg5_build_on && return 4
     if room_ok $1 $2 $3; then
       [ $HELD -eq 1 ] && return 0
       acquire_gpu; n=0; continue
@@ -198,19 +227,35 @@ wait_room() {   # $1 peak GB, $2 disk GB needed above the floor, $3 free GPU MiB
     disk_ok $2 || free_reportonly_ema
     [ $((n % 20)) -eq 0 ] && say "$4: waiting (rss + shmem $(mem_gb) GB + $1 <= $MEM_LIMIT_GB; disk $(disk_gb) GB - running reservations $(reserved_gb) GB >= $DISK_FLOOR_GB + $2; GPU free $(free_mib) MiB >= $3)"
     n=$((n + 1)); sleep 15
-    if [ $HELD -eq 1 ] && [ $n -ge 60 ] && [ "$(own_gpu_procs)" -eq 0 ]; then flock -u 9; HELD=0; n=0; say "$4: 15 min waiting with the lock and no own GPU process: lock released (priority file kept)"; fi
+    if [ $n -ge 60 ]; then give_way "$4" "15 min waiting for room with no own GPU process (queueing again once there is room)"; n=0; fi
   done
 }
-sg5_build_on() { grep -q TREES_DONE $S2/logs/train2.log 2> /dev/null && [ ! -f $S2/RANKS_DONE ] && [ ! -f $S2/RANKS_FAIL ] && alive $S2DRV; }
-courtesy() {
-  sg5_build_on || return 0
-  say "$1: S_g5 build in progress (TREES_DONE, no RANKS_*): nothing new starts until it is over"
-  while sg5_build_on; do
-    if [ $HELD -eq 1 ] && [ "$(own_gpu_procs)" -eq 0 ]; then say "$1: no own GPU process: lock and priority file given up for the S_g5 build"; release_gpu; fi
-    sleep 60
+prepare() {   # R2-2 loop: courtesy -> wait for room -> back to courtesy if the S_g5 build has begun. $1-$4 as wait_room, $5 1 = training /
+  # smoke (the cutoff applies) -> 0 with room and the lock held (build off), 3 = the cutoff passed
+  local rc
+  while true; do
+    courtesy "$4" "${5:-0}" || return 3
+    rc=0; wait_room "$1" "$2" "$3" "$4" "${5:-0}" || rc=$?
+    case $rc in
+      0) sg5_build_on || return 0; say "$4: the S_g5 build is on: back to courtesy" ;;
+      4) say "$4: the S_g5 build began while waiting: back to courtesy" ;;
+      *) return $rc ;;
+    esac
   done
-  say "$1: S_g5 build over"
-  [ $HELD -eq 1 ] || acquire_gpu
+}
+drop_ckpts() {   # $1 run dir, $2 reason: an abandoned run's checkpoints deleted (R2-6; config, history and logs kept)
+  local f
+  [ -n "${1:-}" ] && [ -d "$1" ] || return 0
+  for f in last.pt best.pt ema.pt; do [ -f $1/$f ] && { delete_logged $1/$f "$2"; say "deleted $1/$f ($2; deletions.log)"; }; done
+  return 0
+}
+skip_all_time() {   # $1 why: every arm SKIPPED time, WAVE2_DONE written, exit (smoke EMA weights left over are deleted, logged)
+  local a
+  for a in MC GC2; do delete_logged $SM/final_$a/best.pt "smoke EMA weights left by a smoke ended at the 09:30 AZ cutoff"; done
+  for a in $ARMS_ORDER; do status $a "SKIPPED time ($1; no training)"; done
+  release_gpu
+  say "WAVE2_DONE: every arm skipped (time: $1)"
+  echo "WAVE2_DONE $(date -u +%FT%TZ) scored: none; skipped: $ARMS_ORDER (time); failed: none" > $END; exit 0
 }
 rundir_from_log() { grep -m1 'Run directory:' $1 2> /dev/null | sed 's/^.*Run directory: //'; }
 # ---------------------------------------------------------------- (1) wave 1 first
@@ -220,10 +265,7 @@ until [ -f $W1END ] || ! alive $W1DRV; do
   n=$((n + 1)); sleep 60
 done
 say "wave 1 over: WAVE1_END = $(cat $W1END 2> /dev/null || echo 'none (driver gone)')"
-if ! before_cutoff; then
-  for a in $ARMS_ORDER; do status $a "SKIPPED time (wave 1 ended after 10:30 AZ; no smoke, no training)"; done
-  echo "WAVE2_DONE $(date -u +%FT%TZ) scored: none; skipped: $ARMS_ORDER (time); failed: none" > $END; exit 0
-fi
+before_cutoff || skip_all_time "wave 1 ended after 12-07 09:30 AZ; no smoke"
 # ---------------------------------------------------------------- (2)-(3) smoke
 CKS=0
 [ -f $W1SMOKE ] && CKS=$($PY -c "import json,sys; print(json.load(open(sys.argv[1]))['decisions']['ckpt'])" $W1SMOKE 2> /dev/null || echo 0)
@@ -234,16 +276,14 @@ drop_run() {   # $1 log of a smoke run: delete its checkpoints (the run has serv
   for f in best.pt last.pt ema.pt; do delete_logged $rd/$f "smoke checkpoint, served (trajectory, log, config kept)"; done
 }
 mlp_smoke() {   # $1 name, $2 trainer, $3 args
-  courtesy "smoke $1"
-  wait_room 16 2 7000 "smoke $1"
+  prepare 16 2 7000 "smoke $1" 1 || skip_all_time "the 12-07 09:30 AZ cutoff passed during the smoke (before smoke $1)"
   say "smoke $1: $(basename $(dirname $2))/$(basename $2) $3"
   env $MLP_ENV CASMI_RUNS_DIR=$SM/runs T2_TRAJ=$SM/$1.jsonl $PY $TP --out $SM/peak_$1.json -- $PY $TRAJ $2 $3 > $O/logs/smoke_$1.log 2>&1
   echo $? > $SM/$1.rc
   say "smoke $1: rc $(cat $SM/$1.rc) ($(rundir_from_log $O/logs/smoke_$1.log))"
 }
 gnn_smoke() {   # $1 name, $2 trainer, $3 args, $4 GNNLONG_CKPT
-  courtesy "smoke $1"
-  wait_room 20 2 11775 "smoke $1"
+  prepare 20 2 11775 "smoke $1" 1 || skip_all_time "the 12-07 09:30 AZ cutoff passed during the smoke (before smoke $1)"
   say "smoke $1: $(basename $(dirname $2))/$(basename $2) $3 (GNNLONG_CKPT=$4)"
   env CASMI_RUNS_DIR=$SM/runs T2_TRAJ=$SM/$1.jsonl T2_TRAINER=$2 GNNLONG_MEMFRAC=0.90 GNNLONG_THREADS=4 GNNLONG_CKPT=$4 OMP_NUM_THREADS=4 \
     PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True $PY $TP --out $SM/peak_$1.json -- $PY $TRAJ $WRAP $3 > $O/logs/smoke_$1.log 2>&1
@@ -275,8 +315,7 @@ if smoke_ok; then
 else
   rm -rf $SM/final_MC $SM/final_GC2 $SM/scores_MC $SM/scores_GC2
   rm -f $SM/*.rc $SM/*.jsonl $SM/smoke2.json $SM/probe_*.json $SM/peak_*.json
-  courtesy "smoke"
-  acquire_gpu
+  # every smoke step: prepare (courtesy -> room + lock -> courtesy again if the S_g5 build began; the 09:30 AZ cutoff applies)
   # MLP: default equivalence (old, new, old again), then the arms' own commands
   mlp_smoke zA $OLDTR "$SMOKE_L24"; drop_run $O/logs/smoke_zA.log
   mlp_smoke zB $TRAINER "$SMOKE_L24"; drop_run $O/logs/smoke_zB.log
@@ -286,8 +325,7 @@ else
   rmc=$(rundir_from_log $O/logs/smoke_MC.log)
   [ -n "$rmc" ] && $PY $CK final --run $rmc --out $SM/final_MC --expect-epoch 0 --ema >> $O/logs/smoke_MC_ckpt.log 2>&1
   drop_run $O/logs/smoke_MC.log
-  courtesy "smoke MC scoring"
-  wait_room 54 1 4000 "smoke MC scoring"
+  prepare 54 1 4000 "smoke MC scoring" 1 || skip_all_time "the 12-07 09:30 AZ cutoff passed during the smoke (before the MC smoke scoring)"
   score_mlp MC $SM/final_MC $SM/scores_MC $O/logs/smoke_MC_score.log $SM/peak_MC_score.json "--max-queries 20"; echo $? > $SM/MC_score.rc
   $PY -I $RD --probe $SM/scores_MC --arm MC --smoke > $SM/probe_MC.json 2> $O/logs/smoke_MC_probe.err; echo $? > $SM/MC_probe.rc
   say "smoke MC: scoring rc $(cat $SM/MC_score.rc); probe rc $(cat $SM/MC_probe.rc) (3 = refused, expected)"
@@ -306,8 +344,7 @@ else
   rg2=$(rundir_from_log $O/logs/smoke_GC2.log)
   [ -n "$rg2" ] && $PY $CK final --run $rg2 --out $SM/final_GC2 --expect-epoch 0 --ema >> $O/logs/smoke_GC2_ckpt.log 2>&1
   drop_run $O/logs/smoke_GC2.log
-  courtesy "smoke GC2 scoring"
-  wait_room 24 1 4000 "smoke GC2 scoring"
+  prepare 24 1 4000 "smoke GC2 scoring" 1 || skip_all_time "the 12-07 09:30 AZ cutoff passed during the smoke (before the GC2 smoke scoring)"
   score_gnn GC2 $SM/final_GC2 $SM/scores_GC2 $O/logs/smoke_GC2_score.log $SM/peak_GC2_score.json "--sample-bases 20"; echo $? > $SM/GC2_score.rc
   $PY -I $RD --probe $SM/scores_GC2 --arm GC2 --smoke > $SM/probe_GC2.json 2> $O/logs/smoke_GC2_probe.err; echo $? > $SM/GC2_probe.rc
   say "smoke GC2: scoring rc $(cat $SM/GC2_score.rc); probe rc $(cat $SM/GC2_probe.rc) (3 = refused, expected)"
@@ -330,16 +367,23 @@ print(f\"NEED_MS={int(d['need_gb_score']['mlp'])}; NEED_GS={int(d['need_gb_score
 say "smoke decisions: need GB $(for a in $ARMS_ORDER; do printf '%s %s; ' $a ${NEED_T[$a]}; done)GPU MiB $(for a in $ARMS_ORDER; do printf '%s %s; ' $a ${GPU_NEED[$a]}; done)CKPT GC2 ${CKPT[GC2]} GC4 ${CKPT[GC4]}; scoring MLP $NEED_MS GNN $NEED_GS GB"
 # ---------------------------------------------------------------- arms
 start_train() {   # $1 arm: start / resume its training in the background (TPID); returns 1 when trained earlier, 3 when skipped
-  local a=$1 rd log
+  local a=$1 rd log rc
   rd=$(cat $T/runs/$a.rundir 2> /dev/null || true)
   if [ -n "$rd" ] && [ "$(last_epoch $rd)" -eq $((EP[$a] - 1)) ]; then say "$a: trained earlier ($rd)"; return 1; fi
   if [ -f $T/runs/$a.pid ] && alive $(cat $T/runs/$a.pid) && grep -qE 'train_forward|train_wrap_t2' /proc/$(cat $T/runs/$a.pid)/cmdline 2> /dev/null; then
     TPID[$a]=$(cat $T/runs/$a.pid); say "$a: training of an earlier driver still running (PID ${TPID[$a]}): waiting for it"; return 0
   fi
-  if [ -n "$rd" ] && [ "${READS_EMA[$a]}" = 1 ]; then say "$a: EMA arm interrupted: a fresh run (--resume does not restore the EMA)"; rm -f $T/runs/$a.rundir; rd=""; fi
-  courtesy "$a training"
-  wait_room ${NEED_T[$a]} ${RES[$a]} ${GPU_NEED[$a]} "$a training"
-  if ! before_cutoff; then status $a "SKIPPED time (no new training after 12-07 10:30 AZ)"; return 3; fi
+  if [ -n "$rd" ] && [ "${READS_EMA[$a]}" = 1 ]; then
+    say "$a: EMA arm interrupted: a fresh run (--resume does not restore the EMA)"
+    drop_ckpts $rd "R2-6: abandoned run of the EMA arm $a (interrupted; retrained from scratch: --resume does not restore the EMA)"
+    rm -f $T/runs/$a.rundir; rd=""
+  fi
+  rc=0; prepare ${NEED_T[$a]} ${RES[$a]} ${GPU_NEED[$a]} "$a training" 1 || rc=$?
+  if [ $rc -ne 0 ] || ! before_cutoff; then
+    status $a "SKIPPED time (no new training after 12-07 09:30 AZ)"
+    drop_ckpts "$rd" "R2-6: abandoned incomplete run of the arm $a (skipped: no new training after 12-07 09:30 AZ)"
+    return 3
+  fi
   log=$T/logs/train_$a.log
   printf 'trainer %s %s\nwrapper %s %s\n' $TRAINER $(sha $TRAINER) $([ ${KIND[$a]} = gnn ] && echo "$WRAP $(sha $WRAP)" || echo "none -") > $T/runs/$a.trainer
   if [ ${KIND[$a]} = mlp ]; then
@@ -367,8 +411,14 @@ start_train() {   # $1 arm: start / resume its training in the background (TPID)
   return 0
 }
 declare -A RETRIED GNN_CKPT_OVERRIDE
-finish_arm() {   # $1 arm: after its training ended: epochs, final weights, score, probe, delete last.pt
-  local a=$1 rd fd sd rc ema=""
+fail_arm() {   # $1 arm, $2 stage, $3 status text: FAILED; the run's checkpoints are abandoned (R2-6; final/ and scores/ kept)
+  local rd; FAILS="$FAILS $1:$2"; status $1 "$3"
+  rd=$(cat $T/runs/$1.rundir 2> /dev/null || true)
+  drop_ckpts "$rd" "R2-6: abandoned run of the failed arm $1 ($2); final/$1 and scores/$1 kept where present"
+  return 1
+}
+finish_arm() {   # $1 arm: after its training ended: epochs, final weights, score, probe, delete last.pt (and, low disk, best / ema.pt)
+  local a=$1 rd fd sd rc f ema=""
   rd=$(cat $T/runs/$a.rundir 2> /dev/null || rundir_from_log $T/logs/train_$a.log)
   [ -n "$rd" ] && echo "$rd" > $T/runs/$a.rundir
   if [ -z "$rd" ] || [ "$(last_epoch $rd)" -ne $((EP[$a] - 1)) ]; then
@@ -381,55 +431,51 @@ finish_arm() {   # $1 arm: after its training ended: epochs, final weights, scor
       [ $st -eq 0 ] && return 2
       return 1
     fi
-    FAILS="$FAILS $a:training"; status $a "FAILED training (last epoch $(last_epoch ${rd:-/nonexistent}))"; return 1
+    fail_arm $a training "FAILED training (last epoch $(last_epoch ${rd:-/nonexistent}))"; return 1
   fi
   fd=$T/final/$a; sd=$T/scores/$a
   [ "${READS_EMA[$a]}" = 1 ] && ema="--ema"
-  $PY $CK final --run $rd --out $fd --expect-epoch $((EP[$a] - 1)) $ema >> $T/logs/final_$a.log 2>&1 || { FAILS="$FAILS $a:final"; status $a "FAILED final weights"; return 1; }
+  $PY $CK final --run $rd --out $fd --expect-epoch $((EP[$a] - 1)) $ema >> $T/logs/final_$a.log 2>&1 || { fail_arm $a final "FAILED final weights"; return 1; }
   say "$a: $(tail -1 $T/logs/final_$a.log | cut -c1-200)"
   if [ -f $sd/provenance.json ]; then say "$a: scored earlier"; else
-    courtesy "$a scoring"
     if [ ${KIND[$a]} = mlp ]; then
-      wait_room $NEED_MS 0.5 4000 "$a scoring"; say "$a: scoring (rss + shmem $(mem_gb) GB)"
-      score_mlp $a $fd $sd $T/logs/score_$a.log $T/logs/peak_score_$a.json "" || { FAILS="$FAILS $a:scoring"; status $a "FAILED scoring"; return 1; }
+      prepare $NEED_MS 0.5 4000 "$a scoring" 0; say "$a: scoring (rss + shmem $(mem_gb) GB)"
+      score_mlp $a $fd $sd $T/logs/score_$a.log $T/logs/peak_score_$a.json "" || { fail_arm $a scoring "FAILED scoring"; return 1; }
     else
-      wait_room $NEED_GS 0.5 4000 "$a scoring"; say "$a: scoring (rss + shmem $(mem_gb) GB)"
-      score_gnn $a $fd $sd $T/logs/score_$a.log $T/logs/peak_score_$a.json "" || { FAILS="$FAILS $a:scoring"; status $a "FAILED scoring"; return 1; }
+      prepare $NEED_GS 0.5 4000 "$a scoring" 0; say "$a: scoring (rss + shmem $(mem_gb) GB)"
+      score_gnn $a $fd $sd $T/logs/score_$a.log $T/logs/peak_score_$a.json "" || { fail_arm $a scoring "FAILED scoring"; return 1; }
     fi
   fi
   $PY -I $RD --probe $sd --arm $a > $sd/probe.json 2> $T/logs/probe_$a.err; rc=$?
-  if [ $rc -ne 0 ]; then FAILS="$FAILS $a:probe"; status $a "FAILED probe (rc $rc; $sd/probe.json)"; return 1; fi
+  if [ $rc -ne 0 ]; then fail_arm $a probe "FAILED probe (rc $rc; $sd/probe.json)"; return 1; fi
   status $a "SCORED (probe ACCEPT)"
   if [ -f $rd/last.pt ]; then
-    delete_logged $rd/last.pt "resume state of the finished arm $a; its scored weights are final/$a ($([ -n "$ema" ] && echo 'ema.pt' || echo 'last epoch')), best.pt kept"
+    delete_logged $rd/last.pt "resume state of the finished arm $a; its scored weights are final/$a ($([ -n "$ema" ] && echo 'ema.pt' || echo 'last epoch'))"
     say "$a: deleted $rd/last.pt (deletions.log)"
   fi
+  if awk -v f=$(disk_gb) -v k=$KEEP_RUN_CKPT_MIN_GB 'BEGIN {exit !(f < k)}'; then   # R2-6, by the disk
+    for f in best.pt ema.pt; do
+      [ -f $rd/$f ] || continue
+      delete_logged $rd/$f "R2-6: free disk $(disk_gb) GB < $KEEP_RUN_CKPT_MIN_GB GB after the probe ACCEPT of $a; not read by TUNE; its scored weights stay in final/$a"
+      say "$a: deleted $rd/$f (free disk below $KEEP_RUN_CKPT_MIN_GB GB; deletions.log)"
+    done
+  else say "$a: free disk $(disk_gb) GB >= $KEEP_RUN_CKPT_MIN_GB GB: run's best.pt / ema.pt kept"; fi
   return 0
 }
-run_group() {   # arms trained together (room permitting), each finished as soon as it is done
-  local a pending="" rest st
-  for a in "$@"; do
-    st=0; start_train $a || st=$?
-    case $st in 0) pending="$pending $a"; sleep 120 ;; 1) pending="$pending $a" ;; 3) ;; esac
-  done
-  pending=$(echo $pending)
-  while [ -n "$pending" ]; do
-    rest=""
-    for a in $pending; do
-      if alive ${TPID[$a]:-}; then rest="$rest $a"; continue; fi
-      [ -n "${TPID[$a]:-}" ] && { wait ${TPID[$a]} 2> /dev/null; say "$a: training process ended (rc $?)"; unset "TPID[$a]"; rm -f $T/runs/$a.pid; }
-      st=0; finish_arm $a || st=$?
-      [ $st -eq 2 ] && rest="$rest $a"
-    done
-    pending=$(echo $rest)
-    [ -n "$pending" ] && sleep 30
+run_arm() {   # registration appendix R2-1: one arm at a time: train -> final -> score -> probe -> last.pt deleted, then the next arm
+  local a=$1 st
+  st=0; start_train $a || st=$?
+  [ $st -eq 3 ] && return 0
+  while true; do
+    if [ -n "${TPID[$a]:-}" ]; then
+      while alive ${TPID[$a]}; do sleep 30; done
+      wait ${TPID[$a]} 2> /dev/null; say "$a: training process ended (rc $?)"; unset "TPID[$a]"; rm -f $T/runs/$a.pid
+    fi
+    st=0; finish_arm $a || st=$?
+    [ $st -eq 2 ] || return 0
   done
 }
-[ $HELD -eq 1 ] || acquire_gpu
-run_group ML48 MD0 MC
-run_group GC2
-run_group GC4
-run_group MS2 MS3
+for a in $ARMS_ORDER; do run_arm $a; done
 release_gpu
 sc=""; sk=""; fl=""
 for a in $ARMS_ORDER; do

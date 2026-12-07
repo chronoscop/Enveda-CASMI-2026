@@ -8,9 +8,10 @@ Trajectories (traj_wrap.py: per optimizer step the lr it used and the loss whose
   MD0, MC, MS2, MS3, GC2, GC4 = the new trainer on each wave-2 arm's command (ML48's smoke = zB: --max-steps sets the schedule's
   length, so ML48 + --max-steps 200 is exactly L24 + --max-steps 200).
 EQ (default equivalence, per family): rc 0 and 200 steps for all three; lr sequences bitwise equal (new vs old, old vs old); loss:
-  |new - old| at step 0 <= 1e-5, over steps 0-4 <= max(10 x old-vs-old over steps 0-4, 1e-5), over all steps <= max(10 x old-vs-old
-  max, 1e-5); the rows line identical; the epoch-0 train / dev NLL (4 decimals) within max(10 x old-vs-old, 1e-4) of the old run's;
-  GNN: the initial dev NLL identical between old and new and = 3.6028 +- .001 (the init and the dev set).
+  |new - old| at step 0 <= max(10 x old-vs-old max over steps 0-4, 1e-5) (registration appendix R2-4), over steps 0-4 <= max(10 x
+  old-vs-old over steps 0-4, 1e-5), over all steps <= max(10 x old-vs-old max, 1e-5); the rows line identical; the epoch-0 train / dev
+  NLL (4 decimals) within max(10 x old-vs-old, 1e-4) of the old run's; GNN: the initial dev NLL (4 decimals) |new - old| <=
+  max(|old2 - old|, .001) (R2-4; + 1e-9 for the decimal representation) and new = 3.6028 +- .001 (the init and the dev set).
 Arms: rc 0 and 200 steps; MD0 config dropout 0 and lr = zB's; MC lr_k = 1e-3 x min(1, (k + 1) / 1000) bitwise, tune_ckpt final
   --ema (source the run's ema.pt, epoch 0), forward_cv_dev.py --max-queries 20 on the GPU (rc 0, rows, no NaN), read_tune2.py --probe
   refuses for rows only; MS2 / MS3: the logged sampling evidence = the CPU check's (check_switches.json) and the config key; GC2:
@@ -123,7 +124,7 @@ def equivalence(C, M, fam, old, new, old2, gnn):
                       "early_abs_old_old": e_old, "bitwise_new_old": b["loss"] == a["loss"], "bitwise_old_old": a2["loss"] == a["loss"],
                       "loss_step0_old_new_old2": [a["loss"][0], b["loss"][0], a2["loss"][0]],
                       "loss_step199_old_new_old2": [a["loss"][-1], b["loss"][-1], a2["loss"][-1]]}
-    C[f"EQ_{fam}_loss_step0"] = s0 <= 1e-5
+    C[f"EQ_{fam}_loss_step0"] = s0 <= max(10 * e_old, 1e-5)   # R2-4: the old-vs-old band of steps 0-4
     C[f"EQ_{fam}_loss_early"] = e_new <= max(10 * e_old, 1e-5)
     C[f"EQ_{fam}_loss_all"] = d_new <= max(10 * d_old, 1e-5)
     ta, tb, ta2 = logtext(old), logtext(new), logtext(old2)
@@ -135,7 +136,9 @@ def equivalence(C, M, fam, old, new, old2, gnn):
     if gnn:
         ia, ib, ia2 = init_nll(ta), init_nll(tb), init_nll(ta2)
         M[f"EQ_{fam}"]["init_dev_nll_old_new_old2"] = [ia, ib, ia2]
-        C[f"EQ_{fam}_init_dev_nll"] = None not in (ia, ib, ia2) and ia == ib == ia2 and abs(ib - INIT_NLL) <= INIT_TOL
+        # R2-4: |new - old| <= max(|old2 - old|, .001) (wave 1's smoke B tolerance); the 3.6028 +- .001 check unchanged
+        C[f"EQ_{fam}_init_dev_nll"] = None not in (ia, ib, ia2) and abs(ib - ia) <= max(abs(ia2 - ia), INIT_TOL) + 1e-9 \
+            and abs(ib - INIT_NLL) <= INIT_TOL
 
 
 def main():

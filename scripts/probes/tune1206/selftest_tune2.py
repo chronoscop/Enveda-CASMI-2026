@@ -11,6 +11,20 @@ Negative cases (each must stop, or, for "nudge", exit 1 with nonzero differences
   once (the mlp dry run again on the same directory), missing_row (ML48 without one exam row), nan (GC2 with a NaN), dup (MD0 with a
   duplicated row), noref (no ref/L24), neginf (GC4 with one more -inf), smoke_partial (MS3 = only 20 queries' rows), nudge (MC's answer
   rows + 0.5), real_not_open (the real --family mlp reading now: stops, writes nothing), probe_no_provenance (--probe on a dry arm: 3).
+Registration appendix R2-5 (the reader imported; its functions on the real REGAUDIT references and on synthetic trees; nothing of a
+TUNE arm is read):
+  (a) ref_real_deleted_recorded: the real L24 / C8a / C8b with the real deletions.log -> accepted (C8a / C8b best.pt absent, main-session
+      record found; L24 best.pt present = provenance); ref_no_record: the same without the two records -> C8a / C8b refused;
+      ref_record_not_main_session (the records rewritten as another writer's, or quoted inside another writer's record) -> refused;
+      ref_record_other_file (the records name last.pt) -> refused; ref_scores_sha_bad (provenance scores sha altered) -> refused;
+      ref_synthetic_ok (a synthetic run without best.pt, recorded with an absolute path) -> accepted; ref_vocab_bad (its vocab.npz
+      altered) -> refused; ref_best_present_mismatch (a best.pt that is not the scored weights) -> refused; preflight_mlp (the real
+      --family mlp --preflight) -> rc 0, the references accepted as above.
+  (b) / (c) on synthetic score / status / end-marker trees: open_mlp_ok (MS1 MB5 ML48 MC accepted, MS2 MS3 SKIPPED, MD0 FAILED,
+      WAVE2_DONE -> k 4), open_gnn_ok (k 3), open_w1_fail (WAVE1_END FAIL, MB5 unscored -> FAILED, k 3) open; stop_w2_fail,
+      stop_w2_absent, stop_not_final_w2 (TRAINING), stop_no_status_w2, stop_w1_not_over (no WAVE1_END), stop_w1_done_missing,
+      stop_refused_w2 (FAILED probe with scores), stop_refused_w1, stop_scored_probe_missing, stop_failed_scoring_with_scores stop;
+      wiring_not_open / wiring_refused: run_reading itself stops on (b) / (c) before loading anything and writes nothing.
 Writes OUT/selftest2.json; OUT defaults to runs/probes/tune1206/w2/read_dry.
 
     .venv/bin/python -I selftest_tune2.py [--out DIR]
@@ -64,6 +78,198 @@ def build(d, src, mlp=MLP_ARMS, gnn=GNN_ARMS):
 def run(args):
     p = subprocess.run([str(PY), "-I", str(READER)] + args, capture_output=True, text=True, cwd=str(R))
     return p.returncode, (p.stdout + p.stderr).strip().splitlines()[-3:]
+
+
+def load_reader():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("read_tune2_under_test", READER)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def r2_cases(out, res):
+    """Registration appendix R2-5 (a) the references' best.pt / deletion records, (b) the opening, (c) scored arms not accepted."""
+    M = load_reader()
+    RA = R / "runs" / "probes" / "regaudit"
+    real_del = R / "deletions.log"
+    td = out / "r2"
+    shutil.rmtree(td, ignore_errors=True)
+    td.mkdir(parents=True)
+    run_of = {n: Path((RA / "runs" / f"{n}.rundir").read_text().strip()) for n in ("L24", "C8a", "C8b")}
+    gone = {n: run_of[n] / "best.pt" for n in ("C8a", "C8b")}
+    lines = real_del.read_text(encoding="utf-8", errors="replace").splitlines()
+    rec_lines = [ln for ln in lines if any(f"{p.parent.name}/best.pt" in ln and "main session" in ln for p in gone.values())]
+
+    def log(name, text_lines):
+        p = td / f"deletions_{name}.log"
+        p.write_text("\n".join(text_lines) + "\n", encoding="utf-8")
+        return p
+
+    def refcase(name, want, deletions=real_del, sdir_of=None, ptr_of=None, expect=None, extra=None):
+        got = {}
+        for n, acc in want.items():
+            sdir = sdir_of(n) if sdir_of else RA / "scores_gpu" / n
+            ptr = ptr_of(n) if ptr_of else RA / "runs" / f"{n}.rundir"
+            rec, probs = M.ref_provenance(n, sdir, ptr, deletions)
+            got[n] = {"accepted": not probs, "problems": probs, "best_pt": rec.get("best_pt")}
+        ok = all(got[n]["accepted"] == acc for n, acc in want.items()) \
+            and (expect is None or all(any(expect in p for p in got[n]["problems"]) for n, acc in want.items() if not acc)) \
+            and (extra is None or extra(got))
+        res["cases"][name] = {"refs": got, "ok": bool(ok)}
+        print(f"{name}: " + "; ".join(f"{n} {'accept' if g['accepted'] else 'refuse'}" for n, g in got.items()) + f" -> {'ok' if ok else 'NOT OK'}",
+              flush=True)
+
+    # (a) the real references: C8a / C8b best.pt deleted by the main session (recorded) -> accepted
+    pre = all(not p.exists() for p in gone.values()) and (run_of["L24"] / "best.pt").is_file() and len(rec_lines) == 2
+    res["cases"]["ref_precondition"] = {"c8a_c8b_best_absent_l24_present_two_records": pre, "records": rec_lines, "ok": pre}
+    print(f"ref_precondition: {pre} ({len(rec_lines)} main-session records)", flush=True)
+    refcase("ref_real_deleted_recorded", {"L24": True, "C8a": True, "C8b": True},
+            extra=lambda g: g["L24"]["best_pt"]["present"] is True and all(g[n]["best_pt"]["present"] is False
+                                                                          and g[n]["best_pt"]["main_session_deletion_record"] in rec_lines for n in ("C8a", "C8b")))
+    refcase("ref_no_record", {"L24": True, "C8a": False, "C8b": False}, deletions=log("none", [ln for ln in lines if ln not in rec_lines]),
+            expect="no record of the main session deleting exactly this file")
+    other = [ln for ln in lines if ln not in rec_lines]
+    for p in gone.values():
+        other.append(f"2026-12-06 22:29 AZ\tTUNE1206W2 driver: deleted {p} (298M; test: another writer)")
+        other.append(f"2026-12-06 22:30 AZ\tREGAUDIT disk guard: deleted /nonexistent/x.pt (test: quoting \"2026-12-07T05:29:53Z main session "
+                     f"deleted {p.relative_to(R)} (298 MB)\")")
+    refcase("ref_record_not_main_session", {"C8a": False, "C8b": False}, deletions=log("other_writer", other),
+            expect="no record of the main session deleting exactly this file")
+    refcase("ref_record_other_file", {"C8a": False, "C8b": False},
+            deletions=log("other_file", [ln.replace("/best.pt", "/last.pt") if ln in rec_lines else ln for ln in lines]),
+            expect="no record of the main session deleting exactly this file")
+    # a synthetic copy of scores_gpu/C8a whose provenance carries another scores sha256
+    sd = td / "scores_C8a_badsha"
+    sd.mkdir()
+    prov = json.loads((RA / "scores_gpu" / "C8a" / "provenance.json").read_text())
+    prov["scores_sha256"] = ("0" if prov["scores_sha256"][0] != "0" else "1") + prov["scores_sha256"][1:]
+    (sd / "provenance.json").write_text(json.dumps(prov))
+    shutil.copyfile(RA / "scores_gpu" / "C8a" / "config.json", sd / "config.json")
+    os.link(RA / "scores_gpu" / "C8a" / "scores.parquet", sd / "scores.parquet")
+    refcase("ref_scores_sha_bad", {"C8a": False}, sdir_of=lambda n: sd, expect="scores.parquet differs from its provenance's sha256")
+
+    # synthetic reference runs (a copy of C8a's run and scores with the run moved): no best.pt + an absolute-path main-session record
+    def synth(name, vocab_bad=False, best_bytes=None):
+        run = td / f"run_{name}"
+        run.mkdir()
+        for f in ("config.json", "history.json"):
+            shutil.copyfile(run_of["C8a"] / f, run / f)
+        shutil.copyfile(run_of["C8a"] / "vocab.npz", run / "vocab.npz")
+        if vocab_bad:
+            with open(run / "vocab.npz", "ab") as f:
+                f.write(b"\0")
+        if best_bytes is not None:
+            (run / "best.pt").write_bytes(best_bytes)
+        s = td / f"scores_{name}"
+        s.mkdir()
+        pv = json.loads((RA / "scores_gpu" / "C8a" / "provenance.json").read_text())
+        pv["run"] = str(run)
+        (s / "provenance.json").write_text(json.dumps(pv))
+        cf = json.loads((RA / "scores_gpu" / "C8a" / "config.json").read_text())
+        cf["models"] = {"0": str(run)}
+        (s / "config.json").write_text(json.dumps(cf))
+        os.link(RA / "scores_gpu" / "C8a" / "scores.parquet", s / "scores.parquet")
+        ptr = td / f"{name}.rundir"
+        ptr.write_text(str(run) + "\n")
+        dl = log(name, lines + [f"2026-12-07T06:00:00Z main session deleted {run / 'best.pt'} (test record, absolute path)"])
+        return s, ptr, dl
+    s, ptr, dl = synth("ok")
+    refcase("ref_synthetic_ok", {"C8a": True}, deletions=dl, sdir_of=lambda n: s, ptr_of=lambda n: ptr)
+    s2, ptr2, dl2 = synth("vocab_bad", vocab_bad=True)
+    refcase("ref_vocab_bad", {"C8a": False}, deletions=dl2, sdir_of=lambda n: s2, ptr_of=lambda n: ptr2, expect="vocabulary is not production")
+    s3, ptr3, dl3 = synth("best_mismatch", best_bytes=b"not the scored weights")
+    refcase("ref_best_present_mismatch", {"C8a": False}, deletions=dl3, sdir_of=lambda n: s3, ptr_of=lambda n: ptr3,
+            expect="weights are not the run's best.pt now")
+    # the real preflight runs the same check
+    p = subprocess.run([str(PY), "-I", str(READER), "--family", "mlp", "--preflight"], capture_output=True, text=True, cwd=str(R))
+    tail = [ln for ln in (p.stdout + p.stderr).splitlines() if ln.startswith(("PREFLIGHT OK", "READER STOP"))][-1:] \
+        or (p.stdout + p.stderr).strip().splitlines()[-1:]
+    ok = p.returncode == 0 and bool(tail) and "PREFLIGHT OK (mlp)" in tail[0] and "C8a best.pt deleted by the main session (recorded)" in tail[0] \
+        and "C8b best.pt deleted by the main session (recorded)" in tail[0] and "L24 best.pt present = provenance" in tail[0]
+    res["cases"]["preflight_mlp"] = {"rc": p.returncode, "tail": tail, "ok": bool(ok)}
+    print(f"preflight_mlp: rc {p.returncode} -> {'ok' if ok else 'NOT OK'} | {tail[0][:300] if tail else ''}", flush=True)
+
+    # (b) / (c): synthetic trees of scores (provenance.json, probe.json), wave-2 status files and end markers
+    TS = "(2026-12-07T15:00:00Z)"
+
+    def tree(name, fam, w1, w2, status, scored, refused=(), probe_missing=()):
+        d = td / f"open_{name}"
+        shutil.rmtree(d, ignore_errors=True)
+        (d / "scores").mkdir(parents=True)
+        (d / "status").mkdir()
+        if w1:
+            (d / "WAVE1_END").write_text(w1 + "\n")
+        if w2:
+            (d / "WAVE2_END").write_text(w2 + "\n")
+        for a, st in status.items():
+            (d / "status" / a).write_text(f"{st} {TS}\n")
+        for a in scored:
+            (d / "scores" / a).mkdir()
+            (d / "scores" / a / "provenance.json").write_text(json.dumps({"arm": a}))
+            if a not in probe_missing:
+                (d / "scores" / a / "probe.json").write_text(json.dumps({"arm": a, "smoke": False, "accept": a not in refused}))
+        ctx = M.Ctx(fam, "read", None)
+        ctx.scores, ctx.status2, ctx.w1end, ctx.w2end = d / "scores", d / "status", d / "WAVE1_END", d / "WAVE2_END"
+        ctx.out = d / "never_written.json"
+        return ctx
+
+    W1D, W2D = "WAVE1_DONE 2026-12-07T09:10:00Z", "WAVE2_DONE 2026-12-07T16:00:00Z scored: ML48 MC; skipped: MS2 MS3; failed: MD0"
+    ST_MLP = {"ML48": "SCORED (probe ACCEPT)", "MS2": "SKIPPED time (no new training after 12-07 09:30 AZ)", "MD0": "FAILED training (last epoch 3)",
+              "MC": "SCORED (probe ACCEPT)", "MS3": "SKIPPED time (no new training after 12-07 09:30 AZ)"}
+    SC_MLP = ("MS1", "MB5", "ML48", "MC")
+
+    def opencase(name, ctx, want_open, want_inc=None, expect=None):
+        inc, exc, rec = M.family_states(ctx)
+        try:
+            M.open_or_stop(ctx, rec)
+            stop = None
+        except SystemExit as e:
+            stop = str(e)
+        ok = (stop is None) == want_open and (want_inc is None or inc == list(want_inc)) and (expect is None or (stop is not None and expect in stop)) \
+            and rec["open"] == want_open
+        res["cases"][name] = {"open": stop is None, "stop": stop, "arms_read": inc, "k": len(inc), "z": M.zk(len(inc)) if inc else None,
+                              "not_read": exc, "not_final": rec["not_final"], "scored_not_accepted": rec["scored_not_accepted"], "ok": bool(ok)}
+        print(f"{name}: {'open' if stop is None else 'stop'} k {len(inc)} {inc} -> {'ok' if ok else 'NOT OK'} | {(stop or '')[:150]}", flush=True)
+
+    opencase("open_mlp_ok", tree("mlp_ok", "mlp", W1D, W2D, ST_MLP, SC_MLP), True, ("MS1", "MB5", "ML48", "MC"))
+    opencase("open_gnn_ok", tree("gnn_ok", "gnn", W1D, "WAVE2_DONE x", {"GC2": "SCORED (probe ACCEPT)", "GC4": "SKIPPED time (x)"},
+                                 ("GC1", "GC3", "GC2")), True, ("GC1", "GC3", "GC2"))
+    opencase("open_w1_fail", tree("w1_fail", "mlp", "FAIL MB5:training (2026-12-07T09:10:00Z)", W2D, ST_MLP, ("MS1", "ML48", "MC")), True,
+             ("MS1", "ML48", "MC"))
+    opencase("stop_w2_fail", tree("w2_fail", "mlp", W1D, "FAIL smoke (see smoke_gate2.log) (2026-12-07T10:00:00Z)", ST_MLP, SC_MLP), False,
+             expect="not open")
+    opencase("stop_w2_absent", tree("w2_absent", "mlp", W1D, None, ST_MLP, SC_MLP), False, expect="not open")
+    opencase("stop_not_final_w2", tree("not_final", "mlp", W1D, W2D, {**ST_MLP, "MS3": "TRAINING (PID 123)"}, SC_MLP), False,
+             expect="not final ['MS3']")
+    opencase("stop_no_status_w2", tree("no_status", "mlp", W1D, W2D, {a: s for a, s in ST_MLP.items() if a != "MD0"}, SC_MLP), False,
+             expect="not final ['MD0']")
+    opencase("stop_w1_not_over", tree("w1_not_over", "mlp", None, W2D, ST_MLP, ("MS1", "ML48", "MC")), False, expect="not final ['MB5']")
+    opencase("stop_w1_done_missing", tree("w1_done_missing", "mlp", W1D, W2D, ST_MLP, ("MS1", "ML48", "MC")), False, expect="not final ['MB5']")
+    opencase("stop_refused_w2", tree("refused_w2", "mlp", W1D, W2D, {**ST_MLP, "MC": "FAILED probe (rc 3; x)"}, SC_MLP, refused=("MC",)), False,
+             expect="did not accept: ['MC']")
+    opencase("stop_refused_w1", tree("refused_w1", "mlp", "FAIL MB5:probe (x)", W2D, ST_MLP, SC_MLP, refused=("MB5",)), False,
+             expect="did not accept: ['MB5']")
+    opencase("stop_scored_probe_missing", tree("probe_missing", "mlp", W1D, W2D, ST_MLP, SC_MLP, probe_missing=("ML48",)), False,
+             expect="did not accept: ['ML48']")
+    opencase("stop_failed_scoring_with_scores", tree("failed_scoring", "mlp", W1D, W2D, {**ST_MLP, "MD0": "FAILED scoring"}, SC_MLP + ("MD0",),
+                                                     probe_missing=("MD0",)), False, expect="did not accept: ['MD0']")
+    # wiring: the reading itself stops on (b) / (c) before loading anything and writes nothing
+    for name, ctx, expect in (("wiring_not_open", tree("wiring_not_open", "mlp", W1D, None, ST_MLP, SC_MLP), "not open"),
+                              ("wiring_refused", tree("wiring_refused", "mlp", W1D, W2D, {**ST_MLP, "MC": "FAILED probe (rc 3)"}, SC_MLP,
+                                                      refused=("MC",)), "did not accept")):
+        t0 = time.monotonic()
+        try:
+            M.run_reading(ctx, {"mode": "read"})
+            stop = None
+        except SystemExit as e:
+            stop = str(e)
+        ok = stop is not None and expect in stop and not ctx.out.exists() and not ctx.out.with_suffix(".txt").exists() and time.monotonic() - t0 < 5
+        res["cases"][name] = {"stop": stop, "seconds": round(time.monotonic() - t0, 3), "ok": bool(ok)}
+        print(f"{name}: stop {stop is not None} -> {'ok' if ok else 'NOT OK'} | {(stop or '')[:150]}", flush=True)
+    for sub in td.glob("scores_*"):
+        for f in sub.glob("scores.parquet"):
+            f.unlink()
 
 
 def main():
@@ -164,6 +370,7 @@ def main():
     rc, tail = run(["--probe", str(d_mlp / "scores" / "MS1"), "--arm", "MS1"])
     res["cases"]["probe_no_provenance"] = {"rc": rc, "tail": tail, "ok": rc == 3}
     print(f"probe_no_provenance: rc {rc} -> {'ok' if rc == 3 else 'NOT OK'}")
+    r2_cases(out, res)   # registration appendix R2-5
     res["all_ok"] = all(c["ok"] for c in res["cases"].values())
     res["minutes"] = round((time.monotonic() - t0) / 60, 2)
     (out / "selftest2.json").write_text(json.dumps(res, indent=1, ensure_ascii=False))

@@ -10,9 +10,15 @@ Families (fold 0, seed 1234, each arm scored at its LAST epoch, the EMA arms MC 
   gnn: GC1, GC3 (wave 1); GC2, GC4 (wave 2). Scorer scripts/probes/gnnlong5f/fwd_score_fold.py. Reference: runs/probes/gnn768/scores/l24.
 An arm is read when its scores directory holds provenance.json and the driver's probe.json with accept true (written after its full
 scoring); it is then checked again here in full (provenance, final record, training config = the registered recipe, trainer record
-for wave 2, history, rows) and any problem stops the reading. Arms without an accepted probe are excluded and listed with their status.
-The reading of a family opens only when every arm of the family is in, or both WAVE1_END and WAVE2_END exist, or it is 12-07 12:00 AZ
-(19:00Z) or later (registration appendix R: arms not scored by 12:00 stay out, recorded as "time").
+for wave 2, history, rows) and any problem stops the reading. Registration appendix R2-5 (the main session's rulings on the review):
+  (b) the reading of a family opens only when every arm of the family is in a final state (wave 2: its w2/status word SCORED /
+      FAILED / SKIPPED; wave 1: probe-accepted = SCORED, or not accepted with WAVE1_END = "FAIL ..." = FAILED) and WAVE2_END begins
+      with WAVE2_DONE; WAVE2_END = "FAIL ..." does not open it (the main session rules);
+  (c) an arm with scores (provenance.json) that the probe did not accept (refused, unreadable, absent) stops the reading (the main
+      session rules); arms FAILED / SKIPPED without scores are listed as not read; k = the arms scored and accepted;
+  (a) a reference run's best.pt (REGAUDIT scores_gpu/L24, C8a, C8b) that is absent is accepted only when deletions.log records the
+      main session deleting exactly that file, the reference's scores.parquet still has its provenance's sha256 and its run's
+      vocab.npz is production fold 0's; --preflight runs this check too.
 Exam: runs/probes/regaudit/exam (NP n 9,040 / 4,567 components; NPtims 104, E 577, Aseen 452); a row's score = the arm's fwd_ll at
 (qidx_base, source, id). RR = 1 / (1 + decoys above + ties / 2), not truncated; non-finite scores below the list's lowest finite score;
 component bootstrap 2,000 draws (numpy default_rng(0)), paired; se = SD (ddof 1) of the replicate means of the per-instance difference;
@@ -30,16 +36,17 @@ Report only: per arm E / Aseen / NPtims RR and paired diffs vs its reference (ML
 Known numbers (reader stop beyond 1e-12): archive NP .25711365..., L24 GNN NP .24338641..., fuse3_stored .32304991..., fuse3 .32502207...
 
     .venv/bin/python -I <this> --family mlp|gnn                 # the reading, once per family -> runs/probes/tune1206/read2_<family>.{json,txt}
-    .venv/bin/python -I <this> --family mlp|gnn --preflight     # every check that needs no arm score; writes nothing
+    .venv/bin/python -I <this> --family mlp|gnn --preflight     # every check that needs no arm score (mlp: + the references'
+                                                                #   provenance); arm states and the opening reported; writes nothing
     .venv/bin/python -I <this> --family mlp|gnn --dry DIR       # dry run on DIR (selftest_tune2.py): DIR/dry_<family>.{json,txt}; once per DIR
     .venv/bin/python -I <this> --probe SCORES_DIR --arm ARM [--smoke]   # structural acceptance (exit 0 ACCEPT, 3 REFUSE); no statistic
 """
 import argparse
-import calendar
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 from statistics import NormalDist
 import sys
 import time
@@ -64,8 +71,13 @@ REG_SHA_FILE = T / "registration.sha256"
 REG_LEN0, REG_SHA0 = 5289, "b287b1d4852576a9a202541bb4c604ddbb4cd13ba2a5c76cec801e7dc49b5275"
 APPX_B = "\n## 附录 B".encode("utf-8")
 WAVE1_END, WAVE2_END = T / "WAVE1_END", T / "WAVE2_END"
-DEADLINE_UTC = "2026-12-07T19:00:00Z"   # 12-07 12:00 AZ
 STATUS2 = T / "w2" / "status"
+FINAL_STATES = ("SCORED", "FAILED", "SKIPPED")   # registration appendix R2-5b
+DELETIONS = R / "deletions.log"
+# a main-session deletion record (R2-5a): "<UTC>Z main session deleted <path> (..." or "<date> <time> AZ<tab>main session[ (...)]:
+# deleted <path> ..."; the timestamp is the only thing before "main session" (a phrase quoted inside another writer's record is not one)
+MAIN_DELETION = re.compile(r"^(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z|\d{4}-\d{2}-\d{2} \d{2}:\d{2} AZ)\s+main session(?: \([^)]*\))?:? "
+                           r"deleted (\S+)")
 RA = R / "runs" / "probes" / "regaudit"
 RA_READ = RA / "read.json"
 RA_SET = RA / "scores_gpu"
@@ -536,8 +548,24 @@ def arm_provenance(arm, sdir, smoke=False):
     return rec, probs
 
 
-def ref_provenance(name, sdir, run_ptr):
-    """REGAUDIT scores_gpu/<arm> (L24, C8a, C8b): score_gpu.sh's provenance and forward_cv's config."""
+def main_session_deletion(path, deletions=DELETIONS):
+    """The deletions.log record of the main session deleting exactly this file (registration appendix R2-5a), or None."""
+    want = Path(path).resolve()
+    try:
+        lines = Path(deletions).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        m = MAIN_DELETION.match(line)
+        if m and rpath(m.group(1)) == want:
+            return line
+    return None
+
+
+def ref_provenance(name, sdir, run_ptr, deletions=DELETIONS):
+    """REGAUDIT scores_gpu/<arm> (L24, C8a, C8b): score_gpu.sh's provenance and forward_cv's config. The run's best.pt must still be
+    the scored weights; when it is absent, deletions.log must record the main session deleting exactly that file (R2-5a). Always: the
+    scores still have their provenance's sha256, the run's vocabulary is production fold 0's."""
     probs = []
     try:
         prov = json.loads((sdir / "provenance.json").read_text(encoding="utf-8"))
@@ -545,25 +573,42 @@ def ref_provenance(name, sdir, run_ptr):
         run = Path(run_ptr.read_text(encoding="utf-8").strip())
     except (OSError, ValueError) as e:
         return {}, [f"{name}: provenance / config / run pointer unreadable ({e})"]
+    rec = {"provenance": prov, "run": str(run)}
     if prov.get("arm") != name:
         probs.append(f"{name}: provenance names arm {prov.get('arm')!r}")
-    if file_sha(sdir / "scores.parquet") != prov.get("scores_sha256"):
-        probs.append(f"{name}: scores.parquet differs from its provenance's sha256")
+    try:
+        if file_sha(sdir / "scores.parquet") != prov.get("scores_sha256"):
+            probs.append(f"{name}: scores.parquet differs from its provenance's sha256")
+    except OSError as e:
+        probs.append(f"{name}: scores.parquet unreadable ({e})")
     if prov.get("scorer_sha256") != MLP_SCORER_SHA:
         probs.append(f"{name}: scorer sha {str(prov.get('scorer_sha256'))[:12]}")
     if prov.get("device") != "cuda":
         probs.append(f"{name}: device {prov.get('device')!r}")
     if Path(str(prov.get("run"))).resolve() != run.resolve():
         probs.append(f"{name}: scored run {prov.get('run')} is not the pointer's {run}")
+    best = run / "best.pt"
+    if best.exists():
+        try:
+            same_w = file_sha(best) == prov.get("weights_sha256")
+            if not same_w:
+                probs.append(f"{name}: weights are not the run's best.pt now")
+        except OSError as e:
+            same_w = False
+            probs.append(f"{name}: run's best.pt unreadable ({e})")
+        rec["best_pt"] = {"present": True, "sha256_equals_provenance": same_w}
+    else:
+        line = main_session_deletion(best, deletions)
+        rec["best_pt"] = {"present": False, "main_session_deletion_record": line}
+        if line is None:
+            probs.append(f"{name}: {best} is absent and {deletions} has no record of the main session deleting exactly this file (R2-5a)")
     try:
-        if file_sha(run / "best.pt") != prov.get("weights_sha256"):
-            probs.append(f"{name}: weights are not the run's best.pt now")
         if file_sha(run / "vocab.npz") != VOCAB0_SHA:
             probs.append(f"{name}: vocabulary is not production fold 0's")
     except OSError as e:
-        probs.append(f"{name}: run unreadable ({e})")
+        probs.append(f"{name}: run's vocab.npz unreadable ({e})")
     probs += check_fwdcv_config(name, scfg, run)
-    return {"provenance": prov, "run": str(run)}, probs
+    return rec, probs
 
 
 class Ctx:
@@ -574,6 +619,8 @@ class Ctx:
         self.out = {"read": T / f"read2_{family}.json", "dry": self.base / f"dry_{family}.json"}.get(mode)
         self.ref_mlp = (RA_SET if self.real else self.base / "ref")
         self.ra_read = (RA_READ if self.real else self.base / "ra_read.json")
+        # the drivers' records read by the opening (R2-5 b / c; real reading only; the self-test points them at a synthetic tree)
+        self.status2, self.w1end, self.w2end = STATUS2, WAVE1_END, WAVE2_END
 
 
 f4 = lambda v: f"{v[0]:.4f}（{v[1]:.4f}..{v[2]:.4f}）"  # noqa: E731
@@ -598,55 +645,80 @@ def guards(X, a, b):
     return g
 
 
-def arm_status(arm):
-    """What the drivers say about an arm that is not read."""
+def text_or_none(p):
+    try:
+        return Path(p).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+
+
+def arm_state(ctx, arm):
+    """An arm in the real reading (registration appendix R2-5 b / c): final state (SCORED / FAILED / SKIPPED, None = not final),
+    scores present (provenance.json), the driver's probe.json accepting it. Wave 2: the word of w2/status/<arm>; wave 1 (no status
+    files): SCORED when probe-accepted, FAILED when not accepted and WAVE1_END begins with FAIL, otherwise not final."""
+    sdir = ctx.scores / arm
+    try:
+        pr = json.loads((sdir / "probe.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pr = None
+    has_scores = (sdir / "provenance.json").is_file()
+    accepted = bool(has_scores and isinstance(pr, dict) and pr.get("accept") is True and pr.get("arm") == arm and not pr.get("smoke"))
     if WAVE[arm] == 2:
-        p = STATUS2 / arm
-        return p.read_text(encoding="utf-8").strip() if p.is_file() else "no status (wave 2 not at this arm)"
-    end = WAVE1_END.read_text(encoding="utf-8").strip() if WAVE1_END.is_file() else "WAVE1_END absent"
-    return f"wave 1: {end}"
+        st = text_or_none(ctx.status2 / arm)
+        word = st.split()[0] if st else None
+        state, detail = (word if word in FINAL_STATES else None), (f"wave-2 status: {st}" if st else "wave 2: no status yet")
+    else:
+        end = text_or_none(ctx.w1end)
+        state = "SCORED" if accepted else ("FAILED" if end is not None and end.startswith("FAIL") else None)
+        detail = f"wave 1: WAVE1_END {end!r}" if end is not None else "wave 1: WAVE1_END absent"
+    return {"state": state, "has_scores": has_scores, "probe_accept": accepted, "detail": detail}
 
 
-def included_arms(ctx):
-    """(arms read, {arm: reason not read}): real reading = provenance.json + the driver's probe.json with accept true."""
+def family_states(ctx):
+    """(arms read, {arm: why not read}, opening record) of the real reading; nothing stops here (the preflight reports it)."""
+    arms = FAMILY[ctx.family]
+    states = {a: arm_state(ctx, a) for a in arms}
+    w1, w2 = text_or_none(ctx.w1end), text_or_none(ctx.w2end)
+    rec = {"states": states, "wave1_end": w1, "wave2_end": w2, "not_final": [a for a in arms if states[a]["state"] is None],
+           "wave2_done": bool(w2) and w2.startswith("WAVE2_DONE"),
+           "scored_not_accepted": [a for a in arms if (states[a]["has_scores"] or states[a]["state"] == "SCORED") and not states[a]["probe_accept"]]}
+    rec["open"] = not rec["not_final"] and rec["wave2_done"] and not rec["scored_not_accepted"]
+    inc = [a for a in arms if states[a]["probe_accept"]]
+    exc = {a: f"{states[a]['state'] or 'not final'}; {states[a]['detail']}" for a in arms if not states[a]["probe_accept"]}
+    return inc, exc, rec
+
+
+def open_or_stop(ctx, rec):
+    """Registration appendix R2-5 (b) the opening, (c) scored arms the probe did not accept: either stops the reading."""
+    if rec["not_final"] or not rec["wave2_done"]:
+        die(f"the {ctx.family} reading is not open (registration appendix R2-5b: every arm of the family final (SCORED / FAILED / "
+            f"SKIPPED) and WAVE2_END beginning with WAVE2_DONE; WAVE2_END = FAIL -> the main session rules): not final "
+            f"{rec['not_final']}; WAVE2_END {rec['wave2_end']!r}")
+    if rec["scored_not_accepted"]:
+        die(f"arms with scores that the probe did not accept: {rec['scored_not_accepted']} (registration appendix R2-5c: the reading "
+            f"stops; the main session rules)")
+
+
+def dry_arms(ctx):
+    """Dry run: every arm with a scores.parquet in DIR/scores is read (no opening, no probe)."""
     inc, exc = [], {}
     for arm in FAMILY[ctx.family]:
-        sdir = ctx.scores / arm
-        if not ctx.real:
-            if (sdir / "scores.parquet").is_file():
-                inc.append(arm)
-            else:
-                exc[arm] = "absent (dry)"
-            continue
-        pr = None
-        try:
-            pr = json.loads((sdir / "probe.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            pass
-        if (sdir / "provenance.json").is_file() and pr is not None and pr.get("accept") is True and pr.get("arm") == arm and not pr.get("smoke"):
+        if (ctx.scores / arm / "scores.parquet").is_file():
             inc.append(arm)
         else:
-            exc[arm] = ("probe refused / unreadable" if (sdir / "provenance.json").is_file() else "not scored") + f"; {arm_status(arm)}"
+            exc[arm] = "absent (dry)"
     return inc, exc
-
-
-def opening(ctx, exc):
-    """Registration appendix R: the family's reading opens when all its arms are in, both waves have ended, or at 12:00 AZ."""
-    ends = WAVE1_END.is_file() and WAVE2_END.is_file()
-    past = time.time() >= calendar.timegm(time.strptime(DEADLINE_UTC, "%Y-%m-%dT%H:%M:%SZ"))
-    rec = {"all_in": not exc, "both_waves_ended": ends, "past_deadline_12_00_AZ": past,
-           "wave1_end": WAVE1_END.read_text(encoding="utf-8").strip() if WAVE1_END.is_file() else None,
-           "wave2_end": WAVE2_END.read_text(encoding="utf-8").strip() if WAVE2_END.is_file() else None}
-    if ctx.real and not (rec["all_in"] or ends or past):
-        die(f"the {ctx.family} reading is not open yet (arms not in: {sorted(exc)}; WAVE1_END {rec['wave1_end']!r}, WAVE2_END "
-            f"{rec['wave2_end']!r}; deadline {DEADLINE_UTC})")
-    return rec
 
 
 def run_reading(ctx, res):
     fam = ctx.family
-    arms_inc, arms_exc = included_arms(ctx)
-    res["opening"] = opening(ctx, arms_exc)
+    if ctx.real:   # R2-5 b / c before anything is loaded
+        arms_inc, arms_exc, opening = family_states(ctx)
+        open_or_stop(ctx, opening)
+        res["opening"] = opening
+    else:
+        arms_inc, arms_exc = dry_arms(ctx)
+        res["opening"] = {"dry": "R2-5 b / c not applied (dry run)"}
     res["arms_read"], res["arms_not_read"] = arms_inc, arms_exc
     if not arms_inc:
         die(f"no {fam} arm to read")
@@ -708,8 +780,9 @@ def run_reading(ctx, res):
             f"{res['reader_checks']['NP']['L24'][0][0]:.10f}；fuse3_stored NP {res['reader_checks']['NP']['fuse3_stored'][0]:.10f}；"
             f"fuse3（L24）NP {res['reader_checks']['NP']['fuse3'][0][0]:.10f}；fwd_ll_stored = 存档逐位 "
             f"{res['reader_checks']['archive']['stored_equals_archive_bitwise']}",
-            f"读数开启：本族全部到齐 {res['opening']['all_in']}；两波结束标记 {res['opening']['both_waves_ended']}；已过 12:00 AZ "
-            f"{res['opening']['past_deadline_12_00_AZ']}",
+            ("读数开启（附录 R2-5 b / c）：本族臂终态 " + "、".join(f"{a} {s['state']}" for a, s in res["opening"]["states"].items())
+             + f"；WAVE2_END = {res['opening']['wave2_end']!r}；有分数而 probe 未接受的臂：无" if ctx.real
+             else "读数开启：空跑不查（附录 R2-5 b / c 只用于正式读数）"),
             f"读入臂 k = {k}：{'、'.join(arms_inc)}；z = Φ⁻¹(1 − .025 / {k}) = {z:.4f}"
             + ("；未读：" + "；".join(f"{a}（{r}）" for a, r in arms_exc.items()) if arms_exc else "")]
     if fam == "mlp" and not f0:
@@ -900,12 +973,23 @@ def main():
         X = Exam()
         X.set_l24g(Scores("L24 GNN", L24G).exam_ll(X.kE))
         res["reader_checks"] = X.known_numbers()
-        inc, exc = included_arms(ctx)
-        res["arms_in_now"], res["arms_not_in_now"] = inc, exc
+        if args.family == "mlp":   # R2-5a: the references' provenance, as the reading checks it (a problem here would stop it)
+            res["references"] = {}
+            for name in ("L24", "C8a", "C8b"):
+                rec, probs = ref_provenance(name, ctx.ref_mlp / name, RA / "runs" / f"{name}.rundir")
+                if probs:
+                    die("; ".join(probs))
+                res["references"][name] = rec
+        inc, exc, opening = family_states(ctx)   # R2-5 b / c reported, not enforced (the reading enforces them)
+        res["arms_in_now"], res["arms_not_in_now"], res["opening_now"] = inc, exc, opening
         print(json.dumps({k: v for k, v in res.items() if k != "pins"}, indent=1, ensure_ascii=False))
+        refs = "; references " + ", ".join(f"{n} best.pt {'present = provenance' if r['best_pt']['present'] else 'deleted by the main session (recorded)'}"
+                                          for n, r in res["references"].items()) if args.family == "mlp" else ""
         print(f"PREFLIGHT OK ({args.family}): known numbers reproduced; archive NP {res['reader_checks']['NP']['archive_rr'][0]:.10f}, L24 NP "
               f"{res['reader_checks']['NP']['L24'][0][0]:.10f}, fuse3_stored NP {res['reader_checks']['NP']['fuse3_stored'][0]:.10f}, "
-              f"fuse3 NP {res['reader_checks']['NP']['fuse3'][0][0]:.10f}; arms in now: {inc}")
+              f"fuse3 NP {res['reader_checks']['NP']['fuse3'][0][0]:.10f}{refs}; arms in now: {inc}; the reading would open now: "
+              f"{opening['open']} (not final {opening['not_final']}; WAVE2_END {opening['wave2_end']!r}; scored, not accepted "
+              f"{opening['scored_not_accepted']})")
         return
     run_reading(ctx, res)
 
