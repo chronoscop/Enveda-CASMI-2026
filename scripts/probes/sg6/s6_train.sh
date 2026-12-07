@@ -68,7 +68,7 @@ while [ $# -gt 0 ]; do
     --gnn) GNNA=${2:-}; shift 2 ;;
     --nets-recipe) NR=${2:-}; shift 2 ;;
     --check) MODE=check; shift ;;
-    *) echo "usage: s6_train.sh --mlp <arm|-> --gnn <arm|-> [--check]" >&2; exit 2 ;;
+    *) echo "usage: s6_train.sh --mlp <arm|-> --gnn <arm|-> [--nets-recipe R0..R5] [--check]" >&2; exit 2 ;;
   esac
 done
 case "$MLPA" in -|MS1|MB5|ML48|MD0|MC|MS2|MS3) ;; *) echo "--mlp: one of MS1 MB5 ML48 MD0 MC MS2 MS3 or -" >&2; exit 2 ;; esac
@@ -226,6 +226,7 @@ train_side() {
   # 2. GPU segment: path and residual runs
   for fam in $FAMS; do ok_json $S2/gates/res_$fam.json || need_gpu=1; done
   if [ $need_gpu = 1 ]; then
+    need_room "GPU segment (memory first, then the GPU)" $([ "$MLPA" != - ] && echo 40 || echo 20)
     acquire_gpu "S_g6 path / residual runs ($FAMS)"
     for fam in $FAMS; do
       arm=$(arm_of $fam); CV=$S2/cv/${fam}_$arm; MODELS=$(models_of $fam)
@@ -296,6 +297,7 @@ train_side() {
   log "TREES_DONE"
   # 5. networks
   if [ ! -f $NT/M2.done ] || [ ! -f $NT/C.done ]; then
+    need_room "nets (memory first, then the GPU)" 30
     acquire_gpu "S_g6 networks (M2, C; ~1.5 h)"
     for T in M2 C; do
       [ -f $NT/$T.done ] && { log "nets $T already done"; continue; }

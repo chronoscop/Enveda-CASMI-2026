@@ -68,6 +68,6 @@ e2f95d7d0d74bdf029403eb5e096f08e7444581fc078198a3caff38e1127f89d  /root/wt-sg6/s
 d149457ec1a899a91a2c38d5d8b71131e04f85c5ebfde0c902d4711c8d32648f  /root/wt-sg6/scripts/probes/sg6/s6_assemble.py
 d89af404cf7c9f157f4e12ce9900eae7a5cce5ed63ae3c3b8b31b70eb22cf09a  /root/wt-sg6/scripts/probes/sg6/s6_gate_res.py
 920742294f5c15b45d820b8966e3c0bb53bc0f045c9e062a6c3ff0790be95176  /root/wt-sg6/scripts/probes/sg6/s6_inputs.py
-fb9f3a524e1009500dd1e8a747f7dcec469638641b571d231e33e00a826b6e02  /root/wt-sg6/scripts/probes/sg6/s6_train.sh
+483ec0a982002ec87ba03a90387930a8d77033cb1ab76debca964bcb5a25e8bc  /root/wt-sg6/scripts/probes/sg6/s6_train.sh
 060c8b912b97ade2b95f88f3b9b20e6696480f4a6eac4042232f34e0884cb8eb  /root/wt-sg6/scripts/probes/sg6/train_nn_rankers_reg.py
 2830352ad6774aef00d9f0d4af7252359bed741db0e3564ddbe137bb308bfc87  /root/wt-sg6/scripts/probes/sg6/treepeak.py
