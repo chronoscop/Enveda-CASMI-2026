@@ -151,8 +151,14 @@ wait_room() {   # $1 what, $2 reserve GB, $3 1 = also total_rss < 80 GiB, $4 dea
   done
 }
 need_room() { wait_room "$1" $2 ${3:-0} $TRAIN_DEADLINE || tfail "time: $1 had not started by 12-08 08:00 AZ"; }
-acquire_gpu() {   # $1 what: the priority file (claimed when free), then the lock (blocking, 10-minute slices)
-  local n=0 u
+acquire_gpu() {   # $1 what: no S_g5 build running (its builds take the lock per network call), the priority file (claimed when free),
+  local n=0 u     # then the lock (blocking, 10-minute slices)
+  while sg5_build_on; do
+    [ $(now) -ge $TRAIN_DEADLINE ] && tfail "time: S_g5's build still on at 12-08 08:00 AZ ($1)"
+    [ $((n % 20)) -eq 0 ] && log "$1: waiting for S_g5's build to end before taking the GPU"
+    n=$((n + 1)); sleep 30
+  done
+  n=0
   until prio_claim "$1"; do
     [ $(now) -ge $TRAIN_DEADLINE ] && tfail "time: the priority file was not free by 12-08 08:00 AZ ($1)"
     [ $((n % 20)) -eq 0 ] && log "$1: waiting for the priority file ($(head -c 150 $PRIO 2> /dev/null))"

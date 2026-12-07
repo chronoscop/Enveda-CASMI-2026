@@ -69,4 +69,4 @@ b4cd9c12a399367bdc32ca3d345ff6f1de07badb3ed77bba6880a47631c0757a  /root/Enveda-C
 ad0dd919623a3ba4ac2a1f0f9385362c363271faf3513576ac0d728e56e9503e  /root/Enveda-CASMI-2026/runs/probes/gnnlong/5fold/s2/gates/b_f4.json
 59deb0f85f75b301780dfe6fb5ec14a3db62944352f4790cc5f02cd71767804c  /root/Enveda-CASMI-2026/runs/probes/gnnlong/5fold/s2/gates/r2.json
 31ccdd2e9065fd80f6c794e4f6c19ac8a2ecfe51af64d9a03a8883d2d6f73e2b  /root/Enveda-CASMI-2026/runs/probes/hot_c/hot_C_s0/weights.parquet
-0b781244f7f0a48e99e0d96a0b39fdb42e98f6e3a64d207591652761813a14b0  /root/wt-sg6/scripts/probes/sg6/s6_train.sh
+45aa8d0a1eefd879a5d4f60616a508e2e5b16b19f737d6878aa92a8d646c7671  /root/wt-sg6/scripts/probes/sg6/s6_train.sh
