@@ -31,7 +31,19 @@
 # (4.0), path MLP 40 (34.8) / GNN 20, residual 15 (MLP 11.6, GNN 5.6 with 4 workers), gates 6 (1.5), inputs 12 (9.9), trees 50 (smoke 46.6),
 # networks 30 (not measured here), build 40 (S_g5 ~37), build gates 10, dry run 8 (6.1) GB; CPU-run smokes), and, for trees and
 # builds, total_rss < 80 GiB (S_g5's rule); free disk >= 10 GB (+1 GB for the score runs). The S_g5 build (TREES_DONE without RANKS_*) is
-# waited for before any start. Deadlines: training starts 12-08 08:00 AZ (15:00Z); rank tables 12-08 16:00 AZ (23:00Z).
+# waited for before any start. Deadlines (appendix R7-3): every training-side step starts by 12-08 10:00 AZ (17:00Z); the build starts
+# (its first fold build) by 12-08 14:00 AZ (21:00Z); once it has started (s2/BUILD_STARTED) its later steps start by 12-08 18:00 AZ
+# (the reading deadline, 01:00Z).
+# Appendix D supplement 2 (registration appendix R7-3 = review runs/probes/sg6/review_build.md items 1-8):
+#  - every start first checks each replaced family's fresh-fold gate reading runs/probes/tune1206/stoploss_<family>.json (tune_final.sh's
+#    gate_problems: mode real, family, arm, new_model under folds/<arm>/, registration.strict, the pinned stoploss_tune.py 30580250...,
+#    line.pass and pass true); otherwise it refuses (TRAIN6_END "S6_TRAIN_FAIL gate: ...", or RANKS_FAIL once training is done)
+#  - an input table already in RAM with its recorded sha256 needs no room and meets no deadline (it is only re-checked)
+#  - the second build of a pair reserves 40 + max(0, 40 - the first build's process-tree RSS) GB, recomputed at every check
+#  - a priority file whose PID is not alive is stale: taken over (removed, logged), as t3lib.sh's take_stale_prio
+#  - before the build the 30 tree fold models and the 6 network runs must be in RAM (fold files, config / fits / weights / history);
+#    when not (RAM cleared), the training side is walked again (finished steps are skipped)
+#  - RANKS_DONE removes an earlier RANKS_FAIL
 #   cd /root/Enveda-CASMI-2026 && setsid nohup bash /root/wt-sg6/scripts/probes/sg6/s6_train.sh --mlp <arm|-> --gnn <arm|-> \
 #       >> runs/probes/sg6/s2/logs/train6.out 2>&1 < /dev/null &
 set -u
@@ -58,9 +70,13 @@ RES_LOW=runs/probes/c_strict/work/batch/res_low
 BASE=$(echo $SHM/inputs/base_f{0,1,2,3,4}/inputs.parquet | tr ' ' ',')
 CD=$(echo runs/repro_x17c/C_f{0,1,2,3,4}/inputs.parquet | tr ' ' ',')
 TREE_THREADS=27
-TRAIN_DEADLINE=$(date -u -d '2026-12-08T15:00:00Z' +%s)
-RANK_DEADLINE=$(date -u -d '2026-12-08T23:00:00Z' +%s)
+TRAIN_DEADLINE=$(date -u -d '2026-12-08T17:00:00Z' +%s)   # 12-08 10:00 AZ: every training-side step starts by then (appendix R7-3)
+RANK_DEADLINE=$(date -u -d '2026-12-08T21:00:00Z' +%s)    # 12-08 14:00 AZ: the build starts (its first fold build) by then (R7-3)
+RANKS_LIMIT=$(date -u -d '2026-12-09T01:00:00Z' +%s)      # 12-08 18:00 AZ (the reading deadline): the later steps of a started build
+BUILD_PEAK_GB=40                                           # a fold build's reserve (S_g5 ~37 GB)
 S5LOG=$R/runs/probes/ffadd/s2/logs/train2.log
+TUNE=$R/runs/probes/tune1206                               # the fresh-fold gate readings stoploss_<family>.json
+PIN_RD=305802504d5e04f01a21b665ac8d94665886c30cb01952096205764c6ab7bd6f   # stoploss_tune.py (registration appendix C, R6; = tune_final.sh)
 MLPA=""; GNNA=""; MODE=run; NR=R0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -113,6 +129,65 @@ sys.exit(0 if Q.appendix_d_pins(Q.HERE / "build_s6.py", Q.HERE / "read_s6.py", Q
 PYEOF
 }
 sg5_build_on() { [ -f $S5LOG ] && grep -q TREES_DONE $S5LOG && [ ! -f $R/runs/probes/ffadd/s2/RANKS_DONE ] && [ ! -f $R/runs/probes/ffadd/s2/RANKS_FAIL ]; }
+gate_problems() {   # review item 1 (appendix R7-3): each replaced family's fresh-fold gate reading = the formal reading of this very arm by
+  # the pinned reader, with pass true (tune_final.sh's gate_problems; here a reading must answer "ok", so a silent failure is a problem)
+  local p="" f a r
+  for f in $FAMS; do
+    a=$(arm_of $f)
+    r=$($PY -I -c '
+import json, sys
+path, fam, arm, rd = sys.argv[1:5]
+try:
+    d = json.load(open(path, encoding="utf-8"))
+    bad = [k for k, ok in (("mode", d.get("mode") == "real"), ("family", d.get("family") == fam), ("arm", d.get("arm") == arm),
+                           ("new_model", str(d.get("new_model", "")).startswith(f"folds/{arm}/")),
+                           ("strict", (d.get("registration") or {}).get("strict") is True), ("reader", d.get("reader_sha256") == rd),
+                           ("line", (d.get("line") or {}).get("pass") is True), ("pass", d.get("pass") is True)) if not ok]
+except (OSError, ValueError, AttributeError, TypeError) as e:
+    print(f"{fam}:no-readable-reading({path}: {type(e).__name__})"); sys.exit()
+print("%s:reading-%s-not-a-pass-of-%s(%s)" % (fam, path, arm, ",".join(bad)) if bad else "ok")
+' $TUNE/stoploss_$f.json $f $a $PIN_RD 2>&1 | tr '\n' ' ')
+    [ "$r" = "ok " ] || p="$p ${r:-$f:no-answer-from-the-check}"
+  done
+  echo "$p"
+}
+alive() { [ -n "${1:-}" ] && [ -e /proc/$1 ] && ! grep -q '^State:[[:space:]]*Z' /proc/$1/status 2> /dev/null; }
+prio_pid() { grep -oE 'PID [0-9]+' <<< "$1" | head -1 | awk '{print $2}'; }   # $1 the priority file's text -> its first "PID <n>"
+tree_rss_gb() {   # $1 PID: the summed RSS of the process and all its descendants, GB (1e9 bytes), rounded down
+  ps -e -o pid=,ppid=,rss= | awk -v root="$1" '{ par[$1] = $2; rs[$1] = $3 }
+    END { inset[root] = 1; grow = 1
+          while (grow) { grow = 0; for (x in par) if (!(x in inset) && (par[x] in inset)) { inset[x] = 1; grow = 1 } }
+          s = 0; for (x in inset) if (x in rs) s += rs[x]; printf "%d\n", s * 1024 / 1e9 }'
+}
+unpeaked_gb() {   # review item 3: $1 PID of the pair's first build (its build_one subshell) -> max(0, 40 - its tree RSS) while it is
+  alive "${1:-}" || { echo 0; return; }   # alive (the part of its peak it has not used yet), 0 once it has ended
+  local u=$(( BUILD_PEAK_GB - $(tree_rss_gb $1) ))
+  [ $u -gt 0 ] && echo $u || echo 0
+}
+BSTART=$S2/BUILD_STARTED
+rank_deadline() { if [ -f $BSTART ]; then echo $RANKS_LIMIT; else echo $RANK_DEADLINE; fi; }   # R7-3: 14:00 AZ until the build starts
+deadline_of() { if [ "$1" = train ]; then echo $TRAIN_DEADLINE; else rank_deadline; fi; }
+deadline_note() { if [ -f $BSTART ]; then echo "12-08 18:00 AZ, the build having started $(cut -c1-20 $BSTART)"; else echo "the build start deadline 12-08 14:00 AZ"; fi; }
+input_ok() {   # review item 2: fold $1's S_g6 table is in RAM and its sha256 = its passed record (s6_inputs.table_ok's test)
+  local t=$SHM/inputs/base_f$1/inputs.parquet r=$S2/gates/inputs6_f$1.json
+  [ -f $t ] && ok_json $r && [ "$(sha256sum $t | cut -d' ' -f1)" = "$($PY -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["table_sha256"])' $r 2> /dev/null)" ]
+}
+models_missing() {   # review item 5: what the builds and G-c6 read from RAM -- the 30 tree fold models (hot_{base,C}_s{0,1,2} x folds 0-4:
+  # fold_<k>.txt + oof_f<k>.npy; per run config.json, fits.json, weights.parquet) and the 6 network runs ({M2,C}_s{0,1,2}: fold_<k>.pt +
+  # oof_f<k>.npy for folds 0-4, config.json, history.json); prints the missing ones (nothing = all there)
+  local a s k f d T m=""
+  for a in base C; do for s in 0 1 2; do
+    d=$RK/hot_${a}_s$s
+    for f in config.json fits.json weights.parquet; do [ -f $d/$f ] || m="$m hot_${a}_s$s/$f"; done
+    for k in 0 1 2 3 4; do { [ -f $d/fold_$k.txt ] && [ -f $d/oof_f$k.npy ]; } || m="$m hot_${a}_s$s/fold$k"; done
+  done; done
+  for T in M2 C; do for s in 0 1 2; do
+    d=$NT/${T}_s$s
+    for f in config.json history.json; do [ -f $d/$f ] || m="$m ${T}_s$s/$f"; done
+    for k in 0 1 2 3 4; do { [ -f $d/fold_$k.pt ] && [ -f $d/oof_f$k.npy ]; } || m="$m ${T}_s$s/fold$k"; done
+  done; done
+  echo "$m"
+}
 
 if [ $MODE = check ]; then
   echo "arms: mlp=$MLPA gnn=$GNNA; families replaced:$FAMS; network recipe $NR ($NTRAINER $NARGS)"
@@ -137,21 +212,32 @@ PYEOF
   echo "trees: train_c_rankers.py --config hot --arm base|C --seed s --folds k --threads $TREE_THREADS --hot-runs $HOT --m1-run $M1 --base-dumps $BASE [--c-dumps $CD] --out-root $RK"
   echo "nets: $NTRAINER --table M2|C --seeds 0,1,2 --folds 0,1,2,3,4 $NARGS --hot-runs $HOT --m1-run $M1 --base-dumps $BASE --c-dumps $CD --check-weights runs/probes/hot_c/hot_C_s0/weights.parquet --out-root $NT"
   echo "state: $(ls $S2 2>/dev/null | tr '\n' ' ')"
-  exit 0
+  g=$(gate_problems); echo "fresh-fold gate readings ($TUNE/stoploss_<family>.json, reader ${PIN_RD:0:16}):${g:- pass for$(for f in $FAMS; do printf ' %s %s' $f $(arm_of $f); done)}"
+  m=$(models_missing); echo "RAM models: $([ -z "$m" ] && echo 'all 30 tree fold models and 6 network runs present' || echo "missing $(wc -w <<< "$m") of them")"
+  echo "deadlines: training steps start by 12-08 10:00 AZ; the build starts by 12-08 14:00 AZ, its later steps by 12-08 18:00 AZ"
+  [ -z "$g" ]; exit $?
 fi
 
 mkdir -p $L $S2/gates $S2/runs $RK $NT
 if [ -f $L/train6.pid ]; then o=$(cat $L/train6.pid); if [ "$o" != $$ ] && kill -0 $o 2> /dev/null && grep -q s6_train.sh /proc/$o/cmdline 2> /dev/null; then echo "driver $o alive" >&2; exit 1; fi; fi
 echo $$ > $L/train6.pid
-NRREC="{\"recipe\": \"$NR\", \"trainer\": \"$NTRAINER\", \"args\": \"$NARGS\"}"
-if [ -f $S2/nets_recipe.json ]; then
-  [ "$(cat $S2/nets_recipe.json)" = "$NRREC" ] || { echo "$S2/nets_recipe.json holds $(cat $S2/nets_recipe.json), this start gives $NRREC" >&2; exit 2; }
-else echo "$NRREC" > $S2/nets_recipe.json; fi
 END=$S2/TRAIN6_END
 PRIO_MINE=0
 HELD=0
 own_prio() { [ -f $PRIO ] && grep -q "^S_g6 driver PID $$ " $PRIO 2> /dev/null; }
-prio_claim() { ( set -o noclobber; echo "S_g6 driver PID $$ ($(date -u +%FT%TZ)): $1" > $PRIO ) 2> /dev/null && { PRIO_MINE=1; log "priority file claimed ($1)"; return 0; }; return 1; }
+prio_claim() { own_prio && { PRIO_MINE=1; return 0; }
+  ( set -o noclobber; echo "S_g6 driver PID $$ ($(date -u +%FT%TZ)): $1" > $PRIO ) 2> /dev/null && { PRIO_MINE=1; log "priority file claimed ($1)"; return 0; }; return 1; }
+take_stale_prio() {   # review item 4 (t3lib.sh's take_stale_prio): a priority file whose PID (its first "PID <n>") is not alive is stale:
+  local c p           # removed and logged -> 0; a file without a PID, or with a live one, is not touched -> 1
+  c=$(cat $PRIO 2> /dev/null) || return 1
+  p=$(prio_pid "$c")
+  [ -n "$p" ] || return 1
+  alive $p && return 1
+  [ "$(cat $PRIO 2> /dev/null)" = "$c" ] || return 1
+  rm -f $PRIO || return 1
+  log "stale priority file taken over (its PID $p is not alive; removed): $(head -c 200 <<< "$c")"
+  return 0
+}
 prio_drop() { if own_prio; then rm -f $PRIO; log "priority file removed"; fi; PRIO_MINE=0; }
 release_gpu() { if [ $HELD -eq 1 ]; then flock -u 9; exec 9>&-; HELD=0; log "GPU lock released"; fi; }
 cleanup() { release_gpu; prio_drop; }
@@ -159,34 +245,35 @@ trap cleanup EXIT
 trap 'log "driver got a signal; exiting (the EXIT trap releases the lock and removes our priority file)"; exit 143' TERM INT HUP
 tfail() { log "S6_TRAIN_FAIL $*"; echo "S6_TRAIN_FAIL $* ($(date -u +%FT%TZ))" > $END; cleanup; exit 1; }
 rfail() { log "RANKS_FAIL $*"; echo "RANKS_FAIL $* ($(date -u +%FT%TZ))" > $S2/RANKS_FAIL; cleanup; exit 1; }
-wait_room() {   # $1 what, $2 reserve GB, $3 1 = also total_rss < 80 GiB, $4 deadline (epoch); waits for memory, disk and S_g5's build
-  local n=0 r f
+wait_room() {   # $1 what, $2 reserve GB, $3 1 = also total_rss < 80 GiB, $4 deadline: train | rank (read at every check) [, $5 PID of
+  local n=0 r f res   # the pair's first build: + its unpeaked part, recomputed at every check]; waits for memory, disk and S_g5's build
   while true; do
-    [ $(now) -ge $4 ] && return 99
-    r=$(rss); f=$(free_disk)
-    if ! sg5_build_on && [ $(( $(mem_gb) + $2 )) -le $MEM_LIMIT_GB ] && [ "$f" -ge $DISK_MIN ] && { [ "$3" = 0 ] || [ "$r" -lt $RSS_MAX ]; }; then return 0; fi
-    [ $((n % 20)) -eq 0 ] && log "$1: waiting (reserve $2 GB; $(res_line); S_g5 build on: $(sg5_build_on && echo yes || echo no))"
+    [ $(now) -ge $(deadline_of $4) ] && return 99
+    r=$(rss); f=$(free_disk); res=$(( $2 + $(unpeaked_gb "${5:-}") ))
+    if ! sg5_build_on && [ $(( $(mem_gb) + res )) -le $MEM_LIMIT_GB ] && [ "$f" -ge $DISK_MIN ] && { [ "$3" = 0 ] || [ "$r" -lt $RSS_MAX ]; }; then return 0; fi
+    [ $((n % 20)) -eq 0 ] && log "$1: waiting (reserve $res GB$([ -n "${5:-}" ] && echo " = $2 + the unpeaked part of the first build (PID $5)"); $(res_line); S_g5 build on: $(sg5_build_on && echo yes || echo no))"
     n=$((n + 1)); sleep 30
   done
 }
-need_room() { wait_room "$1" $2 ${3:-0} $TRAIN_DEADLINE || tfail "time: $1 had not started by 12-08 08:00 AZ"; }
+need_room() { wait_room "$1" $2 ${3:-0} train || tfail "time: $1 had not started by 12-08 10:00 AZ"; }
 acquire_gpu() {   # $1 what: no S_g5 build running (its builds take the lock per network call), the priority file (claimed when free),
   local n=0 u     # then the lock (blocking, 10-minute slices)
   while sg5_build_on; do
-    [ $(now) -ge $TRAIN_DEADLINE ] && tfail "time: S_g5's build still on at 12-08 08:00 AZ ($1)"
+    [ $(now) -ge $TRAIN_DEADLINE ] && tfail "time: S_g5's build still on at 12-08 10:00 AZ ($1)"
     [ $((n % 20)) -eq 0 ] && log "$1: waiting for S_g5's build to end before taking the GPU"
     n=$((n + 1)); sleep 30
   done
   n=0
   until prio_claim "$1"; do
-    [ $(now) -ge $TRAIN_DEADLINE ] && tfail "time: the priority file was not free by 12-08 08:00 AZ ($1)"
+    take_stale_prio && continue
+    [ $(now) -ge $TRAIN_DEADLINE ] && tfail "time: the priority file was not free by 12-08 10:00 AZ ($1)"
     [ $((n % 20)) -eq 0 ] && log "$1: waiting for the priority file ($(head -c 150 $PRIO 2> /dev/null))"
     n=$((n + 1)); sleep 30
   done
   exec 9> $LOCK
   n=0
   until flock -w 600 9; do
-    [ $(now) -ge $TRAIN_DEADLINE ] && tfail "time: the GPU lock was not free by 12-08 08:00 AZ ($1)"
+    [ $(now) -ge $TRAIN_DEADLINE ] && tfail "time: the GPU lock was not free by 12-08 10:00 AZ ($1)"
     [ $((n % 3)) -eq 0 ] && log "$1: GPU lock busy (GPU in use $(gpu_used_mib) MiB)"
     n=$((n + 1))
   done
@@ -211,6 +298,16 @@ fcv() {   # $1 log name, then forward_cv_dev.py's arguments
 log "driver start PID $$; branch sg6 $(git -C $HERE rev-parse --short HEAD) (dirty tracked files: $(git -C $HERE status --porcelain --untracked-files=no | wc -l)); s6_train.sh $(sha256sum $0 | cut -c1-16); arms mlp=$MLPA gnn=$GNNA; network recipe $NR"
 pins_ok || tfail "pins6.sha256 / registration"
 log "pins ok ($(grep -c . $HERE/pins6.sha256) files); registration ok"
+g=$(gate_problems)
+if [ -n "$g" ]; then   # review item 1: refuse (nothing assembled, trained or built)
+  msg="gate (each replaced family's fresh-fold gate reading must be a pass of the given arm, appendix R7-3; nothing done):$g"
+  if [ -f $END ] && grep -q '^S6_TRAIN_DONE' $END; then rfail "$msg"; else tfail "$msg"; fi
+fi
+log "fresh-fold gate readings pass:$(for f in $FAMS; do printf ' %s %s (%s)' $f $(arm_of $f) $(sha256sum $TUNE/stoploss_$f.json | cut -c1-16); done)"
+NRREC="{\"recipe\": \"$NR\", \"trainer\": \"$NTRAINER\", \"args\": \"$NARGS\"}"
+if [ -f $S2/nets_recipe.json ]; then
+  [ "$(cat $S2/nets_recipe.json)" = "$NRREC" ] || { echo "$S2/nets_recipe.json holds $(cat $S2/nets_recipe.json), this start gives $NRREC" >&2; exit 2; }
+else echo "$NRREC" > $S2/nets_recipe.json; fi
 
 # ---- 1-5: training side
 train_side() {
@@ -270,7 +367,7 @@ train_side() {
   fi
   # 3. input tables
   for k in 0 1 2 3 4; do
-    need_room "input table fold $k" 12
+    input_ok $k || need_room "input table fold $k" 12     # review item 2: a table in RAM with its recorded sha256 needs no room
     $PY -I $HERE/s6_inputs.py $ARGS --fold $k >> $L/inputs.log 2>&1 || tfail "S_g6 input table of fold $k (logs/inputs.log)"
   done
   log "inputs: five S_g6 tables present and equal to their records ($(res_line))"
@@ -321,36 +418,48 @@ train_side() {
   fi
 }
 
-if [ ! -f $END ] || ! grep -q '^S6_TRAIN_DONE' $END; then
+miss=""
+if [ -f $END ] && grep -q '^S6_TRAIN_DONE' $END; then   # review item 5: the RAM models the builds read must all be there
+  miss=$(models_missing)
+  [ -z "$miss" ] || log "TRAIN6_END says done but RAM model files are missing ($(wc -w <<< "$miss"):$(cut -c1-300 <<< "$miss")); RAM cleared? the training side is walked again (finished steps are skipped; fold builds recorded so far: $(ls $S2/build/build_f*.json 2> /dev/null | xargs -r -n1 basename | tr '\n' ' '))"
+fi
+if [ ! -f $END ] || ! grep -q '^S6_TRAIN_DONE' $END || [ -n "$miss" ]; then
+  for T in M2 C; do   # a network table whose runs are incomplete is trained again (the trainer resumes finished folds)
+    if [ -f $NT/$T.done ] && grep -q " ${T}_s" <<< "$(models_missing)"; then rm -f $NT/$T.done; log "nets $T: files missing, $T.done removed"; fi
+  done
   rm -f $END
   train_side
   pins_ok || tfail "pins6.sha256 changed during training"
+  miss=$(models_missing)
+  [ -z "$miss" ] || tfail "the training side ended with RAM model files missing:$(cut -c1-300 <<< "$miss")"
   echo "S6_TRAIN_DONE $(date -u +%FT%TZ)" > $END
-  log "S6_TRAIN_DONE"
+  log "S6_TRAIN_DONE (30 tree fold models and 6 network runs in RAM)"
 fi
 
 # ---- 6. rank tables
 n=0
 until appendix_d_ok; do
-  [ $(now) -ge $RANK_DEADLINE ] && rfail "time: appendix D with the build / reader / g6c sha256 not found"
+  [ $(now) -ge $(rank_deadline) ] && rfail "time: appendix D with the build / reader / g6c sha256 not found ($(deadline_note))"
   [ $((n % 6)) -eq 0 ] && log "rank tables: waiting for appendix D (build_s6.py / read_s6.py / g6c.py sha256)"
   n=$((n + 1)); sleep 300
 done
 log "appendix D pins build_s6.py $(sha256sum $HERE/build_s6.py | cut -c1-16), read_s6.py $(sha256sum $HERE/read_s6.py | cut -c1-16), g6c.py $(sha256sum $HERE/g6c.py | cut -c1-16)"
 pins_ok || rfail "pins6.sha256 / registration before the build"
 for k in 0 1 2 3 4; do
-  wait_room "input table fold $k (build)" 12 0 $RANK_DEADLINE || rfail "time: input table fold $k before the build"
+  input_ok $k || wait_room "input table fold $k (build)" 12 0 rank || rfail "time: input table fold $k before the build ($(deadline_note))"
   $PY -I $HERE/s6_inputs.py $ARGS --fold $k >> $L/inputs.log 2>&1 || rfail "S_g6 input table of fold $k before the build"
 done
 n=0
 until prio_claim "S_g6 build (five folds, two at a time; networks take the GPU lock per call; ~3 h)"; do
-  [ $(now) -ge $RANK_DEADLINE ] && rfail "time: the priority file was not free for the build"
+  take_stale_prio && continue
+  [ $(now) -ge $(rank_deadline) ] && rfail "time: the priority file was not free for the build ($(deadline_note))"
   [ $((n % 20)) -eq 0 ] && log "build: waiting for the priority file ($(head -c 150 $PRIO 2> /dev/null))"
   n=$((n + 1)); sleep 30
 done
-build_one() {
+build_one() {   # $1 fold [, $2 PID of the pair's first build when this is the second: its unpeaked part is reserved too (item 3)]
   local k=$1
-  wait_room "fold $k build" 40 1 $RANK_DEADLINE || { log "fold $k: rank deadline before the build"; return 99; }
+  wait_room "fold $k build" $BUILD_PEAK_GB 1 rank "${2:-}" || { log "fold $k: not started before the deadline ($(deadline_note))"; return 99; }
+  [ -f $BSTART ] || echo "$(date -u +%FT%TZ) fold $k" > $BSTART
   log "fold $k: build start ($(res_line))"
   S6_BUILD_THREADS=12 $PY -I $HERE/build_s6.py $ARGS --stage build --fold $k >> $L/build_f$k.log 2>&1 < /dev/null
   local rc=$?
@@ -358,10 +467,11 @@ build_one() {
   return $rc
 }
 for pair in "0 1" "2 3" "4"; do
-  pids=""
+  pids=""; first=""
   for k in $pair; do
     if [ -f $S2/build/build_f$k.json ]; then log "fold $k built"; continue; fi
-    build_one $k &
+    build_one $k $first &
+    [ -n "$first" ] || first=$!
     pids="$pids $!"
     sleep 60
   done
@@ -369,19 +479,19 @@ for pair in "0 1" "2 3" "4"; do
   for p in $pids; do wait $p || bad=1; done
   [ $bad -eq 0 ] || rfail "a build of folds ($pair) failed (see logs/build_f*.log)"
 done
-wait_room "build gates" 10 0 $RANK_DEADLINE || rfail "time: build gates"
+wait_room "build gates" 10 0 rank || rfail "time: build gates ($(deadline_note))"
 $PY -I $HERE/build_s6.py $ARGS --stage gates >> $L/build_gates.log 2>&1 || rfail "build gates (logs/build_gates.log, gates/build_gates.json)"
 log "build gates passed"
 n=0
 until [ -f $R/runs/probes/ffadd/s2/RANKS_DONE ] && [ -f $R/runs/probes/ffadd/s2/read/read.json ]; do
-  [ $(now) -ge $RANK_DEADLINE ] && rfail "time: S_g5's RANKS_DONE / reading not present for the formal dry runs"
+  [ $(now) -ge $(rank_deadline) ] && rfail "time: S_g5's RANKS_DONE / reading not present for the formal dry runs ($(deadline_note))"
   [ $((n % 6)) -eq 0 ] && log "formal dry runs: waiting for S_g5's RANKS_DONE and its reading"
   n=$((n + 1)); sleep 300
 done
 for kind in sg s5; do
   src=build; [ $kind = s5 ] && src=s5
   rm -rf $S2/dry/$kind
-  wait_room "formal dry run $kind" 8 0 $RANK_DEADLINE || rfail "time: formal dry run $kind"
+  wait_room "formal dry run $kind" 8 0 rank || rfail "time: formal dry run $kind ($(deadline_note))"
   $PY -I $HERE/read_s6.py --tag s2 --make-dry $S2/dry/$kind/ranks --from $src >> $L/dry_formal.log 2>&1 \
     && $PY -I $HERE/read_s6.py --tag s2 --dry --kind $kind --ranks $S2/dry/$kind/ranks --out $S2/dry/$kind/out >> $L/dry_formal.log 2>&1 \
     || rfail "formal dry run $kind of the reader (logs/dry_formal.log)"
@@ -395,6 +505,7 @@ for d in $RK/hot_*_s* $NT/*_s*; do
   for f in config.json fits.json history.json weights.parquet; do [ -f $d/$f ] && cp -p $d/$f $t/; done
 done
 log "model records copied to s2/model_records ($(find $S2/model_records -type f | wc -l) files)"
+[ -f $S2/RANKS_FAIL ] && { log "an earlier RANKS_FAIL removed ($(head -c 200 $S2/RANKS_FAIL))"; rm -f $S2/RANKS_FAIL; }   # review item 6
 echo "RANKS_DONE $(date -u +%FT%TZ)" > $S2/RANKS_DONE
 log "RANKS_DONE"
 prio_drop

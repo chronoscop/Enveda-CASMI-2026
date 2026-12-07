@@ -17,12 +17,15 @@ Family sources (the arms are given at run time: --mlp ARM / --gnn ARM; one repla
   PROD       (mlp, equivalence gate) the production MLP five-fold archive runs/fwdcv_20261020T132042Z (fold k's rows) and its models
   L24        (gnn, equivalence gate) the L24 per-fold fwd_score_fold.py scores (fold 0 runs/probes/upstream_f0/gnnlong/scores/l24,
              folds 1-4 runs/fwdcv_gnnlong24_20261203/folds/f<k>) and the L24 fold models
+Appendix D supplement 2 (registration appendix R7-3; review items 1, 8): fresh_gate_problems (a replaced family's arm = its passing
+formal fresh-fold gate reading runs/probes/tune1206/stoploss_<family>.json by the pinned stoploss_tune.py, as tune_final.sh checks it);
+registration_ok checks a mismatch again 3 times, 60 s apart (retry_true).
 """
 import hashlib
 import json
-import os
 from pathlib import Path
 import sys
+import time
 
 sys.dont_write_bytecode = True
 ROOT = Path("/root/Enveda-CASMI-2026")
@@ -173,16 +176,62 @@ def prefix_sha256(path=REG, n=REG_PREFIX_BYTES):
         return hashlib.sha256(f.read(n)).hexdigest()
 
 
-def registration_ok():
-    """The frozen prefix is unchanged and registration.sha256's first line is the whole file's sha256."""
+REG_RETRIES, REG_RETRY_WAIT_S = 3, 60      # registration appendix R7-3 / review item 8: a mismatch is checked again 3 times, 60 s apart
+
+
+def retry_true(check, retries=REG_RETRIES, wait_s=REG_RETRY_WAIT_S):
+    """check() once, then (while it is not true) up to `retries` more times, `wait_s` seconds apart: the main session may be between
+    writing a registration file and its sha256 file (review item 8). An exception counts as not true (a half-written sha256 file)."""
+    for i in range(retries + 1):
+        try:
+            if check():
+                return True
+        except (OSError, ValueError, IndexError):
+            pass
+        if i < retries:
+            time.sleep(wait_s)
+    return False
+
+
+def registration_ok_once():
+    """The frozen prefix is unchanged and registration.sha256's first line is the whole file's sha256 (one look)."""
     first = REG_SHA_FILE.read_text().split("\n")[0].split()[0]
     return prefix_sha256() == REG_PREFIX_SHA and sha256(REG) == first
 
 
+def registration_ok():
+    """registration_ok_once(), checked again up to 3 times 60 s apart while it fails (review item 8, appendix R7-3)."""
+    return retry_true(registration_ok_once)
+
+
 def appendix_d_pins(*files):
     """registration.md carries appendix D (this pipeline) and the sha256 of each file, and its sha256 file matches."""
+    if not registration_ok():
+        return False
     text = REG.read_text()
-    return registration_ok() and "## 附录 D" in text and all(sha256(f) in text for f in files)
+    return "## 附录 D" in text and all(sha256(f) in text for f in files)
+
+
+# ---- the fresh-fold gate (registration section 2 / appendix C; appendix R7-3, review item 1): a replaced family's arm must be the arm
+#      of that family's formal fresh-fold gate reading, read by the pinned reader, with pass true (tune_final.sh's gate_problems)
+FRESH_GATE_DIR = T                                  # runs/probes/tune1206/stoploss_<family>.json (stoploss_tune.py's formal readings)
+FRESH_GATE_READER_SHA = "305802504d5e04f01a21b665ac8d94665886c30cb01952096205764c6ab7bd6f"   # stoploss_tune.py (appendix C, R6)
+
+
+def fresh_gate_problems(fam, arm):
+    """[] when FRESH_GATE_DIR/stoploss_<fam>.json is the formal reading of this very arm (mode "real", family, arm, new_model under
+    folds/<arm>/, strict registration check, the pinned reader's sha256) with line.pass and pass true; else the failing fields (only
+    these fields are read)."""
+    path = FRESH_GATE_DIR / f"stoploss_{fam}.json"
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+        return [k for k, ok in (("mode", d.get("mode") == "real"), ("family", d.get("family") == fam), ("arm", d.get("arm") == arm),
+                                ("new_model", str(d.get("new_model", "")).startswith(f"folds/{arm}/")),
+                                ("strict", (d.get("registration") or {}).get("strict") is True),
+                                ("reader", d.get("reader_sha256") == FRESH_GATE_READER_SHA),
+                                ("line", (d.get("line") or {}).get("pass") is True), ("pass", d.get("pass") is True)) if not ok]
+    except (OSError, ValueError, AttributeError, TypeError) as e:
+        return [f"no readable reading ({path}: {type(e).__name__})"]
 
 
 # ---- run contexts: the real S_g6 run (tag s2), the equivalence gate (tag equiv), smokes (tag smoke_*)

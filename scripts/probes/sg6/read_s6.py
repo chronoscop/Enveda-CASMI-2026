@@ -18,17 +18,22 @@ lower = point - z sqrt(se_boot^2 + sigma^2). Tables and splice:
 D6 = HM[S_g6 - S_g]; L1 = folds 1-4, L2 = five folds. Lines (= S_g5's, GNN768-ADD section 2): (1) D6(L1) lower (z 1.96) > 0 and D6(L2)
 >= +.0036; (2) D6(L1)'s dm half and cold half >= 0; (3) D6 on L1 without any one of folds 1-4 > 0; (4) E_pc u E_B raw mean(S_g6 - S_g)
 >= 0; (5) M5L's M4 guards (L2 points) against S_g; (6) cv world model (S_g6, B') vs (S_g, B'): dE[max] >= 0.
-Only one goes live (section 3): S_g5 and S_g6 both pass -> S_g6 iff HM[S_g6 - S_g5](L2) point >= 0 and E_pc u E_B raw S_g6 - S_g5 point
->= 0, else S_g5; only one passes -> it; neither -> (S_g, B'). S_g5's pass = its read.json decision.pass_all.
+Only one goes live (section 3 and appendix R7-1): S_g5 and S_g6 both pass -> S_g6 iff HM[S_g6 - S_g5](L2) point >= 0, HM[S_g6 - S_g5]
+(L1, folds 1-4) point >= 0 and E_pc u E_B raw S_g6 - S_g5 point >= 0 (all three; read.json / read.md give each value and its verdict),
+else S_g5; only one passes -> it; neither -> (S_g, B'). S_g5's pass = its read.json decision.pass_all.
 Report only: HM[S_g6 - S_g5] (L1, L2, per fold, E cells, M4 list), J = HM[S_g6 - A'_P], per fold, single seeds, NPtims panels, E cells,
 D6(L2) z 2.24, old dpm, alias off, kappa C_strict, A_S6u, ungated, HM[S_g6 - S_g4] (L1, L2).
 Built-in reference checks (every mode, before any D6 number): D4 = HM[S_g4 - S_g] reproduces GNN768-ADD's read.json (read_s5's check);
 D5 = HM[S_g5 - S_g] reproduces S_g5's read.json (real S_g5) or, for a stand-in S_g5 := S_g4 (dry runs before S_g5's reading), GNN768-ADD's;
 both within 1e-12.
-Refuses (real run): read.json or read.md exists; the frozen prefix / sha256 file mismatch; registration.md does not carry appendix D with
-this reader's, build_s6.py's and g6c.py's sha256; an archived table or read.json changed; a gate record is not pass (inputs6 x5, the
-assembled runs, path / residual gates of each replaced family, build_gates.json, both formal dry runs by this reader); the build tables
-differ from their records or their S_g columns from S_g's archive; S_g5 not real / not read / not reproduced.
+Refuses (real run): read.json, read.md or read.started exists; the frozen prefix / sha256 file mismatch (checked again 3 times, 60 s
+apart); registration.md does not carry appendix D with this reader's, build_s6.py's and g6c.py's sha256; an archived table or read.json
+changed; a gate record is not pass (inputs6 x5, the assembled runs, path / residual gates of each replaced family, build_gates.json, both
+formal dry runs by this reader, and - appendix R7-3, review item 1 - each replaced family's fresh-fold gate reading
+runs/probes/tune1206/stoploss_<family>.json: mode real, that family, this arm, new_model under folds/<arm>/, strict registration
+check, the pinned stoploss_tune.py 30580250..., line.pass and pass true); the build tables differ from their records or their S_g columns
+from S_g's archive; S_g5 not real / not read / not reproduced. After every check (the built-in and reference checks included) and
+before any S_g6 statistic the reading creates <run>/read/read.started exclusively (O_EXCL; review item 7): a second run refuses.
 Dry runs (the tables of S_g6 made by --make-dry):
   --kind sg (S_g6 := S_g; from S_g's archive or the build's S_g columns): every D6-type number exactly 0; J (= HM[S_g - A'_P]) = S_g's
             read.json; HM[S_g6 - S_g5] = -D5 and HM[S_g6 - S_g4] = -D4 against their references
@@ -42,6 +47,7 @@ Dry runs (the tables of S_g6 made by --make-dry):
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 import time
@@ -124,7 +130,7 @@ def s5_reading():
     rs = r.get("reader_sha256") or ""
     rec = {"present": True, "path": str(p), "sha256": SR.sha256(p), "dry": r.get("dry"), "reader_sha256": rs,
            "reader_is_pinned_read_s5": rs == Q.S5_PINS["read_s5.py"], "reader_in_ffadd_registration": bool(len(rs) == 64 and rs in reg_text),
-           "ffadd_registration_ok": bool(Q.G5.registration_ok()), "pass_all": (r.get("decision") or {}).get("pass_all")}
+           "ffadd_registration_ok": bool(Q.retry_true(Q.G5.registration_ok)), "pass_all": (r.get("decision") or {}).get("pass_all")}
     rec["ok"] = bool(rec["dry"] is False and rec["reader_in_ffadd_registration"] and rec["ffadd_registration_ok"]
                      and isinstance(rec["pass_all"], bool))
     return rec
@@ -299,15 +305,28 @@ def reference_check(R, s5src, s5read):
     return rec, d4, mine5
 
 
-def registration_check():
+def registration_check_once():
     text = Q.REG.read_text()
     me, bld, g6 = Q.sha256(__file__), Q.sha256(Q.HERE / "build_s6.py"), Q.sha256(Q.HERE / "g6c.py")
+    lines = Q.REG_SHA_FILE.read_text().split("\n")
     rec = {"frozen_prefix_sha256": Q.prefix_sha256(), "file_sha256": Q.sha256(Q.REG),
-           "sha256_file_first_line": Q.REG_SHA_FILE.read_text().split("\n")[0].split()[0], "appendix_D": "## 附录 D" in text,
+           "sha256_file_first_line": (lines[0].split() or [""])[0], "appendix_D": "## 附录 D" in text,
            "reader_sha256": me, "reader_in_registration": me in text, "build_s6_sha256": bld, "build_s6_in_registration": bld in text,
            "g6c_sha256": g6, "g6c_in_registration": g6 in text}
     rec["pass"] = bool(rec["frozen_prefix_sha256"] == Q.REG_PREFIX_SHA and rec["file_sha256"] == rec["sha256_file_first_line"]
                        and rec["appendix_D"] and rec["reader_in_registration"] and rec["build_s6_in_registration"] and rec["g6c_in_registration"])
+    return rec
+
+
+def registration_check():
+    """registration_check_once(); while the frozen prefix or the sha256 file does not match (the main session may be between writing
+    registration.md and its sha256 file), checked again up to 3 times, 60 s apart (review item 8)."""
+    for i in range(Q.REG_RETRIES + 1):
+        rec = registration_check_once()
+        if (rec["frozen_prefix_sha256"] == Q.REG_PREFIX_SHA and rec["file_sha256"] == rec["sha256_file_first_line"]) or i == Q.REG_RETRIES:
+            break
+        time.sleep(Q.REG_RETRY_WAIT_S)
+    rec["looks"] = i + 1
     return rec
 
 
@@ -338,10 +357,56 @@ def gate_records(ctx, ranks_dir):
                      "made_from": md.get("from") == (str(ctx.build) if kind == "sg" else str(Q.S5_BUILD)),
                      "s5_real": (d.get("s5_source") or {}).get("kind") == "real"}
     rec["formal dry runs"] = dry
+    fresh = {}
+    for f in ctx.replaced():           # appendix R7-3, review item 1: the replaced family's arm passed the fresh-fold gate
+        p = Q.FRESH_GATE_DIR / f"stoploss_{f}.json"
+        fresh[f] = {"arm": ctx.arms[f], "reading": str(p), "reading_sha256": Q.sha256(p) if p.is_file() else None,
+                    "problems": Q.fresh_gate_problems(f, ctx.arms[f])}
+        fresh[f]["pass"] = not fresh[f]["problems"]
+    rec["fresh-fold gate"] = fresh
     rec["pass"] = bool(all(rec["inputs6"]) and all(rec["assembled"].values()) and all(rec["path"].values()) and all(rec["residual"].values())
                        and rec["hot85_views_unchanged"] and b.get("pass") is True and b.get("arms") == ctx.arms and tables_ok
-                       and all(all(v.values()) for v in dry.values()))
+                       and all(all(v.values()) for v in dry.values()) and bool(fresh) and all(v["pass"] for v in fresh.values()))
     return rec
+
+
+ONLY_ONE = ("HM[S_g6 - S_g5](L2) point >= 0", "HM[S_g6 - S_g5](L1, folds 1-4) point >= 0", "E_pc u E_B raw S_g6 - S_g5 point >= 0")
+
+
+def only_one(s6_pass, s5_pass, d65_l2, d65_l1, d65_epb):
+    """Registration section 3 with appendix R7-1: S_g5 and S_g6 both pass -> S_g6 iff all three point estimates are >= 0 (L2, L1 = folds
+    1-4, E_pc u E_B raw), else S_g5; only one passes -> it; neither -> (S_g, B'); S_g5's pass unknown (None: dry runs) -> no choice.
+    Returns the rule's record: each condition's value and verdict, the passes and the choice."""
+    cond = {n: {"value": float(v), "pass": bool(v >= 0)} for n, v in zip(ONLY_ONE, (d65_l2, d65_l1, d65_epb))}
+    all3 = all(c["pass"] for c in cond.values())
+    if s5_pass is None:
+        choice = "S_g5 的读数不在（空跑）：不判"
+    elif s6_pass and s5_pass:
+        choice = "S_g6" if all3 else "S_g5"
+    elif s6_pass:
+        choice = "S_g6"
+    elif s5_pass:
+        choice = "S_g5"
+    else:
+        choice = "(S_g, B′) 维持"
+    rec = {n: c["pass"] for n, c in cond.items()}
+    rec.update({"conditions (S_g6 replaces S_g5 only when all three hold; appendix R7-1)": cond, "all three hold": bool(all3),
+                "S_g6 passes section 3's lines": bool(s6_pass), "S_g5 passed its reading": s5_pass, "choice": choice})
+    return rec
+
+
+def claim_started(od):
+    """review item 7: the reading's exclusive start marker <od>/read.started (O_CREAT | O_EXCL), made after every check and before any
+    S_g6 statistic; it exists already -> refuse (the reading runs once, even when a run died before writing read.json)."""
+    od.mkdir(parents=True, exist_ok=True)
+    p = od / "read.started"
+    try:
+        fd = os.open(p, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        raise SystemExit(f"{p} exists: the reading has been started once already (a second run refuses)")
+    os.write(fd, f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} pid {os.getpid()} reader {Q.sha256(__file__)}\n".encode())
+    os.close(fd)
+    return p
 
 
 def make_dry(src, out_dir, s5_dir, build_dir):
@@ -467,6 +532,8 @@ def main():
             raise SystemExit("the reading reads <s2>/build and S_g5's build, and writes <s2>/read")
         if (od / "read.json").exists() or (od / "read.md").exists():
             raise SystemExit(f"{od / 'read.json'} exists: the reading runs once")
+        if (od / "read.started").exists():
+            raise SystemExit(f"{od / 'read.started'} exists: the reading has been started once already (a second run refuses)")
     else:
         md = json.loads((ranks / "make_dry.json").read_text())
         if md.get("kind") != args.kind:
@@ -509,6 +576,9 @@ def main():
         f"{refc['D5'].get('max_abs_diff', float('nan')):.3g})")
     if not refc["pass"]:
         raise SystemExit(f"the reference check failed: {json.dumps(SR.strip(refc), default=str)[:2000]}; no reading is produced")
+    started = None if args.dry else claim_started(od)     # every check done; no S_g6 statistic yet
+    if started is not None:
+        log(f"every check passed; {started} created (the reading starts now, once)")
     out = {"registration": regc, "reader_sha256": Q.sha256(__file__), "read_s5_sha256 (pinned copy, imported)": Q.sha256(RS5_PATH),
            "s2_read_sha256 (pinned)": Q.sha256(SR.__file__), "g6c_sha256": Q.sha256(Q.HERE / "g6c.py"), "trr_common_sha256": R.trr_sha256,
            "arms": ctx.arms, "dry": bool(args.dry), "dry_kind": args.kind if args.dry else None, "ranks_dir": str(ranks), "s5_dir": str(args.s5_dir),
@@ -552,19 +622,11 @@ def main():
            "guards (M4 list)": SR.guards_m4(R, D65, SEEN_SPECS["D65"])}
     rep["HM[S_g6 - S_g5] (report; the only-one rule)"] = d65
     s5_pass = s5read.get("pass_all") if s5src["kind"] == "real" else None
-    one = {"HM[S_g6 - S_g5](L2) point >= 0": bool(d65["L2"]["point"] >= 0), "E_pc u E_B raw S_g6 - S_g5 point >= 0": bool(d65["E cells raw"][EPB][0] >= 0),
-           "S_g6 passes section 3's lines": bool(s6_pass), "S_g5 passed its reading": s5_pass}
-    if s5_pass is None:
-        choice = "S_g5 的读数不在（空跑）：不判"
-    elif s6_pass and s5_pass:
-        choice = ("S_g6" if one["HM[S_g6 - S_g5](L2) point >= 0"] and one["E_pc u E_B raw S_g6 - S_g5 point >= 0"] else "S_g5")
-    elif s6_pass:
-        choice = "S_g6"
-    elif s5_pass:
-        choice = "S_g5"
-    else:
-        choice = "(S_g, B′) 维持"
-    one["choice"] = choice
+    one = only_one(s6_pass, s5_pass, d65["L2"]["point"], d65["L1"]["point"], d65["E cells raw"][EPB][0])
+    choice = one["choice"]
+    log("only-one conditions (appendix R7-1; S_g6 replaces S_g5 only when all three hold): " + "; ".join(
+        f"{n}: {c['value']:+.6f} -> {'holds' if c['pass'] else 'fails'}"
+        for n, c in one["conditions (S_g6 replaces S_g5 only when all three hold; appendix R7-1)"].items()))
     verdict = (f"第 3 节线全过（S_g6）；只上线一个 → {choice}" if s6_pass else
                "S_g6 有线不过（" + "；".join(k for k, v in lines.items() if not v["pass"]) + f"）；只上线一个 → {choice}")
     out["decision"] = {"lines": lines, "pass_all": bool(s6_pass), "only_one_rule": one, "verdict": verdict}
@@ -668,10 +730,14 @@ def main():
           "- M4 护栏（对 S_g，L2 点）：" + "；".join(f"{k} {fmt(v['P'][0])}（线 {v['P_line']:+.3f}，{'过' if v['pass'] else '不过'}）" for k, v in g6.items()),
           f"- cv 世界模型 (S_g6, B′) 对 (S_g, B′)：ΔE[max] {fmt(wc['d'])}（均值项 {fmt(wc['mean_term'])}）", ""]
     md += [f"- {k}：{'过' if v['pass'] else '不过'}" for k, v in lines.items()]
-    md += ["", "## 只上线一个", "",
-           f"- HM[S_g6 − S_g5]：L1 {fmt(d65['L1']['point'])}，L2 {fmt(d65['L2']['point'])}（{'≥' if one['HM[S_g6 - S_g5](L2) point >= 0'] else '<'} 0）；"
-           f"{EPB} raw {ci(d65['E cells raw'][EPB])}（{'≥' if one['E_pc u E_B raw S_g6 - S_g5 point >= 0'] else '<'} 0）",
-           f"- S_g5 的读数过线：{s5_pass}；S_g6 过线：{s6_pass} → **{choice}**", "", f"**判定：{verdict}**", "", "## 只报告", "",
+    oc = one["conditions (S_g6 replaces S_g5 only when all three hold; appendix R7-1)"]
+    c1, c2, c3 = (oc[n] for n in ONLY_ONE)
+    md += ["", "## 只上线一个（第 3 节 + 附录 R7-1：两者都过线时，S_g6 取代 S_g5 须下面三条都成立）", "",
+           f"- 条件 1 HM[S_g6 − S_g5](L2，五折) 点估计 {fmt(c1['value'])}（下界 {fmt(d65['L2']['lower'])}）{'≥' if c1['pass'] else '<'} 0 → {'成立' if c1['pass'] else '不成立'}",
+           f"- 条件 2 HM[S_g6 − S_g5](L1，第 1–4 折) 点估计 {fmt(c2['value'])}（下界 {fmt(d65['L1']['lower'])}）{'≥' if c2['pass'] else '<'} 0 → "
+           f"{'成立' if c2['pass'] else '不成立'}（附录 R7-1 新增）",
+           f"- 条件 3 {EPB} raw S_g6 − S_g5 点估计 {ci(d65['E cells raw'][EPB])} {'≥' if c3['pass'] else '<'} 0 → {'成立' if c3['pass'] else '不成立'}",
+           f"- 三条都成立：{one['all three hold']}；S_g5 的读数过线：{s5_pass}；S_g6 过线：{s6_pass} → **{choice}**", "", f"**判定：{verdict}**", "", "## 只报告", "",
            f"- J = HM[S_g6 − A′_P]：L1 {fmt(q['J L1']['point'])}，L2 {fmt(q['J L2']['point'])}",
            "- D6 逐折：" + "，".join(f"{f}: {fmt(v)}" for f, v in rep["D per fold"].items()),
            "- HM[S_g6 − S_g5] 逐折：" + "，".join(f"{f}: {fmt(v)}" for f, v in d65["per fold"].items()),

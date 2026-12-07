@@ -63,11 +63,11 @@ d997a0b44347260990da5ea0a8798f2aeefa0eb1f45ff8b9baac15715b84b6a5  /root/wt-sg6/s
 4e3b5e337a0a3f2976247970b76798fcda6705a0787084ba9e7d086788904318  /root/wt-sg6/scripts/probes/ffadd/s2_inputs5.py
 c8ee2b88997d87baa1de3957f2a81d36a06502564c51978f51c3edb1f8ebaef0  /root/wt-sg6/scripts/probes/sg6/build_s6.py
 2532b8360ab8f9896037ef4f2cade067cdca6b3948088a22d56d37bef796b0b8  /root/wt-sg6/scripts/probes/sg6/forward_cv_dev.py
-e2f95d7d0d74bdf029403eb5e096f08e7444581fc078198a3caff38e1127f89d  /root/wt-sg6/scripts/probes/sg6/g6c.py
-7e63ee3bec6bdd26cfd296088eb746c966b1a3b4863da53abd48b939528ba232  /root/wt-sg6/scripts/probes/sg6/read_s6.py
+26e76f5f1ec4b01a2c590009b4439b9dba51063fafbd1026228d7f6bf887dcba  /root/wt-sg6/scripts/probes/sg6/g6c.py
+4cb8bd994ba642ab0fcb3ed045b4a15f2052cc10e59eea6d63e822c19dd84310  /root/wt-sg6/scripts/probes/sg6/read_s6.py
 334e07db8cf3b3975893d03a1e00af4e2a25769d3eb8388bd136ad5b1034322b  /root/wt-sg6/scripts/probes/sg6/s6_assemble.py
 d89af404cf7c9f157f4e12ce9900eae7a5cce5ed63ae3c3b8b31b70eb22cf09a  /root/wt-sg6/scripts/probes/sg6/s6_gate_res.py
 920742294f5c15b45d820b8966e3c0bb53bc0f045c9e062a6c3ff0790be95176  /root/wt-sg6/scripts/probes/sg6/s6_inputs.py
-722c75115b63d4ad76e6a493689cd89852f9a641de88396a9139c045caf68994  /root/wt-sg6/scripts/probes/sg6/s6_train.sh
+6f93f7925be3c2da95f081f8a61691025274e9a125ae288972a5f17531e2e6a3  /root/wt-sg6/scripts/probes/sg6/s6_train.sh
 060c8b912b97ade2b95f88f3b9b20e6696480f4a6eac4042232f34e0884cb8eb  /root/wt-sg6/scripts/probes/sg6/train_nn_rankers_reg.py
 2830352ad6774aef00d9f0d4af7252359bed741db0e3564ddbe137bb308bfc87  /root/wt-sg6/scripts/probes/sg6/treepeak.py
