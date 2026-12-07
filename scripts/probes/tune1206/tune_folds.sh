@@ -12,14 +12,20 @@
 # into folds/<arm>/f<k>/ {scores.parquet, config.json, provenance.json (tune_ckpt), run_check.json} -> stoploss_tune.py --probe
 # (structural: provenance, configs, history, rows = the baseline archive's fold-k rows, non-finite positions) -> the run's best.pt /
 # ema.pt deleted after ACCEPT (deletions.log; the scored weights stay in w/f<k>).
-# Order and concurrency (measured needs: MLP training 16 GB host / 7,000 MiB GPU, GNN training 20 GB / 11,775 MiB, MLP scoring 54 GB,
-# GNN scoring 24 GB, scoring >= 4,000 MiB; disk floor 10 GB + reservations MLP 2.4 / GNN 2.3 / GC2 2.7 GB, scoring 0.5): at most two
-# trainings at once (at most one GNN, at most two MLP; the GNN chain first in the queue), scorings one at a time; a process starts
-# only when cgroup total_rss + total_shmem + its need <= 115 GB, the disk and the free GPU memory allow.
-# GPU: no GPU before NNRREG is over (runs/probes/nnrreg/DRIVER_END, or its driver 2956626 gone) or 12-07 14:00 AZ, whichever first; the
-# S_g5 build (TREES_DONE, no RANKS_*) starts nothing new; then the priority file is claimed atomically when absent ("TUNE1206F PID
-# <pid> ..."; a foreign one = wait; the EXIT trap removes it only while ours) and /tmp/casmi_gpu.lock taken (flock); with no own process
-# for 15 min both are released and queued for again.
+# Order and concurrency (measured needs: MLP training 16 GB host / 7,000 MiB GPU, GNN training 20 GB / 11,775 MiB, MLP scoring 54 GB /
+# 4,000 MiB, GNN scoring 24 GB / 7,600 MiB; disk floor 10 GB + reservations MLP 2.4 / GNN 2.3 / GC2 2.7 GB, scoring 0.5): at most two
+# trainings at once (at most one GNN, at most two MLP; the GNN chain first in the queue, but the MLP folds first when MLP-star is ML48
+# or MB5, the longest folds: appendix R5-3), scorings one at a time, and a round that starts a scoring starts no training; a process
+# starts only when cgroup total_rss + total_shmem + the not-yet-used reservations of own processes before their peak + its need <= 115
+# GB, the disk (minus running reservations) and the free GPU memory (minus the before-peak GPU reservations) allow (appendix C
+# supplement 1). A failed scoring is run once more. A FAILED job's run checkpoints are deleted when the disk is below the floor + the
+# largest reservation.
+# GPU: the lock file is not opened before 12-07 09:00 AZ (R5-3); no GPU while NNRREG runs (no runs/probes/nnrreg/DRIVER_END and a live
+# process whose command line contains /scripts/probes/nnrreg/nr_driver.sh) before 12-07 14:00 AZ; the S_g5 build (TREES_DONE, no
+# RANKS_*) starts nothing new; then, only once a job has room, the priority file is claimed atomically when absent ("TUNE1206F PID
+# <pid> ..."; a foreign one = wait, unless its PID is dead = stale: taken over and logged; the EXIT trap removes it only while ours)
+# and /tmp/casmi_gpu.lock taken (flock); with no own process for 15 min both are released and queued for again only when a job has
+# room.
 # Re-runnable: status words in folds/<arm>/status/f<k> (PENDING TRAINING TRAINED SCORING DONE FAILED); a finished training is not
 # repeated, an interrupted non-EMA run resumes (--resume), an interrupted EMA run is retrained from scratch; a process of an earlier
 # driver still running is waited for. End markers: folds/<arm>/END "DONE <UTC> f1-f4 probe ACCEPT" / "FAIL <UTC> ..." and
@@ -32,12 +38,12 @@
 #                                                       # time, scored with --max-queries 20 / --sample-bases 20; no NNRREG gate;
 #                                                       # output runs/probes/tune1206/folds_smoke/
 set -u
-LIB=/root/wt-tune3/scripts/probes/tune1206/t3lib.sh; PIN_LIB=ae04b2a7f5ccbfcdff500240ab9ece266d6ea1079667dbb781fb633ff08834a2
+LIB=/root/wt-tune3/scripts/probes/tune1206/t3lib.sh; PIN_LIB=704b18cb073bc8eed684bedd3f420e80f0329639a3de92c072ff0025fe000b36
 [ "$(sha256sum $LIB | cut -d' ' -f1)" = "$PIN_LIB" ] || { echo "t3lib.sh is not the pinned $PIN_LIB" >&2; exit 2; }
 DRV_NAME=tune_folds.sh
 . $LIB
-PIN_CHK=e604e73dbff550601199cdb7faea4dc36f07c6dff7eaf336ea430c3d2b34f78f
-PIN_RD=eee9ca3ef7c47595763f76538794ff27677677296956c7fbfb82179e92d23232
+PIN_CHK=10b53898803b305ec25332a7138aacd1426564cffef1d3defad3305200f748bc
+PIN_RD=305802504d5e04f01a21b665ac8d94665886c30cb01952096205764c6ab7bd6f
 MLPA=""; GNNA=""; MODE=run; SFOLD=1
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -62,9 +68,12 @@ if [ $MODE = smoke ]; then
   EXTRA_TRAIN_mlp="--max-steps 200"; EXTRA_TRAIN_gnn="--max-steps 300"; EXTRA_SCORE_MLP="--max-queries 20"; EXTRA_SCORE_GNN="--sample-bases 20"
   CHECK_FLAGS="--smoke"; PROBE_FLAGS="--smoke"; MAX_TRAIN=1; MAX_MLP=1; SERIAL=1
 fi
-JOBS=""
+JOBS=""; GJOBS=""; MJOBS=""
 if [ $SMOKE = 1 ]; then [ -n "$MLPA" ] && JOBS="$MLPA:$SFOLD"; [ -n "$GNNA" ] && JOBS="$JOBS $GNNA:$SFOLD"
-else [ -n "$GNNA" ] && for k in $FOLDS; do JOBS="$JOBS $GNNA:$k"; done; [ -n "$MLPA" ] && for k in $FOLDS; do JOBS="$JOBS $MLPA:$k"; done; fi
+else
+  [ -n "$GNNA" ] && for k in $FOLDS; do GJOBS="$GJOBS $GNNA:$k"; done; [ -n "$MLPA" ] && for k in $FOLDS; do MJOBS="$MJOBS $MLPA:$k"; done
+  case "$MLPA" in ML48|MB5) JOBS="$MJOBS$GJOBS" ;; *) JOBS="$GJOBS$MJOBS" ;; esac   # R5-3: the longest MLP folds first
+fi
 all_problems() {
   local p a k
   p=$(pin_problems)
@@ -91,12 +100,13 @@ if [ $SMOKE = 1 ]; then PRIO_TEXT="TUNE-1206 fresh-fold path smoke (fold $SFOLD:
 else PRIO_TEXT="TUNE-1206 fresh folds 1-4 (mlp ${MLPA:--}, gnn ${GNNA:--}; ~4 GPU h)"; fi
 trap 'own_prio && rm -f $PRIO' EXIT
 trap 'exit 143' TERM; trap 'exit 130' INT; trap 'exit 129' HUP
-exec 9> $LOCK
 fail() { say "FAIL $*"; release_gpu; echo "FAIL $* ($(date -u +%FT%TZ))" > $END; exit 1; }
 p=$(all_problems); [ -z "$p" ] || fail "pins:$p"
 say "driver PID $$ start ($MODE); pins ok; lib $(echo $PIN_LIB | cut -c1-16), trainer $(sha $TRAINER | cut -c1-16), check $(sha $CHK | cut -c1-16), reader $(sha $RD | cut -c1-16)"
-say "jobs: $JOBS"
+say "jobs (queue order): $JOBS"
 for j in $JOBS; do say "  $j: $(jcmd $j)$( [ -n "$(extra_train ${KIND[$(job_arm $j)]})" ] && echo " $(extra_train ${KIND[$(job_arm $j)]})")"; done
+wait_lock_open
+exec 9> $LOCK
 adopt_states
 run_loop
 release_gpu

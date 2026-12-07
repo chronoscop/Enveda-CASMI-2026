@@ -14,6 +14,16 @@
 #     training-row library shares, 5 decimals, the rule that gave the fold-0 string).
 #   Trainer: the wave-2 train_forward.py (c9952053..., default-equivalent to regaudit's 9d509591: wave-2 CPU check 136/136 and smoke);
 #   GNN through train_wrap_t2.py (20784b8e...) with T2_TRAINER = this worktree's trainer. EMA arms (MC, GC2) are read from ema.pt.
+# Review fixes (runs/probes/tune1206/review_folds.md items 3-10, ruling = registration appendix R5; record = appendix C supplement 1):
+#   item 4: with the lock not held, the GPU (priority file, lock) is queued for only when a job the loop would start has room (as
+#     tune_wave2.sh's wait_room); item 5: a round that starts a scoring starts no training; the reservations (host GB, GPU MiB) of own
+#     processes that have not reached their peak count in room_ok (trainings: until their first "epoch N:" line; scorings: the whole
+#     run, host = reservation - the process tree's RSS, GPU = reservation - the GNN scorer's logged "GPU peak allocated"); a failed
+#     scoring is run once more; item 6: NNRREG = any live process whose command line contains /scripts/probes/nnrreg/nr_driver.sh;
+#     item 7: the lock file is not opened before 12-07 09:00 AZ; item 8: a FAILED job's run checkpoints are deleted (deletions.log)
+#     while the free disk is below the floor + the largest reservation of this driver's arms; item 10: a priority file whose PID is
+#     not alive is stale (taken over, logged; a stale S_g5 build watcher file does not hold the gate); the "Model ... GPU memory"
+#     line is looked for only in the part of the training log the new process wrote.
 R=/root/Enveda-CASMI-2026; W3=/root/wt-tune3; PY=$R/.venv/bin/python
 T=$R/runs/probes/tune1206
 H=$W3/scripts/probes/tune1206
@@ -23,7 +33,8 @@ MSC=$W3/scripts/probes/regaudit/forward_cv_dev.py; GSC=$R/scripts/probes/gnnlong
 CK=$H/tune_ckpt.py; TP=$H/treepeak.py; CHK=$H/t3_check.py; RD=$H/stoploss_tune.py
 PRIO=/tmp/casmi_gpu_priority; LOCK=/tmp/casmi_gpu.lock
 S2=$R/runs/probes/ffadd/s2; S2DRV=2943461
-NNR=$R/runs/probes/nnrreg; NNRDRV=2956626; NNR_LIMIT_UTC=2026-12-07T21:00:00Z     # 12-07 14:00 AZ
+NNR=$R/runs/probes/nnrreg; NNR_PAT=/scripts/probes/nnrreg/nr_driver.sh; NNR_LIMIT_UTC=2026-12-07T21:00:00Z     # 12-07 14:00 AZ
+LOCK_OPEN_UTC=2026-12-07T16:00:00Z   # 12-07 09:00 AZ (R5-3): before it NNRREG yields to any process holding the lock file open
 ARCH_CFG=$R/runs/fwdcv_20261020T132042Z/config.json
 INIT0=runs/probes/upstream_f0/gnnlong/models/l24
 L24FINAL=runs/fwd_20261203T182200Z
@@ -121,8 +132,22 @@ say() { echo "[$(date -u +%FT%TZ) | $(TZ=America/Phoenix date '+%m-%d %H:%M') AZ
 mem_gb() { awk '/^total_rss /{r=$2} /^total_shmem /{s=$2} END {printf "%d", (r+s)/1e9}' /sys/fs/cgroup/memory/memory.stat; }
 disk_gb() { df -B1 --output=avail / | tail -1 | awk '{printf "%.1f", $1/1e9}'; }
 free_mib() { nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1 | tr -dc 0-9; }
+tree_rss_gb() {   # $1 PID: the summed RSS (GB) of the process and all its descendants
+  ps -e -o pid=,ppid=,rss= 2> /dev/null | awk -v root="$1" '{pp[$1 + 0] = $2 + 0; rs[$1 + 0] = $3 + 0}
+    END {for (p in pp) {q = p + 0; n = 0; while (q != root + 0 && (q in pp) && q > 1 && n < 64) {q = pp[q]; n++}; if (q == root + 0) s += rs[p]}
+         printf "%.2f", s * 1024 / 1e9}'
+}
 alive() { [ -n "${1:-}" ] && [ -e /proc/$1 ] && ! grep -q '^State:[[:space:]]*Z' /proc/$1/status 2> /dev/null; }
 alive_cmd() { alive "$1" && tr '\0' ' ' < /proc/$1/cmdline 2> /dev/null | grep -qF -- "$2"; }   # $1 PID, $2 text of its command line
+wait_lock_open() {   # R5-3: a driver started before 12-07 09:00 AZ waits until then before it opens the lock file (fd 9): until 09:00
+  # NNRREG yields to any process that holds /tmp/casmi_gpu.lock open (holding or waiting)
+  local n=0
+  while [ "$(date -u +%s)" -lt "$(date -u -d $LOCK_OPEN_UTC +%s)" ]; do
+    [ $((n % 20)) -eq 0 ] && say "before $LOCK_OPEN_UTC (12-07 09:00 AZ, registration appendix R5-3): the lock file is not opened yet"
+    n=$((n + 1)); sleep 30
+  done
+  return 0
+}
 last_epoch() { [ -f $1/history.json ] || { echo -9; return; }; $PY -c "import json,sys; h=json.load(open(sys.argv[1])); print(max([int(r['epoch']) for r in h] or [-9]))" $1/history.json; }
 delete_logged() {   # $1 file, $2 reason
   [ -f "$1" ] || return 0
@@ -138,12 +163,31 @@ drop_ckpts() {   # $1 run dir, $2 reason: the run's checkpoints (config, history
 # ---- the GPU: priority file (atomic claim "TUNE1206F PID <pid> ...", removed by the EXIT trap only while ours), then the lock
 own_prio() { grep -q "$MINE" $PRIO 2> /dev/null; }
 claim_prio() { ( set -C; echo "$MINE($(date -u +%FT%TZ)): $PRIO_TEXT" > $PRIO ) 2> /dev/null; }
+prio_pid() { grep -oE 'PID [0-9]+' <<< "$1" | head -1 | awk '{print $2}'; }   # $1 the priority file's text -> its first "PID <n>"
+prio_live() {   # $1 extended regex the priority file must begin with: present, matching, and its PID alive (a dead owner's file is stale)
+  local c p; c=$(cat $PRIO 2> /dev/null) || return 1
+  grep -qE "$1" <<< "$c" || return 1
+  p=$(prio_pid "$c"); [ -n "$p" ] && alive $p
+}
+take_stale_prio() {   # review item 10: a priority file whose PID (its first "PID <n>") is not alive is stale: removed (logged) -> 0
+  # (a file without a PID, or with a live one, is not touched -> 1)
+  local c p
+  c=$(cat $PRIO 2> /dev/null) || return 1
+  p=$(prio_pid "$c")
+  [ -n "$p" ] || return 1
+  alive $p && return 1
+  [ "$(cat $PRIO 2> /dev/null)" = "$c" ] || return 1
+  rm -f $PRIO || return 1
+  say "stale priority file taken over (its PID $p is not alive; removed): $(head -c 200 <<< "$c")"
+  return 0
+}
 HELD=0
 acquire_gpu() {
   local n=0
   while true; do
     if ! own_prio; then
       until claim_prio; do
+        take_stale_prio && continue
         [ $((n % 120)) -eq 0 ] && say "waiting for the priority file to clear: $(head -c 160 $PRIO 2> /dev/null)"
         n=$((n + 1)); sleep 5
       done
@@ -157,16 +201,19 @@ acquire_gpu() {
 }
 release_gpu() { [ $HELD -eq 1 ] && { flock -u 9; HELD=0; say "GPU lock released"; }; own_prio && rm -f $PRIO && say "priority file removed"; return 0; }
 # the S_g5 build (as tune_wave2.sh, registration appendix R2-2): TREES_DONE in its train2.log, no RANKS_DONE / RANKS_FAIL, and its
-# driver alive or the priority file the S_g5 build watcher's
+# driver alive or the priority file the S_g5 build watcher's (review item 10: only while the watcher's PID in it is alive)
 sg5_build_on() { grep -q TREES_DONE $S2/logs/train2.log 2> /dev/null && [ ! -f $S2/RANKS_DONE ] && [ ! -f $S2/RANKS_FAIL ] \
-  && { alive $S2DRV || grep -q '^S_g5 build watcher' $PRIO 2> /dev/null; }; }
-# NNRREG (task): this path takes no GPU before NNRREG is over (its DRIVER_END, or its driver gone) or 12-07 14:00 AZ has passed,
-# whichever comes first; not applied to the smoke
-nnr_open() { [ "${NO_NNR_GATE:-0}" = 1 ] || [ -f $NNR/DRIVER_END ] || ! alive_cmd $NNRDRV nr_driver.sh || [ "$(date -u +%s)" -ge "$(date -u -d $NNR_LIMIT_UTC +%s)" ]; }
-gate_reason() { sg5_build_on && { echo "the S_g5 build is on (TREES_DONE, no RANKS_*)"; return; }; nnr_open || echo "NNRREG not over (no DRIVER_END, driver $NNRDRV alive, before 12-07 14:00 AZ)"; }
+  && { alive $S2DRV || prio_live '^S_g5 build watcher'; }; }
+# NNRREG (task; review item 6, appendix R5-5): this path takes no GPU while NNRREG runs -- no DRIVER_END and a live process whose
+# command line contains $NNR_PAT (any PID: the driver may have been restarted) -- until 12-07 14:00 AZ; not applied to the smoke.
+# The pattern reaches grep through a pipe, so no process carries it in its own command line (grep cannot match itself).
+nnr_driver_alive() { grep -qasF -f <(printf '%s\n' "$NNR_PAT") /proc/[0-9]*/cmdline; }
+nnr_open() { [ "${NO_NNR_GATE:-0}" = 1 ] || [ -f $NNR/DRIVER_END ] || ! nnr_driver_alive || [ "$(date -u +%s)" -ge "$(date -u -d $NNR_LIMIT_UTC +%s)" ]; }
+gate_reason() { sg5_build_on && { echo "the S_g5 build is on (TREES_DONE, no RANKS_*)"; return; }
+  nnr_open || echo "NNRREG not over (no DRIVER_END, a live process running ...$NNR_PAT, before 12-07 14:00 AZ)"; }
 # ---- jobs: one job = one training (fold k of an arm, or its final) -> last-epoch weights -> (folds) one scoring -> probe
 # state words in $D/status/<job>: PENDING TRAINING TRAINED SCORING DONE FAILED (persisted; a re-run starts from them)
-declare -A TPID SPID RETRIED GNN_CKPT
+declare -A TPID SPID RETRIED GNN_CKPT SRETRIED
 extra_train() { local v="EXTRA_TRAIN_$1"; echo "${!v:-}"; }   # $1 kind: smoke step limits (empty = full run)
 job_arm() { echo "${1%%:*}"; }
 job_k() { echo "${1##*:}"; }
@@ -188,9 +235,64 @@ reserved_gb() {   # remaining disk reservations of the own running trainings: ma
   done
   echo $tot
 }
-room_ok() {   # $1 host GB, $2 disk GB above the floor, $3 free GPU MiB
-  [ $(( $(mem_gb) + $1 )) -le $MEM_LIMIT_GB ] && awk -v f=$(disk_gb) -v r=$(reserved_gb) -v n=$2 -v fl=$DISK_FLOOR_GB 'BEGIN {exit !(f - r >= fl + n)}' \
-    && [ "$(free_mib)" -ge $3 ]
+trained_once() {   # $1 job (its training process running): an "epoch N:" line in the part of its log this process wrote
+  local d tag off
+  d=$(jdir $1); tag=$(jtag $1); off=$(cat $d/logs/train_$tag.off 2> /dev/null || echo 0)
+  tail -c +$((off + 1)) $d/logs/train_$tag.log 2> /dev/null | grep -qE '^epoch [0-9]+: '
+}
+pre_peak() {   # review item 5 (appendix R5-5): "<host GB> <GPU MiB>" not yet used by the own processes that have not reached their peak.
+  # A training is before its peak until its first "epoch N:" line (data loaded, a full pass of batches on the GPU): host = its
+  # reservation - its process tree's RSS, GPU = its whole reservation (its use so far is not separable from free_mib: counted twice,
+  # on the safe side, for about one epoch). A scoring counts for its whole run (no peak marker): host = reservation - tree RSS; GPU =
+  # GNN: reservation - its logged "GPU peak allocated" (<= its memfrac cap), MLP: the whole reservation.
+  local j a h=0 g=0 rss x n gn log
+  for j in "${!TPID[@]}"; do
+    alive ${TPID[$j]} || continue
+    trained_once $j && continue
+    a=$(job_arm $j); rss=$(tree_rss_gb ${TPID[$j]})
+    h=$(awk -v h=$h -v n=${NEED_T[$a]} -v r=$rss 'BEGIN {x = n - r; if (x < 0) x = 0; printf "%.2f", h + x}')
+    g=$((g + ${GPU_T[$a]}))
+  done
+  for j in "${!SPID[@]}"; do
+    alive ${SPID[$j]} || continue
+    a=$(job_arm $j); log=$(jdir $j)/logs/score_$(jtag $j).log; rss=$(tree_rss_gb ${SPID[$j]})
+    if [ ${KIND[$a]} = mlp ]; then n=$NEED_MS; gn=$GPU_SCORE_MLP; x=0
+    else n=$NEED_GS; gn=$GPU_SCORE_GNN
+      x=$(grep -oE 'GPU peak allocated [0-9.]+ GiB' $log 2> /dev/null | tail -1 | awk '{printf "%d", $4 * 1024}'); x=${x:-0}
+    fi
+    h=$(awk -v h=$h -v n=$n -v r=$rss 'BEGIN {x = n - r; if (x < 0) x = 0; printf "%.2f", h + x}')
+    [ $x -lt $gn ] && g=$((g + gn - x))
+  done
+  echo "$h $g"
+}
+room_ok() {   # $1 host GB, $2 disk GB above the floor, $3 free GPU MiB; the own processes before their peak count with what they have left
+  local e eh eg
+  e=$(pre_peak); eh=${e% *}; eg=${e#* }
+  awk -v m=$(mem_gb) -v e=$eh -v n=$1 -v l=$MEM_LIMIT_GB 'BEGIN {exit !(m + e + n <= l)}' \
+    && awk -v f=$(disk_gb) -v r=$(reserved_gb) -v n=$2 -v fl=$DISK_FLOOR_GB 'BEGIN {exit !(f - r >= fl + n)}' \
+    && [ $(( $(free_mib) - eg )) -ge $3 ]
+}
+room_text() {   # $1 host GB, $2 disk GB, $3 GPU MiB: the numbers room_ok compares (for the waiting lines)
+  local e; e=$(pre_peak)
+  echo "rss + shmem $(mem_gb) GB + before-peak own ${e% *} GB + $1 <= $MEM_LIMIT_GB; disk $(disk_gb) GB - running reservations $(reserved_gb) >= $DISK_FLOOR_GB + $2; GPU free $(free_mib) MiB - before-peak own ${e#* } >= $3"
+}
+max_res() { local j m=0; for j in $JOBS; do m=$(awk -v m=$m -v r=${RES[$(job_arm $j)]} 'BEGIN {print (r > m) ? r : m}'); done; echo $m; }
+prune_failed() {   # review item 8 (appendix R5-5): while the free disk is below the floor + the largest reservation of this driver's arms,
+  # the run checkpoints (last / best / ema.pt) of FAILED jobs are deleted (deletions.log); their w/<tag> weights are kept
+  local j d tag rd f m
+  m=$(max_res)
+  awk -v f=$(disk_gb) -v fl=$DISK_FLOOR_GB -v m=$m 'BEGIN {exit !(f < fl + m)}' || return 0
+  for j in $JOBS; do
+    [ "$(jstate $j)" = FAILED ] || continue
+    d=$(jdir $j); tag=$(jtag $j); rd=$(cat $d/$tag.rundir 2> /dev/null || true)
+    [ -n "$rd" ] && [ -d "$rd" ] || continue
+    for f in last.pt best.pt ema.pt; do
+      [ -f $rd/$f ] || continue
+      delete_logged $rd/$f "checkpoint of the FAILED job $j ($(cut -c1-120 $d/status/$tag 2> /dev/null)); free disk $(disk_gb) GB < floor $DISK_FLOOR_GB + largest reservation $m GB"
+      say "deleted $rd/$f (FAILED $j; disk below the floor + $m GB; deletions.log)"
+    done
+  done
+  return 0
 }
 rundir_from_log() { grep -m1 'Run directory:' $1 2> /dev/null | sed 's/^.*Run directory: //'; }
 start_train() {   # $1 job: start (or resume) its training in the background
@@ -207,6 +309,7 @@ start_train() {   # $1 job: start (or resume) its training in the background
   printf 'trainer %s %s\nwrapper %s %s\ncommand %s\n' $TRAINER $(sha $TRAINER) $([ ${KIND[$a]} = gnn ] && echo "$WRAP $(sha $WRAP)" || echo "none -") "$c" > $d/$tag.trainer
   rm -f $d/logs/train_$tag.rc
   if [ -n "$rd" ]; then mode="--resume $rd"; say "$j: resume $rd"; else mode=$c; say "$j: start: $c"; : > $log; fi
+  local off; off=$(stat -c %s $log 2> /dev/null || echo 0); echo $off > $d/logs/train_$tag.off   # this process's part of the log
   ck=${GNN_CKPT[$j]:-0}
   if [ ${KIND[$a]} = mlp ]; then
     ( env CASMI_RUNS_DIR=$d/runs PYTHONPATH=$R/src OMP_NUM_THREADS=4 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
@@ -219,9 +322,10 @@ start_train() {   # $1 job: start (or resume) its training in the background
   TPID[$j]=$!; echo ${TPID[$j]} > $d/logs/train_$tag.pid
   setstate $j TRAINING "subshell PID ${TPID[$j]}; GNNLONG_CKPT $ck"
   local i r
-  for i in $(seq 1 90); do   # the run pointer, and (when the GPU is in use) wait until the model is on the GPU so the next room check sees it
+  for i in $(seq 1 90); do   # the run pointer, and wait until the model is on the GPU (the "Model ... GPU memory" line of THIS process:
+    # looked for after the log offset, so a resumed run's earlier line does not count; review item 10)
     if [ ! -f $d/$tag.rundir ]; then r=$(rundir_from_log $log); [ -n "$r" ] && { echo "$r" > $d/$tag.rundir; say "$j: run directory $r"; }; fi
-    grep -q '^Model .* GPU memory' $log 2> /dev/null && [ -f $d/$tag.rundir ] && break
+    tail -c +$((off + 1)) $log 2> /dev/null | grep -q '^Model .* GPU memory' && [ -f $d/$tag.rundir ] && { say "$j: model on the GPU (this process's log line)"; break; }
     alive ${TPID[$j]} || break
     sleep 5
   done
@@ -273,17 +377,32 @@ start_score() {   # $1 job (folds only): score fold k's candidates with the fami
   SPID[$j]=$!; echo ${SPID[$j]} > $d/logs/score_$tag.pid
   setstate $j SCORING "subshell PID ${SPID[$j]}; rss + shmem $(mem_gb) GB before"
 }
+score_failed() {   # $1 job, $2 what: a failed scoring is run once more (review item 5: scoring is idempotent), then FAILED
+  local j=$1 d tag r
+  d=$(jdir $j); tag=$(jtag $j)
+  if [ -z "${SRETRIED[$j]:-}" ]; then
+    SRETRIED[$j]=1
+    cp $d/logs/score_$tag.log $d/logs/score_$tag.failed1.log 2> /dev/null
+    r=$(grep 'Run directory' $d/logs/score_$tag.log 2> /dev/null | tail -1 | awk '{print $3}')   # MLP: the failed forward_cv run (partial)
+    case "$r" in "$d"/fwdcv/fwdcv_*) [ -d "$r" ] && rm -rf -- "$r" ;; esac
+    rm -rf -- "$d/$tag.scoring"
+    setstate $j TRAINED "$2: scored once more (its log kept as logs/score_$tag.failed1.log)"
+  else
+    setstate $j FAILED "$2 (second attempt)"
+  fi
+  return 0
+}
 finish_score() {   # $1 job whose scoring ended: scores into f<k>/, provenance, fold record, probe -> DONE (probe accept) / FAILED
   local j=$1 a k d tag rc r sd sc prc f
   a=$(job_arm $j); k=$(job_k $j); d=$(jdir $j); tag=$(jtag $j); sd=$d/$tag
   rc=$(cat $d/logs/score_$tag.rc 2> /dev/null || echo "?"); unset "SPID[$j]"
   if [ ${KIND[$a]} = mlp ]; then
     sc=$MSC; r=$(grep 'Run directory' $d/logs/score_$tag.log | tail -1 | awk '{print $3}')
-    if [ "$rc" != 0 ] || [ -z "$r" ] || [ ! -f $r/scores.parquet ]; then setstate $j FAILED "scoring rc $rc ($(tail -1 $d/logs/score_$tag.log | cut -c1-150))"; return 0; fi
+    if [ "$rc" != 0 ] || [ -z "$r" ] || [ ! -f $r/scores.parquet ]; then score_failed $j "scoring rc $rc ($(tail -1 $d/logs/score_$tag.log | cut -c1-150))"; return 0; fi
     rm -rf $sd; mkdir -p $sd && mv $r/scores.parquet $r/config.json $sd/ && rmdir $r
   else
     sc=$GSC
-    if [ "$rc" != 0 ] || [ ! -f $d/$tag.scoring/scores.parquet ]; then setstate $j FAILED "scoring rc $rc ($(tail -1 $d/logs/score_$tag.log | cut -c1-150))"; return 0; fi
+    if [ "$rc" != 0 ] || [ ! -f $d/$tag.scoring/scores.parquet ]; then score_failed $j "scoring rc $rc ($(tail -1 $d/logs/score_$tag.log | cut -c1-150))"; return 0; fi
     rm -rf $sd; mv $d/$tag.scoring $sd
   fi
   $PY $CK provenance --arm $a --scored $d/w/$tag --scores-dir $sd --scorer $sc --device cuda >> $d/logs/score_$tag.log 2>&1 \
@@ -304,7 +423,7 @@ finish_final() {   # $1 job (finals): the trained final's provenance record next
   local j=$1 d tag rd
   d=$(jdir $j); tag=$(jtag $j); rd=$(cat $d/$tag.rundir)
   if $PY -I $CHK final-record --job $j --run $rd --weights $d/w/$tag --trainer-record $d/$tag.trainer --run-check $d/logs/check_$tag.json \
-      --out $d/w/$tag/provenance_final.json >> $d/logs/final_$tag.log 2>&1; then setstate $j DONE "final weights $d/w/$tag ($(tail -1 $d/logs/final_$tag.log | cut -c1-160))"
+      --folds-root $T/folds --out $d/w/$tag/provenance_final.json >> $d/logs/final_$tag.log 2>&1; then setstate $j DONE "final weights $d/w/$tag ($(tail -1 $d/logs/final_$tag.log | cut -c1-160))"
   else setstate $j FAILED "final record ($(tail -1 $d/logs/final_$tag.log | cut -c1-160))"; fi
 }
 smoke_cleanup() {   # the smoke's run checkpoints (the last-epoch weights in w/ stay until the probe has been re-run on them)
@@ -338,8 +457,9 @@ adopt_states() {   # the states an earlier driver left: its processes still runn
     else setstate $j FAILED "run $rd finished but neither its last.pt nor last-epoch weights in $d/w/$tag exist (the main session rules)"; fi
   done
 }
-run_loop() {   # until every job is DONE or FAILED: reap, gates (S_g5 build, NNRREG), the GPU, one scoring, trainings
-  local j a need gneed started idle=0 nlog=0 left why
+run_loop() {   # until every job is DONE or FAILED: reap, prune, gates (S_g5 build, NNRREG), one scoring or else trainings (the GPU
+  # queued for only when one of them has room: review item 4)
+  local j a need gneed started idle=0 nlog=0 left why held0
   idle=0; nlog=0
   while true; do
     for j in "${!TPID[@]}"; do alive ${TPID[$j]} || finish_train $j; done
@@ -347,34 +467,42 @@ run_loop() {   # until every job is DONE or FAILED: reap, gates (S_g5 build, NNR
     if [ $FINAL_MODE -eq 1 ]; then for j in $JOBS; do [ "$(jstate $j)" = TRAINED ] && finish_final $j; done; fi
     left=""; for j in $JOBS; do case $(jstate $j) in DONE|FAILED) ;; *) left="$left $j" ;; esac; done
     [ -z "$left" ] && [ "$(own_procs)" -eq 0 ] && break
+    prune_failed
     why=$(gate_reason)
     if [ -n "$why" ]; then
       if [ "$(own_procs)" -eq 0 ] && { [ $HELD -eq 1 ] || own_prio; }; then say "$why: lock and priority file released"; release_gpu; fi
       [ $((nlog % 20)) -eq 0 ] && say "waiting: $why (own processes $(own_procs))"; nlog=$((nlog + 1)); sleep 30; continue
     fi
-    [ $HELD -eq 1 ] || acquire_gpu
-    started=0
+    started=0; held0=$HELD
+    # one scoring (folds; one at a time). A round that starts a scoring starts no training (review item 5): the next round's room
+    # checks count the new scoring's reservation (pre_peak).
     if [ $FINAL_MODE -eq 0 ] && [ "$(n_score)" -eq 0 ] && { [ $SERIAL -eq 0 ] || [ "$(own_procs)" -eq 0 ]; }; then
       for j in $JOBS; do
         [ "$(jstate $j)" = TRAINED ] || continue
         need=$NEED_GS; gneed=$GPU_SCORE_GNN; [ ${KIND[$(job_arm $j)]} = mlp ] && { need=$NEED_MS; gneed=$GPU_SCORE_MLP; }
-        if room_ok $need 0.5 $gneed; then start_score $j; started=1
-        elif [ $((nlog % 20)) -eq 0 ]; then say "$j scoring: waiting for room (rss + shmem $(mem_gb) GB + $need <= $MEM_LIMIT_GB; disk $(disk_gb) GB - $(reserved_gb) >= $DISK_FLOOR_GB + 0.5; GPU free $(free_mib) MiB >= $gneed)"; fi
+        if room_ok $need 0.5 $gneed; then
+          if [ $HELD -eq 0 ]; then say "$j scoring: room ($(room_text $need 0.5 $gneed)): queueing for the GPU"; acquire_gpu; idle=0; continue 2; fi
+          start_score $j; started=1
+        elif [ $((nlog % 20)) -eq 0 ]; then say "$j scoring: waiting for room ($(room_text $need 0.5 $gneed); lock held $HELD)"; fi
         break
       done
     fi
-    for j in $JOBS; do
-      [ "$(jstate $j)" = PENDING ] || continue
-      a=$(job_arm $j)
-      [ $SERIAL -eq 1 ] && [ "$(own_procs)" -gt 0 ] && break
-      [ "$(n_train)" -lt $MAX_TRAIN ] || break
-      if [ ${KIND[$a]} = gnn ]; then [ "$(n_train gnn)" -lt $MAX_GNN ] || continue; else [ "$(n_train mlp)" -lt $MAX_MLP ] || continue; fi
-      if room_ok ${NEED_T[$a]} ${RES[$a]} ${GPU_T[$a]}; then start_train $j; started=1
-      elif [ $((nlog % 20)) -eq 0 ]; then say "$j training: waiting for room (rss + shmem $(mem_gb) GB + ${NEED_T[$a]} <= $MEM_LIMIT_GB; disk $(disk_gb) GB - $(reserved_gb) >= $DISK_FLOOR_GB + ${RES[$a]}; GPU free $(free_mib) MiB >= ${GPU_T[$a]})"; fi
-    done
-    if [ "$(own_procs)" -eq 0 ] && [ $started -eq 0 ]; then
+    if [ $started -eq 0 ]; then
+      for j in $JOBS; do
+        [ "$(jstate $j)" = PENDING ] || continue
+        a=$(job_arm $j)
+        [ $SERIAL -eq 1 ] && [ "$(own_procs)" -gt 0 ] && break
+        [ "$(n_train)" -lt $MAX_TRAIN ] || break
+        if [ ${KIND[$a]} = gnn ]; then [ "$(n_train gnn)" -lt $MAX_GNN ] || continue; else [ "$(n_train mlp)" -lt $MAX_MLP ] || continue; fi
+        if room_ok ${NEED_T[$a]} ${RES[$a]} ${GPU_T[$a]}; then
+          if [ $HELD -eq 0 ]; then say "$j training: room ($(room_text ${NEED_T[$a]} ${RES[$a]} ${GPU_T[$a]})): queueing for the GPU"; acquire_gpu; idle=0; continue 2; fi
+          start_train $j; started=1
+        elif [ $((nlog % 20)) -eq 0 ]; then say "$j training: waiting for room ($(room_text ${NEED_T[$a]} ${RES[$a]} ${GPU_T[$a]}); lock held $HELD)"; fi
+      done
+    fi
+    if [ "$(own_procs)" -eq 0 ] && [ $started -eq 0 ] && [ $held0 -eq 1 ]; then
       idle=$((idle + 1))
-      if [ $idle -ge 60 ]; then say "15 min without an own process (waiting for room): lock and priority file released, queueing again"; release_gpu; idle=0; fi
+      if [ $idle -ge 60 ]; then say "15 min without an own process (waiting for room): lock and priority file released; queued for again only when a job has room"; release_gpu; idle=0; fi
     else idle=0; fi
     nlog=$((nlog + 1)); sleep 15
   done

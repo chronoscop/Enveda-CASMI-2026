@@ -15,7 +15,20 @@ another arm but --star-override given (must read: positive); a fold run config w
 the last; a non-production vocabulary; one non-finite score; one row missing; one NaN; a duplicated row; partial scores (20
 queries, the smoke's shape); the trainer record of another trainer; forward_cv models pointing elsewhere; MS1's final weights from
 ema.pt; GNN: an initial dev NLL off by .002; a second reading of the same directory; a started marker without an output.
+Appendix C supplement 1 (review items 3 and 10):
+  - t3_check.py pinned: the reader run as a copy next to a t3_check.py with one added comment line stops ("pinned input changed:
+    .../t3_check.py"); the same copy with the unchanged t3_check.py passes its --preflight (control: the copy itself is sound);
+  - synthetic known increments (the line and the per-fold count): on a fold, every NP answer row with a finite score is set to +1e6
+    ("better": its instance's RR becomes 1) or -1e6 ("worse": the answer drops below every finite decoy); the expected pooled and
+    per-fold differences are computed here independently (pandas merge / groupby on the exam's NP rows, not gl5_common) and must equal
+    the reader's to 1e-9, with the sign; MLP all four folds better -> line passes (4 positive folds); MLP three better + one worse ->
+    pooled point and lower pass, line fails on the fold count (3 < 4); GNN three better + one worse -> passes (3 >= 3); GNN two better
+    + two worse -> fails on the fold count (2 < 3);
+  - the reading's JSON names the arm ("arm"), which tune_final.sh checks.
+Cases run one at a time (SELFTEST_WORKERS, default 1: one reader process, about 5 GB); each synthetic case's directory is removed
+after it is read.
     .venv/bin/python -I selftest_stoploss_tune.py WORKDIR OUT_JSON
+    .venv/bin/python -I selftest_stoploss_tune.py --expect CASEDIR FAMILY OUT_JSON   # (internal) the independent expectation
 """
 import concurrent.futures
 import hashlib
@@ -51,6 +64,97 @@ FAM = {"mlp": {"arm": "MS1", "ep": 24, "baseline": R / "runs" / "fwdcv_20261020T
                "star": {"GNN": {"gnn_star": "GC3"}}}}
 L24F_NLL = {1: 3.6180, 2: 3.6270, 3: 3.5712, 4: 3.6164}
 L24F = {1: "runs/fwd_20261203T030137Z", 2: "runs/fwd_20261203T030336Z", 3: "runs/fwd_20261203T081525Z", 4: "runs/fwd_20261203T081915Z"}
+EXAM = R / "runs" / "probes" / "gnnlong" / "stoploss" / "exam"
+WORKERS = int(os.environ.get("SELFTEST_WORKERS", "1"))
+# synthetic known increments (supplement 1): fold pattern, expected line pass, expected positive folds
+SYNTH = {"mlp_synth_all4_better": ("mlp", {1: "better", 2: "better", 3: "better", 4: "better"}, True, 4),
+         "mlp_synth_3better_1worse": ("mlp", {1: "better", 2: "better", 3: "better", 4: "worse"}, False, 3),
+         "gnn_synth_3better_1worse": ("gnn", {1: "better", 2: "worse", 3: "better", 4: "better"}, True, 3),
+         "gnn_synth_2better_2worse": ("gnn", {1: "worse", 2: "better", 3: "worse", 4: "better"}, False, 2)}
+
+
+def expect(case, fam, out):
+    """The independent expectation of a synthetic case: the NP instances of folds 1-4 (queries: pop NPtims / NPother, listed), their
+    exam rows, both score tables joined by (base query, source, id) with pandas merges, RR = 1 / (1 + finite-mapped decoys above +
+    ties / 2) per instance by groupby; non-finite scores below the instance's lowest finite score - 1 (0 - 1 when none is finite)."""
+    arm = FAM[fam]["arm"]
+    q = pd.read_parquet(EXAM / "queries.parquet", columns=["qidx", "fold", "pop", "listed"])
+    npq = q[q["pop"].isin(["NPtims", "NPother"]) & q["listed"].astype(bool) & q["fold"].isin([1, 2, 3, 4])]
+    rows = pd.read_parquet(EXAM / "rows.parquet", columns=["qidx", "qidx_base", "source", "id", "fold", "is_answer"],
+                           filters=[("qidx", "in", npq.qidx.tolist())])
+    res = {"n": int(len(npq)), "per_fold": {}, "rows": int(len(rows))}
+    tot, n = 0.0, 0
+
+    def rr(rk, sc):
+        m = rk.merge(sc.rename(columns={"qidx": "qidx_base"}), on=["qidx_base", "source", "id"], how="left", validate="many_to_one")
+        if m.fwd_ll.isna().any():
+            raise SystemExit(f"{int(m.fwd_ll.isna().sum())} exam rows without a score (or a NaN score)")
+        s = m.fwd_ll.to_numpy(np.float64)
+        g = m.qidx.to_numpy()
+        fin = np.isfinite(s)
+        lo = pd.Series(np.where(fin, s, np.inf)).groupby(g).transform("min").to_numpy()
+        x = np.where(fin, s, np.where(np.isfinite(lo), lo, 0.0) - 1.0)
+        ans = m.is_answer.to_numpy(bool)
+        if not (pd.Series(ans).groupby(g).sum() == 1).all():
+            raise SystemExit("an NP instance without exactly one answer row")
+        ax = pd.Series(np.where(ans, x, -np.inf)).groupby(g).transform("max").to_numpy()
+        above = pd.Series(~ans & (x > ax)).groupby(g).sum()
+        ties = pd.Series(~ans & (x == ax)).groupby(g).sum()
+        return 1.0 / (1.0 + above.astype(np.float64) + 0.5 * ties.astype(np.float64))
+    for k in (1, 2, 3, 4):
+        rk = rows[rows.fold == k]
+        qb = np.unique(rk.qidx_base.to_numpy()).tolist()
+        base = pq.read_table(FAM[fam]["baseline"], columns=["qidx", "source", "id", "fwd_ll"], filters=[("qidx", "in", qb)]).to_pandas()
+        new = pd.read_parquet(case / "folds" / arm / f"f{k}" / "scores.parquet", columns=["qidx", "source", "id", "fwd_ll"])
+        new = new[new.qidx.isin(qb)]
+        rb, rn = rr(rk, base), rr(rk, new)
+        d = (rn - rb.reindex(rn.index)).to_numpy()
+        if len(d) != int((npq.fold == k).sum()):
+            raise SystemExit(f"fold {k}: {len(d)} instances, queries say {int((npq.fold == k).sum())}")
+        res["per_fold"][str(k)] = {"n": int(len(d)), "diff": float(d.mean()), "rr_base": float(rb.mean()), "rr_new": float(rn.mean()),
+                                   "improved": int((d > 0).sum()), "worse": int((d < 0).sum())}
+        tot += float(d.sum())
+        n += len(d)
+    res["pooled_diff"] = tot / n
+    res["positive_folds"] = sum(1 for v in res["per_fold"].values() if v["diff"] > 0)
+    Path(out).write_text(json.dumps(res, indent=1))
+    return 0
+
+
+def synth(d, fam, pattern):
+    """Fold k's new scores: every answer row of fold k with a finite score set to +1e6 ("better") or -1e6 ("worse"); "same" untouched.
+    Finite stays finite (non-finite positions unchanged), the scorer config and provenance are written again (as the driver would)."""
+    arm = FAM[fam]["arm"]
+    ex = pd.read_parquet(EXAM / "rows.parquet", columns=["qidx_base", "source", "id", "fold", "is_answer"], filters=[("is_answer", "==", True)])
+    for k, how in pattern.items():
+        if how == "same":
+            continue
+        sd = d / "folds" / arm / f"f{k}"
+        p = sd / "scores.parquet"
+        t = pd.read_parquet(p)
+        a = ex[ex.fold == k]
+        hit = pd.MultiIndex.from_arrays([t.qidx, t.source, t.id]).isin(pd.MultiIndex.from_arrays([a.qidx_base, a.source, a.id]))
+        hit &= np.isfinite(t.fwd_ll.to_numpy())
+        t.loc[hit, "fwd_ll"] = 1e6 if how == "better" else -1e6
+        p.unlink()
+        t.to_parquet(p, index=False)
+        if fam == "gnn":
+            (sd / "config.json").unlink()
+            write_scorer_cfg(d, arm, k, fam, len(t))
+        (sd / "provenance.json").unlink()
+        write_prov(d, arm, k, fam)
+
+
+def reader_copy(work, modify):
+    """The reader and the modules it imports from its own directory, copied (t3_check.py with one added comment line if modify)."""
+    c = work / ("reader_copy_t3check_modified" if modify else "reader_copy_unmodified")
+    c.mkdir()
+    for n in ("stoploss_tune.py", "t3_check.py", "read_tune2.py", "tune_ckpt.py"):
+        shutil.copy(HERE / n, c / n)
+    if modify:
+        with open(c / "t3_check.py", "a") as fh:
+            fh.write("# selftest: one added comment line (the reader must stop: t3_check.py is pinned)\n")
+    return c / "stoploss_tune.py"
 
 
 def sha(p):
@@ -177,9 +281,9 @@ def replace_file(p, text=None, frame=None):
         p.write_text(text)
 
 
-def run_reader(fam, arm, d, *extra):
+def run_reader(fam, arm, d, *extra, reader=READER):
     t = time.time()
-    r = subprocess.run([str(PY), "-I", str(READER), "--family", fam, "--arm", arm, "--dry-real", str(d), *extra], capture_output=True,
+    r = subprocess.run([str(PY), "-I", str(reader), "--family", fam, "--arm", arm, "--dry-real", str(d), *extra], capture_output=True,
                        text=True, cwd=str(R))
     lines = (r.stdout + r.stderr).strip().splitlines()
     return {"rc": r.returncode, "seconds": round(time.time() - t, 1), "stop": [x for x in lines if "READER STOP" in x], "tail": lines[-1:]}
@@ -196,10 +300,13 @@ def run_probe(sd, arm, k):
 
 
 def main():
+    if sys.argv[1] == "--expect":
+        return expect(Path(sys.argv[2]).resolve(), sys.argv[3], sys.argv[4])
     work, out = Path(sys.argv[1]).resolve(), Path(sys.argv[2])
     if work.exists():
         raise SystemExit(f"{work} exists")
-    res = {"reader": str(READER), "reader_sha256": sha(READER), "selftest_sha256": sha(__file__), "work": str(work), "cases": {}}
+    res = {"reader": str(READER), "reader_sha256": sha(READER), "selftest_sha256": sha(__file__), "work": str(work), "workers": WORKERS,
+           "cases": {}}
     ok = True
     for fam in ("mlp", "gnn"):
         build_base(work / f"base_{fam}", fam)
@@ -321,9 +428,11 @@ def main():
         pos = run_reader(fam, a, base)
         js = json.loads((base / f"stoploss_{fam}.json").read_text()) if (base / f"stoploss_{fam}.json").is_file() else {}
         good = (pos["rc"] == 0 and js.get("dry_all_zero") is True and js.get("line", {}).get("pass") is False
-                and js.get("registration", {}).get("strict") is False and (base / f"stoploss_{fam}.started").is_file())
+                and js.get("registration", {}).get("strict") is False and (base / f"stoploss_{fam}.started").is_file()
+                and js.get("arm") == a and js.get("family") == fam)
         res["cases"][f"{fam}_positive"] = {**pos, "dry_all_zero": js.get("dry_all_zero"), "line": js.get("line"),
-                                           "pooled": js.get("pooled", {}).get("diff"), "opening": js.get("opening"), "ok": good}
+                                           "pooled": js.get("pooled", {}).get("diff"), "opening": js.get("opening"), "arm": js.get("arm"),
+                                           "ok": good}
         ok &= good
         again = run_reader(fam, a, base)
         g2 = again["rc"] != 0 and any("exists" in x for x in again["stop"])
@@ -349,6 +458,52 @@ def main():
     res["cases"]["mlp_star_override_reads"] = {**r, "ok": go}
     ok &= go
 
+    # supplement 1, review item 3: t3_check.py pinned. A copy of the reader next to a modified t3_check.py stops; the unmodified copy's
+    # --preflight passes (the copy mechanism itself is sound)
+    d = work / "mlp_t3check_modified"
+    clone_family(work / "base_mlp", d, "mlp")
+    r = run_reader("mlp", "MS1", d, reader=reader_copy(work, True))
+    gt = r["rc"] != 0 and any("pinned input changed" in x and "t3_check.py" in x for x in r["stop"])
+    res["cases"]["mlp_t3check_modified_stops"] = {**r, "expect": "pinned input changed: .../t3_check.py", "ok": gt}
+    ok &= gt
+    t0 = time.time()
+    rp = subprocess.run([str(PY), "-I", str(reader_copy(work, False)), "--family", "mlp", "--preflight"], capture_output=True, text=True, cwd=str(R))
+    gpf = rp.returncode == 0 and "PREFLIGHT OK" in rp.stdout
+    res["cases"]["reader_copy_unmodified_preflight"] = {"rc": rp.returncode, "seconds": round(time.time() - t0, 1),
+                                                        "tail": (rp.stdout + rp.stderr).strip().splitlines()[-1:], "ok": gpf}
+    ok &= gpf
+    # supplement 1, review item 10: synthetic known increments -> line and per-fold count, against an independent expectation
+    for name, (fam, pattern, want_pass, want_pos) in SYNTH.items():
+        a = FAM[fam]["arm"]
+        d = work / name
+        clone_family(work / f"base_{fam}", d, fam)
+        synth(d, fam, pattern)
+        r = run_reader(fam, a, d)
+        js = json.loads((d / f"stoploss_{fam}.json").read_text()) if (d / f"stoploss_{fam}.json").is_file() else {}
+        ej = work / f"{name}.expect.json"
+        t0 = time.time()
+        er = subprocess.run([str(PY), "-I", str(Path(__file__).resolve()), "--expect", str(d), fam, str(ej)], capture_output=True, text=True, cwd=str(R))
+        e = json.loads(ej.read_text()) if ej.is_file() else {}
+        ln = js.get("line", {})
+        pf = js.get("per_fold", {})
+        dev = None
+        if e and js.get("pooled"):
+            dev = max([abs(js["pooled"]["diff"][0] - e["pooled_diff"])] + [abs(pf[k]["diff"][0] - e["per_fold"][k]["diff"]) for k in ("1", "2", "3", "4")])
+        line_val, min_pos = (0.010, 4) if fam == "mlp" else (0.006, 3)
+        g = (r["rc"] == 1 and js.get("dry_all_zero") is False and er.returncode == 0 and dev is not None and dev <= 1e-9
+             and e["n"] == js["pooled"]["n"] == 36113 and ln.get("positive_folds") == e["positive_folds"] == want_pos
+             and all((pf[k]["diff"][0] > 0) == (pattern[int(k)] == "better") for k in ("1", "2", "3", "4"))
+             and e["pooled_diff"] > line_val and ln.get("pooled_point_ge_line") is True and ln.get("pooled_lower_q025_gt_0") is True
+             and ln.get("positive_folds_ge_min") is (want_pos >= min_pos) and ln.get("pass") is want_pass and js.get("arm") == a)
+        res["cases"][name] = {**r, "pattern": pattern, "expected": e, "expect_seconds": round(time.time() - t0, 1),
+                              "expect_stderr": er.stderr.strip().splitlines()[-1:], "reader_pooled": js.get("pooled", {}).get("diff"),
+                              "reader_per_fold": {k: v.get("diff") for k, v in pf.items()}, "line": ln, "max_abs_dev_vs_expectation": dev,
+                              "want_pass": want_pass, "want_positive_folds": want_pos, "ok": bool(g)}
+        print(f"{name}: {'ok' if g else 'NOT OK'} pooled {js.get('pooled', {}).get('diff')} expected {e.get('pooled_diff')} dev {dev} "
+              f"positive folds {ln.get('positive_folds')} pass {ln.get('pass')}", flush=True)
+        ok &= bool(g)
+        shutil.rmtree(d)   # disk: the synthetic score copies (about 0.3 GB per case)
+
     def one(c):
         name, fam, mutate, expect, extra = c
         d = work / name
@@ -356,7 +511,7 @@ def main():
         mutate(d)
         r = run_reader(fam, FAM[fam]["arm"], d, *extra)
         return name, {**r, "expect": expect, "ok": r["rc"] != 0 and any(expect in x for x in r["stop"])}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=WORKERS) as ex:
         for name, rec in ex.map(one, cases):
             res["cases"][name] = rec
             ok &= rec["ok"]

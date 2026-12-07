@@ -27,7 +27,8 @@ z(production MLP) + z(L24) + z(FF archive runs/fwdcv_20261020T132042Z_3); replac
 fuse3 + z(new); copy control = fuse3 + z(baseline).
 Reader checks (stop on failure, before any statistic of a new model):
   - inputs pinned by sha256 (exam, gl5_common, the archives and their configs, the readings with the known numbers, the two scorers,
-    the trainer and GNN wrapper, tune_ckpt.py, t3_check.py and read_tune2.py (expected configs));
+    the trainer and GNN wrapper, tune_ckpt.py, t3_check.py (pinned since appendix C supplement 1, review item 3) and read_tune2.py
+    (expected configs));
   - known numbers (<= 1e-12): the GNN-long stop-loss reading recomputed from the same exam (L24 archive - production GNN archive per
     fold 0-4, pooled 1-4, NPtims / NPother / B / B_pc, leave one fold out: pooled +.0260 (+.0221..+.0299)); the premise's fold-0 NP
     RRs of the MLP / GNN / FF archives; fold-0 fuse3 (point and interval) = the GNN768 reading's;
@@ -48,6 +49,8 @@ Reader checks (stop on failure, before any statistic of a new model):
 Modes:
     .venv/bin/python -I stoploss_tune.py --family mlp|gnn --arm ARM        # the reading, once per family
                                                                          # -> runs/probes/tune1206/stoploss_<family>.{json,txt}
+                                                                         # (json keys mode "real", family, arm, pass, line, reader_sha256:
+                                                                         # tune_final.sh trains a final only on a pass of its arm)
     .venv/bin/python -I stoploss_tune.py --family F --dry-archive           # new := the baseline itself: every difference exactly 0
                                                                          # -> runs/probes/tune1206/stoploss_dry/dry_archive_<F>.{json,txt}
     .venv/bin/python -I stoploss_tune.py --family F --arm ARM --dry-real DIR  # the reading's code path on a test directory laid out as
@@ -112,6 +115,9 @@ PINS = {EXAM / "rows.parquet": "fd2ae1d7032f158ff6afccf07268db68c3ef9de4712f370d
         TC.WRAP: TC.WRAP_SHA,
         CKPT_TOOL: "afc320210cd7eb7aecc1594f057be7fd18f330fb23f9b79be33d7e8804579c9c",
         Path(RT2.__file__): "81bd4f4cee12768422521d1f00756de2c52d7be2aee5a93af21adf6722d50ae5",
+        # review item 3 (appendix C supplement 1): t3_check.py, whose expected_config / config_problems / history_record / L24F_NLL /
+        # INIT_TOL / TRAINER(_SHA) / WRAP(_SHA) this reader uses (the file as of supplement 1: item 9 changed only its final checks)
+        Path(TC.__file__): "10b53898803b305ec25332a7138aacd1426564cffef1d3defad3305200f748bc",
         MLP_ARCH: "37f15241e4628a63f96b425e33e5965913fc43f20960aedd7ec829c08c3c60d0",
         MLP_ARCH.parent / "config.json": "436c71c311ceef67c13458eb0668fa3f909649eded67da99355d5604fcbdb5b0",
         GNN_ARCH: C.ARCHIVE_SHA,
@@ -685,8 +691,8 @@ def main():
     if mode == "real" and started.exists():
         die(f"{started} exists: the {fam} reading has been started once already (a second run refuses)")
     me = C.file_sha256(__file__)
-    res = {"mode": mode + (f" (dry-real copy: {base})" if args.dry_real else ""), "family": fam, "started_utc": now_utc(),
-           "reader": str(Path(__file__).resolve()), "reader_sha256": me,
+    res = {"mode": mode + (f" (dry-real copy: {base})" if args.dry_real else ""), "family": fam, "arm": args.arm if mode == "real" else None,
+           "started_utc": now_utc(), "reader": str(Path(__file__).resolve()), "reader_sha256": me,
            "registration": check_registration(me, strict=(mode == "real" and not args.dry_real)),
            "boot": {"reps": C.BOOT_REPS, "seed": C.BOOT_SEED, "interval": "2.5-97.5% quantiles of the replicate means",
                     "se": "SD (ddof 1) of the replicate means (report only)"},

@@ -13,11 +13,17 @@ run, before its last-epoch weights are taken (tune_folds.sh / tune_final.sh call
       - history: epochs 0..E; GNN fold: the --init record (epoch -1) with dev NLL = the fold's L24 best (3.6180 / 3.6270 / 3.5712 /
         3.6164) +- .001; final: no dev set (dev NLL null, no init record);
       - training log: the run directory; pinned arms: "pinned library shares" = the fold's own spectrum shares (the trainer's
-        printout, 3 decimals) within .0006 and the sampling shares within .002 of the pinned ones; final MLP: train rows 1,858,164 /
-        264,772 structures / dev 0 (the wave-2 CPU check of --fold -1 --all-structures); rows, structures, dev, vocabulary sizes and
-        (GNN) graphs recorded;
+        printout, 3 decimals) within .0006 and the sampling shares within .002 of the pinned ones; final (MLP and, since appendix C
+        supplement 1 / review item 9, GNN too): train rows 1,858,164 / 264,772 structures / dev 0 (the wave-2 CPU check of --fold -1
+        --all-structures; appendix C's GNN final smoke had the same); rows, structures, dev, vocabulary sizes and (GNN) graphs
+        recorded;
       - trainer record: trainer = /root/wt-tune3/scripts/train_forward.py c9952053..., GNN wrapper train_wrap_t2.py 20784b8e...
       Also recorded: the treepeak measurement of the training (peak RSS, GPU), seconds per epoch, smoke seconds per step.
+  final-record --job ARM:final --run RUN --weights DIR --trainer-record F --run-check JSON [--folds-root DIR] --out JSON
+      finals/<arm>/w/final/provenance_final.json (what a final is). Review item 9: also the m1_run of the final against the production
+      MLP final's and the L24 final's (MLP-star finals take the recipe's runs/m1_20261011T042236Z, the production finals
+      runs/m1_20261008T190411Z: recorded with the evidence that the training rows and the vocabulary are the same), and, report only,
+      the final's last-epoch train NLL against the arm's fresh folds 1-4 (<folds-root>/<arm>/logs/check_f<k>.json).
   smoke-summary --roots DIR [DIR ...] --out JSON
       Collects the smoke's run checks, peaks, scorer configs and probe results (report).
 """
@@ -199,13 +205,11 @@ def cmd_run(a):
             pass
         else:
             probs.append("sampling-share lines in an arm with the uniform sampler")
-    if k == "final" and a.kind == "mlp" and ev.get("rows"):
+    if k == "final" and ev.get("rows"):   # both families (review item 9: the GNN final is held to the same rows as the MLP final)
         got = {x: ev["rows"][x] for x in FINAL_ROWS}
         rec["final_rows_expected"] = FINAL_ROWS
         if got != FINAL_ROWS:
             probs.append(f"final rows {got}, expected {FINAL_ROWS} (wave-2 CPU check of --fold -1 --all-structures)")
-    elif k == "final" and ev.get("rows"):
-        rec["final_rows_vs_mlp_final_expectation"] = {x: [ev["rows"][x], FINAL_ROWS[x]] for x in FINAL_ROWS}
     try:
         tr = Path(a.trainer_record).read_text(encoding="utf-8")
     except OSError as e:
@@ -260,10 +264,51 @@ def cmd_final_record(a):
            "script_sha256": sha(__file__), "written_utc": __import__("time").strftime("%Y-%m-%dT%H:%M:%SZ", __import__("time").gmtime())}
     if kind == "gnn":
         rec["init_best_pt_sha256"] = sha(R / L24FINAL / "best.pt")
+    # review item 9: the m1_run against the production finals' (a recorded difference, not a problem: what the final is trained on
+    # is the training rows and the vocabulary, both checked equal here)
+    m1 = chk.get("config", {}).get("m1_run")
+    prod_m1 = json.loads((PROD_FINAL / "config.json").read_text(encoding="utf-8")).get("m1_run")
+    l24_m1 = json.loads((R / L24FINAL / "config.json").read_text(encoding="utf-8")).get("m1_run")
+    rows = chk.get("log", {}).get("rows") or {}
+    rows_ok = {x: rows.get(x) for x in FINAL_ROWS} == FINAL_ROWS
+    voc_ok = bool((chk.get("vocab") or {}).get("equal")) and fin["vocab_sha256"] == sha(PROD_FINAL / "vocab.npz")
+    rec["m1_run_vs_production"] = {
+        "m1_run": m1, "production_mlp_final": str(PROD_FINAL.relative_to(R)), "production_mlp_final_m1_run": prod_m1,
+        "l24_final": L24FINAL, "l24_final_m1_run": l24_m1, "m1_run_equals_production_final": m1 == prod_m1,
+        "train_rows_equal_final_rows": rows_ok, "final_rows": FINAL_ROWS, "vocab_equals_production_final": voc_ok,
+        "note": ("same m1_run as the production finals" if m1 == prod_m1 else
+                 f"m1_run {m1} (the recipe's) differs from the production MLP final's / the L24 final's {prod_m1}; the training rows "
+                 f"(train {FINAL_ROWS['train']:,} / {FINAL_ROWS['structures']:,} structures / dev 0, this run's log: "
+                 f"{'equal' if rows_ok else 'NOT equal'}) and the vocabulary (= the production final's 1c8bebcc..., this run: "
+                 f"{'equal' if voc_ok else 'NOT equal'}) are the same; the training-row sha256 of the two m1 runs' --fold -1 "
+                 "--all-structures row sets were found equal by the CPU check of review runs/probes/tune1206/review_folds.md item 9; "
+                 "export_bundle checks only fold = -1, load_forward uses only the checkpoint's metadata")}
+    if not rows_ok:
+        probs.append(f"final rows {rows}, expected {FINAL_ROWS}")
+    if not voc_ok:
+        probs.append("final vocabulary is not the production final's")
+    # report only: the last-epoch train NLL of the final against the arm's fresh folds 1-4 (their run checks' history records)
+    folds = {}
+    for k in (1, 2, 3, 4):
+        p = Path(a.folds_root) / arm / "logs" / f"check_f{k}.json"
+        try:
+            folds[str(k)] = json.loads(p.read_text(encoding="utf-8")).get("history", {}).get("train_nll_last")
+        except (OSError, ValueError):
+            folds[str(k)] = None
+    fin_nll = chk.get("history", {}).get("train_nll_last")
+    have = [v for v in folds.values() if isinstance(v, (int, float))]
+    rec["report_only_train_nll_last"] = {
+        "final": fin_nll, "folds_1_4": folds, "folds_root": str(a.folds_root),
+        "folds_mean": sum(have) / len(have) if have else None,
+        "final_minus_folds_mean": (fin_nll - sum(have) / len(have)) if (have and isinstance(fin_nll, (int, float))) else None,
+        "folds_range": [min(have), max(have)] if have else None,
+        "note": "report only (no gate): the final trains on all structures, the folds on 4/5 of them; EMA arms' train NLL is the raw model's"}
     rec["problems"] = probs
     Path(a.out).write_text(json.dumps(rec, indent=1, default=str), encoding="utf-8")
+    nl = rec["report_only_train_nll_last"]
     print(f"final record {a.out}: {arm} epoch {rec['epoch']} ({rec['source']}), weights {rec['weights_sha256'][:12]}, vocab "
-          f"{rec['vocab_sha256'][:12]}" + (f"; PROBLEMS {probs}" if probs else ""))
+          f"{rec['vocab_sha256'][:12]}; m1_run {'= production' if m1 == prod_m1 else 'differs from production (rows / vocabulary equal: ' + str(rows_ok and voc_ok) + ')'}; "
+          f"last train NLL {fin_nll} vs folds 1-4 {nl['folds_range']} (report only)" + (f"; PROBLEMS {probs}" if probs else ""))
     return 0 if not probs else 3
 
 
@@ -312,6 +357,7 @@ def main():
     f.add_argument("--weights", required=True)
     f.add_argument("--trainer-record", required=True)
     f.add_argument("--run-check", required=True)
+    f.add_argument("--folds-root", default=str(R / "runs" / "probes" / "tune1206" / "folds"))
     f.add_argument("--out", required=True)
     s = sub.add_parser("smoke-summary")
     s.add_argument("--roots", nargs="+", required=True)
