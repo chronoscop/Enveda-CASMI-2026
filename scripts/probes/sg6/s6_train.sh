@@ -28,7 +28,7 @@
 #     formal dry runs (S_g6 := the build's S_g columns, kind sg; S_g6 := S_g5's tables, kind s5; both need S_g5's RANKS_DONE and its
 #     reading) -> RANKS_DONE (or RANKS_FAIL <reason>); then the models' small records to s2/model_records and the RAM input tables deleted.
 # Resources: a process starts only when cgroup (total_rss + total_shmem) + its reserve <= 115 GB (reserves from measured peaks: assemble 5
-# (4.0), path MLP 40 (34.8) / GNN 20, residual 15 (MLP 11.6, GNN 5.6 with 4 workers), gates 6 (1.5), inputs 12 (9.9), trees 40 (S_g5 ~37),
+# (4.0), path MLP 40 (34.8) / GNN 20, residual 15 (MLP 11.6, GNN 5.6 with 4 workers), gates 6 (1.5), inputs 12 (9.9), trees 50 (smoke 46.6),
 # networks 30 (not measured here), build 40 (S_g5 ~37), build gates 10, dry run 8 (6.1) GB; CPU-run smokes), and, for trees and
 # builds, total_rss < 80 GiB (S_g5's rule); free disk >= 10 GB (+1 GB for the score runs). The S_g5 build (TREES_DONE without RANKS_*) is
 # waited for before any start. Deadlines: training starts 12-08 08:00 AZ (15:00Z); rank tables 12-08 16:00 AZ (23:00Z).
@@ -282,7 +282,7 @@ train_side() {
       cargs=""; [ "$a" = "C" ] && cargs="--c-dumps $CD"
       tries=0
       while true; do
-        need_room "trees hot_${a}_s$s fold $k" 40 1
+        need_room "trees hot_${a}_s$s fold $k" 50 1
         log "trees hot_${a}_s$s fold $k: start ($(res_line))"
         PYTHONPATH=$R/src $PY -u scripts/train_c_rankers.py --config hot --arm $a --seed $s --folds $k --threads $TREE_THREADS --hot-runs $HOT \
           --m1-run $M1 --base-dumps $BASE $cargs --out-root $RK >> $L/trees_${a}_s$s.log 2>&1 < /dev/null

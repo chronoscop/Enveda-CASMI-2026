@@ -164,6 +164,11 @@ def gate_c6(k=None):
             sub = "rankers" if g in ("H6", "HC6") else "nets"
             ref_run = ref_root / sub / Path(C.GROUPS[g][1][s]).name
             sg_run = Path(C.GROUPS[REF6_SG[g]][1][s])
+            missing = [str(p) for p in (run / "config.json", ref_run / "config.json", sg_run / "config.json") if not p.is_file()]
+            if missing:
+                out[f"{g}_s{s}"] = {"missing": missing, "pass": False}
+                ok = False
+                continue
             mine = Q.read_json(run / "config.json")
             ref = Q.read_json(ref_run / "config.json")
             sgc = Q.read_json(sg_run / "config.json")
@@ -175,8 +180,9 @@ def gate_c6(k=None):
             if g in ("H6", "HC6"):
                 rec["dumps_ok"] = bool(mine["dumps"] == {str(j): [mine_base[j]] + ([Q.C_DUMPS[j]] if g == "HC6" else []) for j in range(5)}
                                        and ref["dumps"] == {str(j): [s5_base[j]] + ([Q.C_DUMPS[j]] if g == "HC6" else []) for j in range(5)})
-                rec["weights_identical"] = (Q.sha256(run / "weights.parquet") == Q.sha256(ref_run / "weights.parquet")
-                                            == Q.sha256(sg_run / "weights.parquet"))
+                rec["weights_identical"] = bool(all((d_ / "weights.parquet").is_file() for d_ in (run, ref_run, sg_run))
+                                                and Q.sha256(run / "weights.parquet") == Q.sha256(ref_run / "weights.parquet")
+                                                == Q.sha256(sg_run / "weights.parquet"))
                 fits = Q.read_json(run / "fits.json") if (run / "fits.json").is_file() else {}
                 rec["folds_trained"] = all(f"fold_{j}" in fits and (run / f"fold_{j}.txt").is_file() and (run / f"oof_f{j}.npy").is_file() for j in folds)
                 rec["flag_columns_ok"] = "flag_columns" not in mine and "flag_columns" not in ref
