@@ -691,7 +691,12 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     (molecule_id, s_star, arm) and each arm's lists in the submission's format (gl_gate_arm_a_prime.csv, gl_gate_arm_s.csv). gl_arms
     (research only, needs the switched-on block and dump_candidates): candidate_dump is the S arm's dump (each row's GNN-long ll and
     cosine in gfwdl_ll / gfwdl_cos), candidate_dump_gl_off the A path's dump of the same candidate rows; the submission files are the
-    gated lists."""
+    gated lists.
+    S_g5 / S_g6 (2026-12-07, runs/probes/deploy5/design.md): the block's "forwards" list holds several forward slots (each replaces or
+    adds one forward-feature block; gl_arm.forward_slots), scored one after the other on the same candidate rows and checked against
+    the A path's scores of their reference family (forward / forward2 / forward3); the dump's raw columns are gfwdl_ll / gfwdl_cos for
+    the gfwd slot and <prefix>l_ll / <prefix>l_cos for the others. With gl_arms and a research "ref" block, the reference groups rank
+    the same S table: gl_gate_arm_ref.csv and candidate_dump_gl_ref."""
     import numba
     if popularity_arms and not (popularity_alias and dump_candidates):
         raise ValueError("popularity_arms needs popularity_alias and dump_candidates")
@@ -884,7 +889,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
             gl_info = {"enabled": True, "active": False, "strict": gl_strict, "arms": bool(gl_arms)}
             try:
                 t_gl = time.monotonic()
-                gl_arm = GLArm(bundle, config, compute_device(), alt_groups if c_config is not None else ())
+                gl_arm = GLArm(bundle, config, compute_device(), alt_groups if c_config is not None else (), load_ref=bool(gl_arms))
                 timings["gl_load_seconds"] = round(time.monotonic() - t_gl, 1)
                 gl_info.update(gl_arm.summary())
                 print("gnnlong S arm: " + json.dumps(gl_arm.summary()), flush=True)
@@ -1100,21 +1105,29 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
             if gl_arm is not None:   # S_g: the S arm on the A path's table, with the A path's source-shift record fixed, then the gate
                 a_table, a_dump = m3_features, dump
                 gl_gate = GLGate(gl_arm.gate_threshold, batch_s_star(tables[0]), list(rows_by_molecule.keys()))
+                gl_ref_out = {}   # research (gl_arms with a reference block): the reference arm's lists and dump
                 orders, m3_features, dump, gl_scores = apply_gl_arm(
                     gl_arm, gl_strict, orders, m3_features, dump, shift, queries_t, reference, prior, c_scores,
-                    lambda: forward_candidate_scores(_forward_scorer(bundle, gl_arm.forward_config), merged, molecule_rows, curated,
-                                                     *_forward_inputs(test), pool, extra, fingerprints, workers=threads or available_cpus()),
-                    forward2, gl_info, timings, gl_gate)
+                    lambda slot: forward_candidate_scores(_forward_scorer(bundle, slot), merged, molecule_rows, curated,
+                                                          *_forward_inputs(test), pool, extra, fingerprints,
+                                                          workers=threads or available_cpus()),
+                    {"forward": forward, "forward2": forward2, "forward3": forward3}, gl_info, timings, gl_gate, ref_out=gl_ref_out)
                 if gl_scores is None:
                     gl_gate = None
                 if gl_strict and not (gl_info.get("active") and gl_scores is not None):   # computed even when every molecule is gated
                     raise AssertionError("strict run: the gnnlong S arm is not active")
-                if gl_scores is not None:   # the candidate dump: the S arm's (with each row's GNN-long scores), and with gl_arms the A path's
+                if gl_scores is not None:   # the candidate dump: the S arm's (with each row's slot scores), and with gl_arms the A path's
+                    slot_raw = {}       # each slot's raw (ll, cos): gfwdl_ll / gfwdl_cos for gfwd (S_g's names), <prefix>l_ll / _cos
+                    for slot, pair in zip(gl_arm.slots, gl_scores):
+                        name = "gfwdl" if slot["prefix"] == "gfwd" else f"{slot['prefix']}l"
+                        slot_raw[f"{name}_ll"] = np.asarray(pair[0], np.float64)
+                        slot_raw[f"{name}_cos"] = np.asarray(pair[1], np.float64)
                     gl_dump_spec = {"config": {**config, "m3": gl_arm.m3_for_dump},
-                                    "extra": {**(alias_rows or {}), "gfwdl_ll": np.asarray(gl_scores[0], np.float64),
-                                              "gfwdl_cos": np.asarray(gl_scores[1], np.float64)},
-                                    "off": (a_table, a_dump) if gl_arms else None}
-                del a_table, a_dump
+                                    "extra": {**(alias_rows or {}), **slot_raw},
+                                    "off": (a_table, a_dump) if gl_arms else None,
+                                    "ref": ((m3_features, gl_ref_out["dump"], {**config, "m3": gl_arm.ref["m3_for_dump"]})
+                                            if gl_arms and gl_ref_out.get("dump") is not None else None)}
+                del a_table, a_dump, gl_ref_out
             gen_count = len(generated) if generated is not None else None
             smiles = np.concatenate([smiles] + [e.output_smiles.to_numpy() for e in extra])
             keys = np.concatenate([keys] + [e.official_key.to_numpy() for e in extra])
@@ -1164,6 +1177,12 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                                                    list(rows_by_molecule.keys()), tables[0], config, bundle, pc_diagnostics,
                                                    extra_columns=alias_rows)
                 print(f"candidate dump (gnnlong off, the A path): {info_gl_off['rows']:,} rows -> {folder}", flush=True)
+            if gl_dump_spec is not None and gl_dump_spec.get("ref") is not None:   # gl_arms + a reference block: its dump
+                folder = out_dir / f"{CANDIDATE_DUMP}_gl_ref"
+                ref_table, ref_dump, ref_config = gl_dump_spec["ref"]
+                info_gl_ref = write_candidate_dump(folder, ref_table, ref_dump, keys, smiles, list(rows_by_molecule.keys()), tables[0],
+                                                   ref_config, bundle, pc_diagnostics, extra_columns=alias_rows)
+                print(f"candidate dump (gnnlong reference arm): {info_gl_ref['rows']:,} rows -> {folder}", flush=True)
             gl_dump_spec = None
             if arm_off is not None:   # popularity_arms: the official-key arm's dump next to it
                 folder = out_dir / f"{CANDIDATE_DUMP}_alias_off"

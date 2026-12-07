@@ -84,6 +84,7 @@ def _arm(model, used, raise_in=None):
     """A GLArm without files: the given groups over the A table's features."""
     arm = GLArm.__new__(GLArm)
     arm.used, arm.alt_groups, arm.veto, arm.block, arm.gate_threshold, arm.forward_config = list(used), (), 0.0, {}, 0.8, {}
+    arm.slots, arm.legacy, arm.ref = [{"prefix": "gfwd", "mode": "replace", "reference": "forward2"}], True, None
     arm.model = model
     if raise_in == "rank":
         arm.used = list(used) + ["no_such_column"]
@@ -105,7 +106,7 @@ def _stage(threshold=0.8, s_star=None, seed=SEED, strict=True, raise_in=None, sa
     arm = _arm(model if same_model else _groups(used, seed + 5), used, raise_in)
     new = _new_scores(forward2) if scores is None else scores(forward2)
 
-    def score_fn():
+    def score_fn(slot):
         if raise_in == "scores":
             raise RuntimeError("GNN-long scoring broke")
         return new
@@ -266,7 +267,7 @@ def test_an_error_in_the_s_arm_or_the_gate_falls_back_to_a_prime_for_the_whole_b
             raise RuntimeError("gate broke")
         gate.apply = broken
 
-    def score_fn():
+    def score_fn(slot):
         if where == "scores":
             raise RuntimeError("scoring broke")
         return new
@@ -286,10 +287,10 @@ def test_an_error_in_the_s_arm_or_the_gate_falls_back_to_a_prime_for_the_whole_b
 
 def test_no_arm_leaves_the_a_path_untouched_and_no_gate_is_an_error():
     queries, lists, table, dump, est, model, used, forward2 = _a_path(SEED)
-    out = apply_gl_arm(None, False, lists, table, dump, est, queries, None, None, None, lambda: 1 / 0, forward2, {}, {}, None)
+    out = apply_gl_arm(None, False, lists, table, dump, est, queries, None, None, None, lambda slot: 1 / 0, forward2, {}, {}, None)
     assert out[0] is lists and out[1] is table and out[2] is dump and out[3] is None
     info = {}
-    out = apply_gl_arm(_arm(model, used), False, lists, table, dump, est, queries, None, None, None, lambda: forward2, forward2, info, {},
+    out = apply_gl_arm(_arm(model, used), False, lists, table, dump, est, queries, None, None, None, lambda slot: forward2, forward2, info, {},
                        None)
     assert out[0] is lists and "fallback" in info
 
