@@ -85,7 +85,8 @@ def provenance_checks(fam, arm, k, src):
     c["weights_are_best_pt_now"] = wsha is not None and prov.get("weights_sha256") == wsha
     c["scorer_pinned"] = prov.get("scorer_sha256") == (Q.SCORER_MLP_SHA if fam == "mlp" else Q.SCORER_GNN_FOLD_SHA)
     c["device_cuda"] = prov.get("device") == "cuda"
-    c["probe_accept"] = probe.get("accept") is True and probe.get("arm") == arm
+    c["probe_accept"] = (probe.get("accept") is True and probe.get("arm") == arm and not probe.get("smoke")
+                         and (k == 0 or probe.get("fold") == k))
     if fam == "mlp":
         ms = cfg.get("models", {})
         c["config_models_is_fold_model"] = list(ms) == [str(k)] and Q.same_path(ms[str(k)], model)
