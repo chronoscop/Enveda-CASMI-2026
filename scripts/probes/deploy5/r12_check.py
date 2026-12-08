@@ -60,6 +60,16 @@ cv world model (S_g6', B') vs (S_g, B') reproduces S_g6''s CV reading's line 6 (
          Tests write DIR/r12_check_test_<kind>.json and DIR/tables_<kind> (the dry CV tables); no marker; exit 0 when every known answer
          holds, 1 otherwise.
 
+TUNE appendix R13 item 4 (the move to the RTX 5090; this version): S_g5's run in (1), in the A' consistency line and in the world's
+d12 is G5x, S_g5's five external batches rerun on the 5090 with S_g5's deployment bundle and deploy5 step 3's commands (g5x_run.sh), in
+runs/probes/deploy5/ext_g5x (name G5); g5x_noise.py verify (pinned) must pass on it (its record and noise record consistent with every
+output file, n' recounted; formal: the fixed folder, g5x_run.sh's metadata, the pinned code and bundle, an RTX 5090) or the check refuses
+(exit 3; never a fallback to the 4090 run). The A' line's threshold is max(36, 2 n') with n' = G5x's A' answer ranks differing from S_g's
+archived run (g5x_noise.json). S_g5's 4090 run (runs/probes/deploy5/ext) and its readings stay the pinned inputs of the built-in checks
+(the 4090 S_g5 columns rebuilt from its dumps = ext_rr_g5*.parquet / ext_read_g5.json) and of the world's S_g5 external column
+(ext_rr_g5 rr_N_pk; the line: S_g6' = clip(that + d12, 0, 1)) and of the c term; G5x against the 4090 run is reported. Known answers
+(--test) take --g5x DIR (default the fixed folder): with DIR = a copy of the 4090 run they are the registered ones (s5: all 0; sg).
+
     cd /root/Enveda-CASMI-2026 && .venv/bin/python -I -B /root/wt-deploy5/scripts/probes/deploy5/r12_check.py
 """
 import os
@@ -101,13 +111,16 @@ EXT5, EXT5_NAME = ROOT / "runs/probes/deploy5/ext", "G5"
 SG_EXT, SG_NAME = ROOT / "runs/probes/gnnlong/step2/ext", "GL"
 NOISE = ROOT / "runs/probes/deploy5/ext6_noise/ext_read_g6_dry.json"
 NOISE_N, STOP_THRESHOLD = 18, 36                     # R8 supplement 2: n = 18, threshold max(25, 2n) = 36
+G5X, G5X_NAME = ROOT / "runs/probes/deploy5/ext_g5x", "G5"   # TUNE R13 item 4: G5x, the S_g5 reference of (1) and the A' line
+R13_MIN = 36                                          # TUNE R13 item 4: the A' line's threshold max(36, 2 n')
 S6_RUN = ROOT / "runs/probes/sg6/s2"
 S6_BUILD, S6_READ = S6_RUN / "build", S6_RUN / "read/read.json"
 S5_BUILD = ROOT / "runs/probes/ffadd/s2/build"
 S5_READ = ROOT / "runs/probes/ffadd/s2/read/read.json"
 SCRIPT_PINS = {"ext_read_g6.py": "af302d6d7172603c683b13c34b31b79def5067a139b95c0aa34b550d42dcc6fa",   # TUNE appendix R11
                "world_g6.py": "4f4ef869fa8bf2b71468d1d3124521da89eefe8b0889b64c1890f550ff07580c",      # TUNE appendix R11
-               "s6p_checks.py": "33074bfa74b4ef31c35d669a5a1388f989e5f91e751b480ee351d5e036f1d287"}    # s6p_step3.sh's CK_SHA
+               "s6p_checks.py": "33074bfa74b4ef31c35d669a5a1388f989e5f91e751b480ee351d5e036f1d287",    # s6p_step3.sh's CK_SHA
+               "g5x_noise.py": "97b62f0389fac319f9f0ef7dabc4499c244fb29e7b8fdafe9b0d62f4652bd2e6"}    # TUNE R13 item 4 (G5x's record, n')
 EXT6_READER_SHA, WORLD6_SHA = SCRIPT_PINS["ext_read_g6.py"], SCRIPT_PINS["world_g6.py"]
 EXT5_READER_SHA = "575d954d65d2c5c098ba24fece0d7eefab027356012cffaba9247a1a67aae6d1"     # ext_read_g5.py (FFADD appendix C)
 WORLD5_SHA = "07757899de58ddec7e8112c7f0f501e2acc07adfebfa8799e7fb2acad1ca384d"          # world_g5.py (idem)
@@ -134,7 +147,7 @@ CANDIDATE = {"formal": {"runs": EXT6, "name": EXT6_NAME, "who": "S_g6'"},
              "s5": {"runs": EXT5, "name": EXT5_NAME, "who": "S_g5 (known answer: S_g6' := S_g5)"},
              "sg": {"runs": SG_EXT, "name": SG_NAME, "who": "S_g (known answer: S_g6' := S_g)"}}
 LINE1 = "(1) ext: mean d12 = (S_g6' - A')_run6 - (S_g5 - A')_run5 over the 1,192 >= 0"
-LINE_A = "A' consistency: molecules with a different A' answer rank (1,353) <= max(25, 2 x 18) = 36"
+LINE_A = "A' consistency (S_g6' run vs G5x): molecules with a different A' answer rank (1,353) <= max(36, 2 x n') (TUNE R13 item 4)"
 LINE2 = {"cv": "(2) world cv (cold): dE[max] (S_g6', B') vs (S_g5, B') >= 0",
          "ext": "(2) world ext (cold): dE[max] (S_g6', B') vs (S_g5, B') >= 0"}
 
@@ -241,6 +254,21 @@ def stop_line(statistic, floor):
     threshold = max(25, 2 * int(floor))
     return {"statistic": int(statistic), "noise_floor": int(floor), "threshold": threshold, "stop": bool(statistic > threshold),
             "pass": bool(statistic <= threshold), "rule": "stop when the statistic > max(25, 2 x the noise floor)"}
+
+
+def stop_line_r13(statistic, n_prime):
+    """TUNE R13 item 4: stop when the statistic is above max(36, 2 x n'), n' = G5x's A' noise floor (g5x_noise.json)."""
+    threshold = max(R13_MIN, 2 * int(n_prime))
+    return {"statistic": int(statistic), "noise_floor": int(n_prime), "threshold": threshold, "stop": bool(statistic > threshold),
+            "pass": bool(statistic <= threshold), "rule": "stop when the statistic > max(36, 2 x n') (n' = G5x's, TUNE R13 item 4)"}
+
+
+def g5x_reference(GX, folder, formal):
+    """G5x (TUNE R13 item 4) by g5x_noise.verify (pinned): refuse on any problem; no fallback to the 4090 run."""
+    probs, info = GX.verify(Path(folder), formal)
+    if probs or not info:
+        refuse(f"G5x reference {folder}: " + "; ".join(probs or ["no record"]))
+    return info
 
 
 def negate_world(w):
@@ -362,12 +390,13 @@ def table(path):
     return t
 
 
-def per_molecule(EX6, cand_runs, cand_name, lab):
+def per_molecule(EX6, cand_runs, cand_name, lab, ref_runs=EXT5, ref_name=EXT5_NAME):
     """Both runs per molecule from their dumps: the candidate run (S arm candidate_dump, A' candidate_dump_gl_off, its gate) and S_g5's
-    run (the same); the A' comparison of the two runs (ext_read_g6.compare_a with S_g5's run as the reference)."""
+    run (the same; ref_runs: G5x for the lines, the 4090 run for the built-in checks); the A' comparison of the two runs
+    (ext_read_g6.compare_a with S_g5's run as the reference)."""
     frames, acmp = [], {}
     for b in list(EX6.BATCHES) + ["myco"]:
-        run_c, run_5 = Path(cand_runs) / f"{cand_name}_{b}", EXT5 / f"{EXT5_NAME}_{b}"
+        run_c, run_5 = Path(cand_runs) / f"{cand_name}_{b}", Path(ref_runs) / f"{ref_name}_{b}"
         rec, aC, a5, gC, g5 = EX6.compare_a(b, run_c, run_5, lab)
         n_want = EX6.MYCO_N if b == "myco" else EX6.BATCHES[b]
         if len(aC) != n_want:
@@ -470,10 +499,12 @@ def run(args):
     t0 = time.time()
     rec = {"kind": "r12_check", "mode": kind if formal else f"test-{kind}", "checker_sha256": me, "worlds": args.n, "prior": "FR", "seed": 1,
            "candidate": {"runs": str(CANDIDATE[kind]["runs"]), "name": CANDIDATE[kind]["name"], "who": CANDIDATE[kind]["who"]},
-           "incumbent": {"runs": str(EXT5), "name": EXT5_NAME, "who": "S_g5"},
+           "incumbent": {"runs": str(args.g5x), "name": G5X_NAME, "who": "S_g5 (G5x: its five batches rerun on the 5090, TUNE R13 item 4)",
+                         "readings_4090": str(EXT5)},
            "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     # ---- refusals (nothing written before they all pass)
     EX6, W6, CK = load_pinned("ext_read_g6.py"), load_pinned("world_g6.py"), load_pinned("s6p_checks.py")
+    GX = load_pinned("g5x_noise.py")
     rec["scripts_sha256"] = dict(SCRIPT_PINS)
     if formal:
         pre, reg_text, e6read, w6 = formal_preconditions(CK, me)
@@ -482,8 +513,11 @@ def run(args):
     rec["inputs_sha256"] = pinned_inputs()
     s5checks, e5read, w5, r5 = s5_readings()
     pre["S_g5 readings"] = s5checks
-    floor, floor_rec = noise_floor(EX6, reg_text)
+    _, floor_rec = noise_floor(EX6, reg_text)
     pre["noise floor"] = floor_rec
+    log(f"G5x reference {args.g5x}: g5x_noise.verify (formal {formal})")
+    g5x = g5x_reference(GX, args.g5x, formal)
+    pre["G5x reference (TUNE R13 item 4)"] = g5x
     log("S_g6' reader module (read_s6.py, pinned) loading")
     RS = W6.load_read_s6()
     rec["read_s6_sha256"] = W6.READ_S6_SHA
@@ -515,8 +549,22 @@ def run(args):
     lab, stored = labels(EX6)
     sg, sgm = table(SG_EXT / "ext_rr_gl.parquet"), table(SG_EXT / "ext_rr_gl_myco.parquet")
     e5, e5m = table(EXT5 / "ext_rr_g5.parquet"), table(EXT5 / "ext_rr_g5_myco.parquet")
-    log(f"per molecule: the candidate run {CANDIDATE[kind]['runs']} {CANDIDATE[kind]['name']} and S_g5's run {EXT5} {EXT5_NAME}")
-    frame, acmp = per_molecule(EX6, CANDIDATE[kind]["runs"], CANDIDATE[kind]["name"], lab)
+    log(f"per molecule: the candidate run {CANDIDATE[kind]['runs']} {CANDIDATE[kind]['name']} and S_g5's runs G5x {args.g5x} "
+        f"(the lines) and {EXT5} {EXT5_NAME} (4090; the built-in checks)")
+    frame, acmp = per_molecule(EX6, CANDIDATE[kind]["runs"], CANDIDATE[kind]["name"], lab, args.g5x, G5X_NAME)
+    frame4, _ = per_molecule(EX6, CANDIDATE[kind]["runs"], CANDIDATE[kind]["name"], lab)
+    if not frame4.index.equals(frame.index):
+        builtin_fail("G5x and S_g5's 4090 run hold other molecules")
+    g5x_vs_4090 = {"answer_rank_S_g5_gated_differ": int((frame.rank_g5 != frame4.rank_g5).sum()),
+                   "answer_rank_A_differ": int((frame.rank_A5 != frame4.rank_A5).sum()),
+                   "answer_rank_S_differ": int((frame.rank_S5 != frame4.rank_S5).sum()),
+                   "arm_differ": int((frame.arm_5 != frame4.arm_5).sum()),
+                   "term_g5_mean_G5x_minus_4090 (1,192)": float((frame.term_g5 - frame4.term_g5)[frame.batch != "myco"].mean()),
+                   "term_g5_molecules_differing (1,353)": int((frame.term_g5 != frame4.term_g5).sum())}
+    rec["G5x against S_g5's 4090 run (report)"] = g5x_vs_4090
+    log(f"G5x against the 4090 S_g5 run (report): {json.dumps(g5x_vs_4090)}")
+    main4 = frame4[frame4.batch != "myco"].copy()
+    myco4 = frame4[frame4.batch == "myco"].copy()
     myco = frame[frame.batch == "myco"].copy()
     main = frame[frame.batch != "myco"].copy()
     if len(main) != N_MAIN or set(main.index) != set(stored.index) or len(myco) != EX6.MYCO_N:
@@ -538,19 +586,22 @@ def run(args):
     if main[["sg_d", "c", "sg_ext", "g5_ext", "bp_ext"]].isna().any().any() or myco[["sg_d", "c"]].isna().any().any():
         builtin_fail("missing values in S_g's / S_g5's reading tables")
     inc_pairs = (("rank_g5", "rank_cand"), ("rank_A5", "rank_A"), ("rank_S5", "rank_C"), ("arm_5", "arm"))
-    builtin["S_g5 run = ext_rr_g5.parquet"] = match(main, e5, inc_pairs, "ext_rr_g5")
-    builtin["S_g5 run = ext_rr_g5_myco.parquet"] = match(myco, e5m, inc_pairs, "ext_rr_g5_myco")
+    builtin["S_g5 run (4090) = ext_rr_g5.parquet"] = match(main4, e5, inc_pairs, "ext_rr_g5")
+    builtin["S_g5 run (4090) = ext_rr_g5_myco.parquet"] = match(myco4, e5m, inc_pairs, "ext_rr_g5_myco")
     builtin["ext_rr_g5: rr_A_pk = S_g's rr_N_pk, rr_B_pk = S_g's rr_B_pk, rr_N_pk = clip(rr_A_pk + d)"] = {"pass": bool(
         np.array_equal(e5.rr_A_pk.reindex(main.index).to_numpy(), main.sg_ext.to_numpy())
         and np.array_equal(e5.rr_B_pk.reindex(main.index).to_numpy(), sg.rr_B_pk.reindex(main.index).to_numpy())
         and np.array_equal(main.g5_ext.to_numpy(), np.clip(main.sg_ext.to_numpy() + e5.d.reindex(main.index).to_numpy(), 0.0, 1.0)))}
     g_c = groups(main, "arm_c", "source_c", EX6.SOURCES, EX6.BATCHES)
     g_5 = groups(main, "arm_5", "source_5", EX6.SOURCES, EX6.BATCHES)
+    main4 = main4.join(stored[["set", "subset", "high"]])
+    g_54 = groups(main4, "arm_5", "source_5", EX6.SOURCES, EX6.BATCHES)
     same_groups = {g: bool(np.array_equal(g_c[g], g_5[g])) for g in g_c}
     for gname, n in EX6.DENOM.items():
         if gname in g_c and int(g_c[gname].sum()) != n:
             builtin_fail(f"{gname}: {int(g_c[gname].sum())} molecules, expected {n}")
-    builtin["term (S_g5 - A')_run5: group means = ext_read_g5.json"] = term_check(main, myco, "term_g5", e5read["pairs"][PAIR5_TERM], g_5)
+    builtin["term (S_g5 - A')_run5 (4090): group means = ext_read_g5.json"] = term_check(main4, myco4, "term_g5", e5read["pairs"][PAIR5_TERM],
+                                                                                         g_54)
     if kind == "formal":
         builtin.update(s6_reading_checks(main, myco, EXT6, "", e6read, EX6, g_c, "S_g6'"))
     elif kind == "sg":
@@ -619,11 +670,12 @@ def run(args):
     if formal:
         rec["started_marker"] = str(claim_started(OUT_STARTED))
         log(f"every refusal and built-in check passed; {OUT_STARTED} created (the check starts now, once)")
-    # A' consistency of the two runs (R8 supplement 1's statistic, threshold of R8 supplement 2)
+    # A' consistency of the two runs (R8 supplement 1's statistic; threshold max(36, 2 n') of TUNE R13 item 4)
     nf = EX6.noise_floor_measure(acmp)
-    line_a = stop_line(nf["a_answer_rank_differ"], floor)
-    rec["a_prime_consistency"] = {"reference_run": f"{EXT5} {EXT5_NAME} (S_g5's external run)", "comparison": acmp, "measure": nf,
-                                  "stop_line": line_a, "noise_floor_record": floor_rec}
+    line_a = stop_line_r13(nf["a_answer_rank_differ"], g5x["n_prime"])
+    rec["a_prime_consistency"] = {"reference_run": f"{args.g5x} {G5X_NAME} (G5x: S_g5's external batches rerun on the 5090)",
+                                  "comparison": acmp, "measure": nf, "stop_line": line_a, "g5x": g5x,
+                                  "noise_floor_record (4090, R8 supplement 2; report)": floor_rec}
     log(f"A' consistency: {nf['a_answer_rank_differ']} molecules with a different A' answer rank (threshold {line_a['threshold']}); "
         f"A' lists differ {nf['a_lists_differ (report)']} (report)")
     lines = {LINE_A: {"statistic": line_a["statistic"], "threshold": line_a["threshold"], "pass": line_a["pass"]}}
@@ -792,6 +844,8 @@ def main():
     ap.add_argument("--test", choices=["s5", "sg"], help="known answer: S_g6' := S_g5 (s5) or := S_g (sg); writes to --out")
     ap.add_argument("--out", help="--test: the output folder")
     ap.add_argument("--n", type=int, default=20000)
+    ap.add_argument("--g5x", help="--test: the G5x folder (default runs/probes/deploy5/ext_g5x; a copy of the 4090 run gives the registered "
+                                  "known answers); the formal check uses runs/probes/deploy5/ext_g5x only")
     ap.add_argument("--e6-rehearsal", help="--test sg: a folder with ext_read_g6.py --known-answer's output; the formal path's "
                                            "S_g6'-reading checks are run on it (S_g's archive as the S_g6 run)")
     args = ap.parse_args()
@@ -799,6 +853,9 @@ def main():
         refuse(f"run from {ROOT} (the readers' archived paths are relative to it)")
     if args.test is None and (args.out or args.n != 20000 or args.e6_rehearsal):
         refuse("the formal check uses 20,000 worlds and writes runs/probes/deploy5/r12/r12_check.json (no --out, no --e6-rehearsal)")
+    if args.g5x and args.test is None:
+        refuse("--g5x goes with --test (the formal check reads runs/probes/deploy5/ext_g5x only)")
+    args.g5x = Path(args.g5x) if args.g5x else G5X
     if args.e6_rehearsal and args.test != "sg":
         refuse("--e6-rehearsal goes with --test sg")
     if args.test is not None:

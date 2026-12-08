@@ -242,3 +242,30 @@ def test_main_refuses_other_cwd(monkeypatch, tmp_path):
 def test_scripts_pinned():
     for name, want in M.SCRIPT_PINS.items():
         assert _sha(D5 / name) == want
+
+
+# ---------------------------------------------------------------------------------------------------------------- TUNE R13 item 4 (G5x)
+def test_stop_line_r13_threshold_is_max_36_2n():
+    assert M.stop_line_r13(36, 18)["threshold"] == 36 and M.stop_line_r13(36, 18)["pass"] is True
+    assert M.stop_line_r13(37, 18)["stop"] is True
+    assert M.stop_line_r13(36, 5)["threshold"] == 36 and M.stop_line_r13(37, 5)["stop"] is True   # never below 36
+    assert M.stop_line_r13(40, 20)["threshold"] == 40 and M.stop_line_r13(41, 20)["stop"] is True
+
+
+def test_g5x_reference_refuses_missing_record(tmp_path):
+    GX = M.load_pinned("g5x_noise.py")
+    with pytest.raises(SystemExit) as e:
+        M.g5x_reference(GX, tmp_path, False)
+    assert _exit_code(e) == 3
+    with pytest.raises(SystemExit) as e:
+        M.g5x_reference(GX, tmp_path, True)
+    assert _exit_code(e) == 3
+
+
+@pytest.mark.parametrize("argv", [["--g5x", "x"], ["--g5x", "x", "--n", "20000"]])
+def test_main_refuses_g5x_without_test(monkeypatch, argv):
+    monkeypatch.chdir(M.ROOT)
+    monkeypatch.setattr("sys.argv", ["r12_check.py"] + argv)
+    with pytest.raises(SystemExit) as e:
+        M.main()
+    assert _exit_code(e) == 3
