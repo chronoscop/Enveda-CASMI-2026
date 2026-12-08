@@ -108,7 +108,22 @@ prio_acquire() {
   local n=0
   until prio_claim "$1"; do
     take_stale_prio && continue
-    [ $((n % 20)) -eq 0 ] && say "$1: waiting for another job's priority file ($(head -c 150 $PRIO 2> /dev/null))"
+    [ $((n % 300)) -eq 0 ] && say "$1: waiting for another job's priority file ($(head -c 150 $PRIO 2> /dev/null))"
+    n=$((n + 1)); sleep 2   # review 1.2: poll every 2 s so G5x claims the file before the S_g6' chain (which polls every 30 s)
+  done
+}
+order_guard() {   # TUNE R13 item 4 / review 1.2: G5x before any S_g6' external run; refuse once one exists
+  local f
+  for f in $P/ext6/G6_*; do
+    [ -e "$f" ] && fail "an S_g6' external run exists ($f): G5x must come first (TUNE R13 item 4); the main session rules"
+  done
+  return 0
+}
+wait_finals_trees() {   # review 1.1: the S_g6' chain's finals5.sh (trees on the CPU, ~50 GB) ends before any G5x batch starts
+  if [ $MODE = check ]; then echo "    [finals5.sh running now: $(pgrep -f '^bash /root/wt-deploy5/scripts/probes/deploy5/finals5.sh' | tr '\n' ' ')]"; return 0; fi
+  local n=0
+  while pgrep -f '^bash /root/wt-deploy5/scripts/probes/deploy5/finals5.sh' > /dev/null; do
+    [ $((n % 20)) -eq 0 ] && say "waiting for the S_g6' chain's finals5.sh to end before a batch ($(mem_now))"
     n=$((n + 1)); sleep 30
   done
 }
@@ -157,9 +172,11 @@ batch() {   # batch <b>: one external run, the command of s5_step3.sh pipe() wit
     [ $st = done ] && { say "$name: done earlier, skipped"; return 0; }
     [ $st = half ] && fail "$name: half-written ($out, ${out}_work, $E/run_$name.json or $L/meta_$name.json present without a finished run): the main session inspects and removes it"
   else echo "  $name: state $st"; fi
-  admit "$name" $RESERVE
   prio_acquire "G5x (TUNE R13 item 4): $name"
+  order_guard
+  wait_finals_trees
   gpu_lock "$name" 13000
+  admit "$name" $RESERVE   # review 1.1: memory judged after the priority file and the GPU lock are ours
   t0="$(date -u +%FT%TZ)|$(az) AZ|$(mem_now)|GPU free $(gpu_free) MiB"
   [ $MODE = run ] && { say "$name: start ($REF, ${DATA[$b]}, threads 28, --gl-arms; $(mem_now))"; jmeta $L/meta_$name.json batch=$b start_utc="${t0%%|*}" start="$t0" exit=-1; }
   if [ $MODE = check ]; then
@@ -218,11 +235,19 @@ finish() {
   fi
   cpu_step $L/verify.log "g5x_noise.py verify --formal" env CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=4 $PY -I -B $D/g5x_noise.py verify --dir $E --formal
   [ $MODE = check ] && return 0
-  local n t
-  n=$($PY -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["n_prime"])' $E/g5x_noise.json)
-  t=$($PY -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["threshold"])' $E/g5x_noise.json)
-  say "G5X_END = DONE n' $n threshold $t (g5x_record.json $(sha $E/g5x_record.json), g5x_noise.json $(sha $E/g5x_noise.json))"
-  echo "DONE n' $n threshold $t g5x_record.json $(sha $E/g5x_record.json) g5x_noise.json $(sha $E/g5x_noise.json) ($(date -u +%FT%TZ) | $(az) AZ)" > $END
+  local n t n5 vals
+  vals=$($PY -I -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+k = [x for x in d if x.startswith("G5x against S_g5")][0]
+print(d["n_prime"], d["threshold"], d[k]["a_answer_rank_differ"])' $E/g5x_noise.json)
+  read -r n t n5 <<< "$vals"
+  if [ "$n" -gt 36 ] || [ "$n5" -gt 36 ]; then   # TUNE R13 supplement 4 hard gate (review suggestion): a broken G5x must not relax the line
+    say "G5X_END = HOLD n' $n, G5x vs S_g5's 4090 run $n5 (gate: both <= 36): the main session rules before anything is registered"
+    echo "HOLD n' $n threshold $t vs_s5_4090 $n5 g5x_record.json $(sha $E/g5x_record.json) g5x_noise.json $(sha $E/g5x_noise.json) ($(date -u +%FT%TZ) | $(az) AZ)" > $END
+    return 0
+  fi
+  say "G5X_END = DONE n' $n threshold $t vs_s5_4090 $n5 (g5x_record.json $(sha $E/g5x_record.json), g5x_noise.json $(sha $E/g5x_noise.json))"
+  echo "DONE n' $n threshold $t vs_s5_4090 $n5 g5x_record.json $(sha $E/g5x_record.json) g5x_noise.json $(sha $E/g5x_noise.json) ($(date -u +%FT%TZ) | $(az) AZ)" > $END
 }
 on_exit() { local rc=$?; gpu_unlock; prio_drop; say "driver exit (rc $rc)"; }
 
@@ -255,6 +280,9 @@ main() {
   [ -f $END ] && { say "previous G5X_END: $(cat $END) (moved aside)"; mv $END $END.$(date -u +%Y%m%dT%H%M%SZ); }
   say "driver PID $$ start (PGID $(ps -o pgid= -p $$ | tr -d ' ')); g5x_run.sh $(sha $ME); deploy5 $(git -C $W rev-parse --short HEAD); $(mem_now)"
   pins_ok || fail "pinned files changed"
+  order_guard
+  prio_acquire "G5x (TUNE R13 item 4): claimed at start, held through the five batches"
+  say "priority file claimed ($(head -c 150 $PRIO))"
   for b in $BATCHES; do batch $b; done
   prio_drop
   finish
