@@ -52,8 +52,10 @@ def _reading(tmp_path, dry=False, pass_all=True, started=True):
     d = tmp_path / "s2/read"
     d.mkdir(parents=True, exist_ok=True)
     p = d / "read.json"
+    sb, sg = 0.0007, CB.SIGMA_FLOOR
     p.write_text(json.dumps({"dry": dry, "decision": {"pass_all": pass_all},
-                             "report_only": {"HM[S_g7 - S_g5] (report)": {"L1": {"point": 0.002, "se_boot": 0.0007}}}}))
+                             "report_only": {"HM[S_g7 - S_g5] (report)": {"L1": {"point": 0.002, "se_boot": sb, "sigma": sg}}},
+                             CB.CV_BLOCK: {CB.K_D: 0.002, CB.K_SE: math.sqrt(sb ** 2 + sg ** 2), CB.K_SB: sb, CB.K_SG: sg}}))
     if started:
         (d / "read.started").write_text("x")
     return p
@@ -179,13 +181,45 @@ def test_combined_rule_by_hand():
         assert r["pass"] is False and r["input_problems"]
 
 
-def test_cv_estimate_reads_the_only_hm_key(tmp_path):
+def test_cv_estimate_se_includes_sigma_and_cross_checks(tmp_path):
     p = _reading(tmp_path)
-    d, se, where, probs = CB.cv_estimate(p)
-    assert (d, se, probs) == (0.002, 0.0007, []) and where.endswith("/L1")
-    d, se, where, probs = CB.cv_estimate(p, "report_only/HM[S_g7 - S_g5] (report)/L1")
-    assert (d, se, probs) == (0.002, 0.0007, [])
+    se = math.sqrt(0.0007 ** 2 + CB.SIGMA_FLOOR ** 2)
+    d, s_, where, probs = CB.cv_estimate(p, need_real=True)
+    assert (d, s_, probs) == (0.002, se, []) and where["l1"].endswith("/L1") and s_ > 0.0007
+    d, s_, where, probs = CB.cv_estimate(p, "report_only/HM[S_g7 - S_g5] (report)/L1")
+    assert (d, s_, probs) == (0.002, se, [])
     assert CB.cv_estimate(p, prefix="HM[S_g8")[3]
+    assert CB.cv_estimate(_reading(tmp_path / "dry", dry=True), need_real=True)[3]       # a dry reading is not a formal input
+    r = json.loads(p.read_text())
+    for mutate in (lambda x: x.pop(CB.CV_BLOCK),                                            # block absent -> fail closed
+                   lambda x: x[CB.CV_BLOCK].update({CB.K_SE: 0.0007}),                      # SE without sigma
+                   lambda x: x[CB.CV_BLOCK].update({CB.K_SE: se + 1e-12}),
+                   lambda x: x[CB.CV_BLOCK].update({CB.K_D: 0.0021}),
+                   lambda x: x[CB.CV_BLOCK].update({CB.K_SG: float("nan")}),
+                   lambda x: x["report_only"]["HM[S_g7 - S_g5] (report)"]["L1"].pop("sigma"),
+                   lambda x: (x["report_only"]["HM[S_g7 - S_g5] (report)"]["L1"].update({"sigma": 0.0005}),
+                              x[CB.CV_BLOCK].update({CB.K_SG: 0.0005, CB.K_SE: math.sqrt(0.0007 ** 2 + 0.0005 ** 2)}))):
+        x = json.loads(json.dumps(r))
+        mutate(x)
+        q = tmp_path / "bad.json"
+        q.write_text(json.dumps(x))
+        d, s_, _, probs = CB.cv_estimate(q)
+        assert probs and d is None and s_ is None
+    # the S_g6 reading (no block): recomputed from its L1 = .001107 (review_deploy.md item 2)
+    if CB.S6_READING.is_file():
+        d, s_, _, probs = CB.cv_estimate(CB.S6_READING, prefix="HM[S_g6 - S_g5]", need_block=False)
+        assert not probs and abs(s_ - 0.0011073545746191008) < 1e-15
+        assert CB.cv_estimate(CB.S6_READING, prefix="HM[S_g6 - S_g5]")[3]                  # need_block: fails closed
+
+
+def test_defaults_are_the_real_sg7_layout():
+    assert CB.READING == ROOT / "runs/probes/sg7/cv/s2/read/read.json"
+    r12 = _load("r12_g7")
+    assert r12.S7_RUN == ROOT / "runs/probes/sg7/cv/s2"
+    drv = (D7 / "s7_step3.sh").read_text()
+    assert "S7R=${S7_RUN:-runs/probes/sg7/cv/s2}" in drv and "sg7/s2" not in drv.replace("sg7/cv/s2", "")
+    for name in ("combined_g7.py", "r12_g7.py", "s7_checks.py"):                          # the driver pins this branch's files
+        assert f"{_sha(D7 / name)}  $D/{name}" in drv
 
 
 def test_a_identity_first_places(tmp_path):
@@ -201,3 +235,60 @@ def test_a_identity_first_places(tmp_path):
     assert v == "BAD" and "first places differ" in t
     (b / "submission.csv").write_text("molecule_id,smiles\nm1,X;Y;Z\n")
     assert CK.a_identity(a, b)[0] == "BAD"
+
+
+def _ensure_tables_sandbox(tmp_path, builder_body, present=None, pin=True):
+    """Source s7_step3.sh and run ensure_tables in a sandbox: a stand-in S_g7 builder (s7_inputs.py), five records, empty RAM folders."""
+    import subprocess
+    sg7 = tmp_path / "sg7"
+    sg7.mkdir()
+    (sg7 / "s7_inputs.py").write_text("import argparse, pathlib, sys\nap = argparse.ArgumentParser()\nap.add_argument(\"--tag\")\n"
+                                      "ap.add_argument(\"--fold\", type=int)\na = ap.parse_args()\n" + builder_body)
+    (sg7 / "g7c.py").write_text("# stand-in\n")
+    shm, inp7, gates, logs = tmp_path / "shm_sg7", tmp_path / "shm_d7", tmp_path / "gates", tmp_path / "logs"
+    for d in (shm, gates, logs):
+        d.mkdir()
+    for k in range(5):
+        (gates / f"inputs7_f{k}.json").write_text(json.dumps({"table_sha256": hashlib.sha256(f"fold{k}".encode()).hexdigest(), "pass": True}))
+    for k, content in (present or {}).items():
+        (shm / f"base_f{k}").mkdir(parents=True)
+        (shm / f"base_f{k}/inputs.parquet").write_text(content)
+    script = f"""
+source {D7 / 's7_step3.sh'}
+MODE=run; L={logs}; S7={tmp_path}; LOG={logs}/s7.log; PY={ROOT / '.venv/bin/python'}
+SG7={sg7}; S7SHM_INPUTS={shm}; S7INP={shm}; INP7={inp7}; INREC={gates}/inputs7_f%d.json; S7REC_S2={gates}/inputs7_f%d.json
+S7IN_SHA={_sha(sg7 / 's7_inputs.py') if pin else '0' * 64}; G7C_SHA={_sha(sg7 / 'g7c.py')}
+admit() {{ :; }}; status() {{ :; }}; fail() {{ echo "FAIL $*"; exit 1; }}
+table_shas || {{ echo "no records"; exit 2; }}
+ensure_tables
+echo "ENSURED"
+"""
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=tmp_path, timeout=120)
+    return r.stdout + r.stderr, inp7, shm
+
+
+GOOD_BUILDER = ("out = pathlib.Path(\"{shm}\") / f\"base_f{{a.fold}}\" / \"inputs.parquet\"\nout.parent.mkdir(parents=True, exist_ok=True)\n"
+                "out.write_text(f\"fold{{a.fold}}\")\n")
+
+
+def test_ensure_tables_rebuilds_missing_tables_then_links(tmp_path):
+    out, inp7, shm = _ensure_tables_sandbox(tmp_path, GOOD_BUILDER.format(shm=tmp_path / "shm_sg7"), present={2: "fold2"})
+    assert "ENSURED" in out, out
+    for k in range(5):
+        t = inp7 / f"base_f{k}/inputs.parquet"
+        assert t.read_text() == f"fold{k}" and t.stat().st_ino == (shm / f"base_f{k}/inputs.parquet").stat().st_ino   # hard links
+    log = (tmp_path / "logs/s7.log").read_text()
+    assert log.count("rebuilt, SHA256 = the record's") == 4                                   # fold 2 was present: not rebuilt
+
+
+@pytest.mark.parametrize("case", ["wrong_rebuild", "present_wrong", "builder_not_pinned", "builder_fails"])
+def test_ensure_tables_refuses_any_sha_mismatch(tmp_path, case):
+    shm = tmp_path / "shm_sg7"
+    body = {"wrong_rebuild": GOOD_BUILDER.format(shm=shm).replace('f"fold{a.fold}"', '"other"'),
+            "builder_fails": "sys.exit(1)\n"}.get(case, GOOD_BUILDER.format(shm=shm))
+    out, inp7, _ = _ensure_tables_sandbox(tmp_path, body, present={0: "tampered"} if case == "present_wrong" else None,
+                                          pin=case != "builder_not_pinned")
+    assert "ENSURED" not in out and "FAIL" in out, out
+    assert not (inp7 / "base_f0/inputs.parquet").exists()
+    if case == "present_wrong":
+        assert (shm / "base_f0/inputs.parquet").read_text() == "tampered"                    # never overwritten

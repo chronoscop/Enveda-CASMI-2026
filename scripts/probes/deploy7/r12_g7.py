@@ -52,8 +52,8 @@ Modes:
 Exit: 0 every line passes, 1 a line fails, 2 stopped by the A' line, 3 refused, 4 a built-in check failed.
 
     cd /root/Enveda-CASMI-2026 && .venv/bin/python -I -B /root/wt-deploy7/scripts/probes/deploy7/r12_g7.py --reader <read_s7.py> \
-        --reader-sha <sha256> [--reader-class Reader7 --new-arm S_g7 --ranks runs/probes/sg7/s2/build \
-        --cv-reading runs/probes/sg7/s2/read/read.json --build-gates runs/probes/sg7/s2/gates/build_gates.json]
+        --reader-sha <sha256> [--reader-class Reader7 --new-arm S_g7 --ranks runs/probes/sg7/cv/s2/build \
+        --cv-reading runs/probes/sg7/cv/s2/read/read.json --build-gates runs/probes/sg7/cv/s2/gates/build_gates.json]
 """
 import os
 
@@ -86,7 +86,7 @@ EXT5, EXT5_NAME = ROOT / "runs/probes/deploy5/ext", "G5"
 G5X, G5X_NAME = ROOT / "runs/probes/deploy5/ext_g5x", "G5"
 SG_EXT = ROOT / "runs/probes/gnnlong/step2/ext"
 S5_BUILD = ROOT / "runs/probes/ffadd/s2/build"
-S7_RUN = ROOT / "runs/probes/sg7/s2"
+S7_RUN = ROOT / "runs/probes/sg7/cv/s2"   # the S_g7 run: g7c.py P7 = runs/probes/sg7/cv, Ctx("s2").root = P7 / "s2"
 DOOR = ROOT / "runs/probes/sg7/STEP3_DOOR.json"
 S6_RUN = ROOT / "runs/probes/sg6/s2"
 TOL = 1e-12

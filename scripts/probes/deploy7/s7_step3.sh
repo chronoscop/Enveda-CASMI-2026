@@ -11,7 +11,10 @@
 #   1  ML48 final: reused only (runs/probes/tune1206/finals/ML48/w/final, s6p_checks.ml48 = OK; never trained here)
 #   2  the four groups' finals (finals5.sh unchanged, GL5_OUT runs/probes/deploy7/finals7, GL5_HOT = the S_g7 hot views (91 features)):
 #      (a) the five S_g7 input tables in RAM /dev/shm/casmi_deploy7/inputs (a hard link of the S_g7 pipeline's RAM table when its SHA256 =
-#      the S_g7 record; no regeneration here: a missing table stops the driver), trees (CPU 27 threads, ~1.9 h); (b) networks (GPU ~0.5 h,
+#      the S_g7 record; s7_train.sh deletes those tables after RANKS_DONE (sg7 s7_train.sh:373-380), so a missing one is first rebuilt by
+#      the pinned S_g7 builder /root/wt-sg7/scripts/probes/sg7/s7_inputs.py --tag s2 --fold k (idempotent, must reproduce the record's
+#      table_sha256; ~2 min and ~11 GB per fold from S_g5's disk copies, admitted at 14 GB, one fold at a time); any SHA256 mismatch
+#      stops the driver), trees (CPU 27 threads, ~1.9 h; admitted at 52 GB as the S_g7 CV driver); (b) networks (GPU ~0.5 h,
 #      the S_g7 recipe record when present, else R0); (c) finals_check_g6p.py (= finals_check_g5.py 964df225 with --t2-nets group-mean +
 #      the per-seed floor -.006; registered in TUNE R8 supplement 2) with --hot the S_g7 view
 #   3  bundle outputs/bundles/casmi-v3-s3t17c-nn-g7 by derive_g7_bundle.py (S_g5's derivation, derive_g5_bundle.py f99e312a imported
@@ -32,13 +35,14 @@
 #   6  notebook (build_g7/, version 54's arguments with --bundle changed), nb_diff_g5.py, local_nb_smoke_g5.sh (GPU), smoke_compare.py,
 #      check_gate_gl.py, bundle_upload_check_g5.py, kaggle_plan_g7.py -> runs/probes/deploy7/kaggle_plan_g7.md; STEP7_END =
 #      READY_FOR_KAGGLE ... COMBINED_PENDING (the main session: combined_g7.py once, then the public-LB veto .418 after the submission)
-# Inputs of the S_g7 training pipeline (defaults = the S_g6 pipeline's layout under runs/probes/sg7/s2; each can be set by the environment
-# variable in brackets; the resolved values are logged and written to runs/probes/deploy7/s7/config.txt):
-#   S7_RUN [runs/probes/sg7/s2]: read/read.json (the CV reading), build/ (rank tables), gates/build_gates.json, model_records/
+# Inputs of the S_g7 training pipeline (defaults = its real layout, sg7 g7c.py: P7 = runs/probes/sg7/cv, Ctx("s2").root = P7 / "s2"; each
+# can be set by the environment variable in brackets; the resolved values are logged and written to runs/probes/deploy7/s7/config.txt):
+#   S7_RUN [runs/probes/sg7/cv/s2]: read/read.json (the CV reading), build/ (rank tables), gates/build_gates.json, model_records/
 #   (rankers/hot_{base,C}_s<k>, nets/{M2,C}_s<k>: config.json), nets_recipe.json (optional), RANKS_DONE
 #   S7_INPUT_RECORD [<S7_RUN>/gates/inputs7_f%d.json]: each fold's record with "table_sha256"
 #   S7_RAM_INPUTS [/dev/shm/casmi_sg7/inputs]: base_f<k>/inputs.parquet;  S7_HOT [<S7_RUN>/hot91/m3_20261025T063530Z,...T092355Z,...T130019Z]
-#   S7_READER [/root/wt-sg7/scripts/probes/sg7/read_s7.py], S7_READER_SHA (required at step 5), S7_READER_CLASS [Reader7], S7_ARM [S_g7],
+#   S7_READER [/root/wt-sg7/scripts/probes/sg7/read_s7.py], S7_READER_SHA [e56d91ce..., read_s7.py as registered in TUNE R14 (sg7 ffd01bb);
+#   r12_g7.py checks it against the file and the registration at step 5], S7_READER_CLASS [Reader7], S7_ARM [S_g7],
 #   S7_LINE6 ["(S_g7, B') vs (S_g, B')"]
 # GPU: /tmp/casmi_gpu.lock per GPU run (finals5.sh takes it per table itself). The priority file /tmp/casmi_gpu_priority ("DEPLOY7 S_g7
 # step3 driver PID <this PID> ...") is claimed at step 2b and held to the end of step 6's notebook smoke, except while step 5 waits for the
@@ -63,7 +67,7 @@ GUARD=$R/scripts/probes/ext_v2/guard.py
 KAG=$R/runs/probes/gnnlong/step2/kaggle
 TUNE=runs/probes/tune1206                   # relative to $R (the driver runs from $R)
 TREG=$TUNE/registration.md
-S7R=${S7_RUN:-runs/probes/sg7/s2}
+S7R=${S7_RUN:-runs/probes/sg7/cv/s2}
 READ7=$S7R/read/read.json
 DOORF=runs/probes/sg7/STEP3_DOOR.json
 GO=runs/probes/sg7/STEP3_GO
@@ -75,7 +79,7 @@ HOT7=${S7_HOT:-$S7R/hot91/m3_20261025T063530Z,$S7R/hot91/m3_20261025T092355Z,$S7
 HOT7A=${HOT7%%,*}
 HOT7CFG=$HOT7A/config.json
 READER=${S7_READER:-/root/wt-sg7/scripts/probes/sg7/read_s7.py}
-READER_SHA=${S7_READER_SHA:-}
+READER_SHA=${S7_READER_SHA:-e56d91ce1f091636a024c98412ef14cd22979eb89aff17af089217bb050b9b25}
 READER_CLASS=${S7_READER_CLASS:-Reader7}
 ARM=${S7_ARM:-S_g7}
 LINE6=${S7_LINE6:-"($ARM, B') vs (S_g, B')"}
@@ -102,6 +106,13 @@ KG=$P/kaggle7
 BUILD=build_g7
 V54=build_gnnlong_gl
 INP7=/dev/shm/casmi_deploy7/inputs
+SG7=/root/wt-sg7/scripts/probes/sg7                       # the S_g7 pipeline (sg7 ffd01bb): its input builder rebuilds a deleted RAM table
+S7IN_SHA=b41ccf6b0de76ba0218de6ed6cb16f87961ac4b864917d5820c385e1103ae109   # s7_inputs.py (sg7 390654c = ffd01bb)
+G7C_SHA=aa19ab71cf2cb2114fd391e36b74bd43efab905ce9a0f77225519f53b39f6c81    # g7c.py (TUNE R14 registered; s7_inputs.py imports it)
+S7SHM_INPUTS=/dev/shm/casmi_sg7/inputs                    # where s7_inputs.py --tag s2 writes (g7c Ctx("s2").input)
+S7REC_S2=runs/probes/sg7/cv/s2/gates/inputs7_f%d.json     # the record s7_inputs.py --tag s2 reads and must reproduce (g7c Ctx("s2").gates)
+TREE_RES=52   # GB: the S_g7 CV driver's tree reserve (sg7 ffd01bb: the 91-feature trainer smoke peaked at 49.7 GB)
+REGEN_RES=14  # GB: one s7_inputs.py fold (measured peak ~11.2 GB from S_g5's disk copies)
 ML48W=$TUNE/finals/ML48/w/final
 ALIAS=outputs/datasets/casmi-popularity-alias
 GNNLONG_SHA=787589762785d1a9640ee8d839e307cff2c352abe7d3764b48466690d60bdccf
@@ -141,8 +152,8 @@ afe4af4410aeffdf896c1da7fc8ada96e426dfebebbcd882683ae853ed85f34b  $D5/bundle_che
 4c93172d8a7e3c4100c9f88441bdcbd30b987430e379d47d7f371f7e2cb0902a  $D5/nb_diff_g5.py
 7a430118d90e86f0bfd62287e814da98c8e5d930a82948977e53cac4759758c1  $D/s7_checks.py
 b14199478dacc643379cffb09ce29abcdf7abb26314928fbbdfd2fb755b08ae9  $D/derive_g7_bundle.py
-c5f6f4723317a7655c54fbc14aeab4789607f9c286252f427b00f419cb2bcaab  $D/r12_g7.py
-06bb67ccfd95b4f2e220d30af4e080792b08c09ae41a72baea68369d3c344a29  $D/combined_g7.py
+d9fadb47e405d3c06e180f5191ef30a000a681c4834479adb31ec2833c5a266c  $D/r12_g7.py
+fa725b3231e9a98d0afff6bea359ae162b2fcf83508f0f14fe8a3259ce8abaac  $D/combined_g7.py
 6048f809dd5c978881368dd7d6ff202cdda5b6af613976b5c0fe382c0eceda35  $D/kaggle_plan_g7.py
 67497a0e8a84f7619ce6bfc80586a66356f01597c3ecf5cce6eb9020565fe03b  $W/scripts/build_submission.py
 76edb558d8d683fb79efdbdc89f5a1f4ff42e0a65c5cfb3dd75d6aaf64037876  $X/gl_pipe_run.py
@@ -381,16 +392,50 @@ table_shas() {   # the five S_g7 input records' table_sha256 -> T7, T7A
   T7=$s
 }
 tables_ok() { local k; for k in 0 1 2 3 4; do [ -f $INP7/base_f$k/inputs.parquet ] && [ "$(sha $INP7/base_f$k/inputs.parquet)" = "${T7A[$k]}" ] || return 1; done; }
-ensure_tables() {   # the five S_g7 input tables in $INP7 with the records' SHA256 (hard links of the S_g7 pipeline's RAM tables)
-  local k t
-  [ $MODE = check ] && { echo "    [five tables $INP7/base_f<k>/inputs.parquet = hard links of $S7INP/base_f<k>/inputs.parquet, SHA256 = $(printf "$INREC" 0) ... table_sha256; none -> FAIL]"; return 0; }
+regen_table() {   # regen_table <k>: rebuild the S_g7 pipeline's RAM table of fold k with its own pinned builder (s7_train.sh deletes it)
+  local k=$1 rc rec
+  rec=$(printf "$INREC" $k)
+  [ "$S7INP" = $S7SHM_INPUTS ] || fail "input table fold $k: missing in $S7INP, and s7_inputs.py --tag s2 writes $S7SHM_INPUTS (S7_RAM_INPUTS is overridden: rebuild by hand, then re-run)"
+  [ "$(realpath -m $rec)" = "$(realpath -m $(printf "$S7REC_S2" $k))" ] || fail "input table fold $k: the record $rec is not the one s7_inputs.py --tag s2 reproduces ($(printf "$S7REC_S2" $k))"
+  [ "$(sha $SG7/s7_inputs.py)" = $S7IN_SHA ] || fail "input table fold $k: $SG7/s7_inputs.py is not the pinned ${S7IN_SHA:0:16}..."
+  [ "$(sha $SG7/g7c.py)" = $G7C_SHA ] || fail "input table fold $k: $SG7/g7c.py is not the pinned ${G7C_SHA:0:16}..."
+  admit "s7_inputs.py fold $k (regeneration)" $REGEN_RES
+  status "regenerating the S_g7 input table of fold $k"
+  say "input table fold $k: missing in $S7INP (deleted by s7_train.sh after RANKS_DONE): s7_inputs.py --tag s2 --fold $k (must reproduce ${T7A[$k]:0:16})"
+  run $L/regen_inputs7_f$k.log env CUDA_VISIBLE_DEVICES= $PY -I $SG7/s7_inputs.py --tag s2 --fold $k
+  rc=$?
+  say "s7_inputs.py fold $k: exit $rc ($(tail -1 $L/regen_inputs7_f$k.log | cut -c1-200))"
+  [ $rc = 0 ] || fail "s7_inputs.py fold $k exit $rc ($L/regen_inputs7_f$k.log)"
+  [ "$(jget $rec table_sha256)" = "${T7A[$k]}" ] && [ "$(jget $rec pass)" = True ] || fail "input table fold $k: the record $rec changed or no longer passes after the rebuild"
+  [ -f $S7INP/base_f$k/inputs.parquet ] && [ "$(sha $S7INP/base_f$k/inputs.parquet)" = "${T7A[$k]}" ] || \
+    fail "input table fold $k: the rebuilt $S7INP/base_f$k/inputs.parquet does not have the record's SHA256 ${T7A[$k]:0:16}"
+  say "input table fold $k: rebuilt, SHA256 = the record's"
+}
+ensure_tables() {   # the five S_g7 input tables in $INP7 with the records' SHA256 (hard links of the S_g7 pipeline's RAM tables, rebuilt
+                    # first by the pinned s7_inputs.py when missing; one fold at a time; any SHA256 mismatch stops)
+  local k t s
+  if [ $MODE = check ]; then
+    echo "    [five tables $INP7/base_f<k>/inputs.parquet = hard links of $S7INP/base_f<k>/inputs.parquet, SHA256 = $(printf "$INREC" 0) ... table_sha256;"
+    echo "     a table missing in $S7INP (s7_train.sh deletes them after RANKS_DONE) is rebuilt first, one fold at a time (reserve $REGEN_RES GB):]"
+    [ "$(sha $SG7/s7_inputs.py 2> /dev/null)" = $S7IN_SHA ] && [ "$(sha $SG7/g7c.py 2> /dev/null)" = $G7C_SHA ] \
+      && echo "    [s7_inputs.py ${S7IN_SHA:0:16} and g7c.py ${G7C_SHA:0:16}: pinned SHA256 ok]" \
+      || { echo "    !! s7_inputs.py / g7c.py in $SG7 are not the pinned SHA256"; CHECK_BAD=1; }
+    [ "$S7INP" = $S7SHM_INPUTS ] || { echo "    !! S7_RAM_INPUTS $S7INP is not where s7_inputs.py --tag s2 writes ($S7SHM_INPUTS): a missing table would stop"; CHECK_BAD=1; }
+    [ "$(realpath -m $(printf "$INREC" 0))" = "$(realpath -m $(printf "$S7REC_S2" 0))" ] || { echo "    !! S7_INPUT_RECORD $INREC is not the record s7_inputs.py --tag s2 reproduces"; CHECK_BAD=1; }
+    run $L/regen_inputs7_f0.log env CUDA_VISIBLE_DEVICES= $PY -I $SG7/s7_inputs.py --tag s2 --fold 0
+    echo "    [then: the record's table_sha256 unchanged and pass true, the rebuilt table's SHA256 = the record's; else stop]"
+    return 0
+  fi
   for k in 0 1 2 3 4; do
     t=$INP7/base_f$k/inputs.parquet
     [ -f $t ] && [ "$(sha $t)" = "${T7A[$k]}" ] && continue
     [ -e $t ] && fail "input table fold $k: $t exists with another SHA256 (inspect; never overwritten)"
-    [ -f $S7INP/base_f$k/inputs.parquet ] && [ "$(sha $S7INP/base_f$k/inputs.parquet)" = "${T7A[$k]}" ] || \
-      fail "input table fold $k: no table with the S_g7 record's SHA256 in $S7INP (rebuild it with the S_g7 pipeline's input builder, then re-run)"
-    mkdir -p $INP7/base_f$k && ln $S7INP/base_f$k/inputs.parquet $t && say "input table fold $k: a hard link of the S_g7 pipeline's RAM table (SHA256 = its record)"
+    s=$S7INP/base_f$k/inputs.parquet
+    if [ ! -e $s ]; then regen_table $k
+    elif [ "$(sha $s)" != "${T7A[$k]}" ]; then fail "input table fold $k: $s exists with another SHA256 than the S_g7 record's (inspect; never overwritten)"
+    fi
+    [ -f $s ] && [ "$(sha $s)" = "${T7A[$k]}" ] || fail "input table fold $k: no table with the S_g7 record's SHA256 in $S7INP"
+    mkdir -p $INP7/base_f$k && ln $s $t && say "input table fold $k: a hard link of the S_g7 pipeline's RAM table (SHA256 = its record)"
   done
   tables_ok || fail "the input tables are not the S_g7 records"
 }
@@ -431,6 +476,10 @@ prechecks() {
   if table_shas; then say "  S_g7 input records: five, SHA256 ${T7:0:16}..."
   else say "  S_g7 input records ($INREC): not yet five with table_sha256 (needed at step 2)"; [ $MODE = check ] || [ $WAITDOOR = 1 ] || bad=1; fi
   for p in ${HOT7//,/ }; do [ -f $p/config.json ] || say "  S_g7 hot view $p/config.json: not yet (needed at step 2)"; done
+  v=0; for k in 0 1 2 3 4; do [ -f /root/shm_restore/casmi_deploy5/inputs/base_f$k/inputs.parquet ] && v=$((v + 1)); done
+  say "  S_g5 disk copies for a table rebuild (s7_inputs.py E5; else its slower regeneration): $v / 5 in /root/shm_restore/casmi_deploy5/inputs"
+  v=0; for k in 0 1 2 3 4; do [ -f $S7INP/base_f$k/inputs.parquet ] && v=$((v + 1)); done
+  say "  S_g7 RAM tables now: $v / 5 in $S7INP (missing ones are rebuilt at step 2a by $SG7/s7_inputs.py)"
   [ -f $READER ] && say "  S_g7 reader $READER sha $(sha $READER | cut -c1-16) (S7_READER_SHA ${READER_SHA:-unset})" || say "  S_g7 reader $READER: not yet (needed at step 5)"
   v=$(ck registered --registration $TREG --floor-script $D5/finals_check_g6p.py --reading $READ7)
   say "  per-seed floor check in the TUNE registration (step 2c): ${v:0:200}"
@@ -468,6 +517,7 @@ step0() {
     echo; echo "== step 0 door"
     v=$(ck door); echo "    door now: ${v:0:300}"
     echo "    (OPEN -> on; ABSENT -> NOT_SELECTED, or waited for with --wait-door until 12-11 12:00 AZ; NOT_SELECTED -> STEP7_END)"
+    echo "    (after OPEN: the door's \"reading\" must be this driver's $READ7, else stop)"
     return 0
   fi
   status "door"
@@ -485,6 +535,8 @@ step0() {
     esac
   done
   say "door: $v"
+  local dr; dr=$(jget $DOORF reading)
+  [ "$(realpath -m "$dr")" = "$(realpath -m $READ7)" ] || fail "the door's reading $dr is not this driver's S_g7 reading $READ7 (S7_RUN $S7R)"
   echo "$v" > $S7/DOOR
 }
 
@@ -504,7 +556,7 @@ step2a() {
   local rc
   if [ $MODE = run ] && trees_done; then say "trees: six final.txt present (done earlier)"; return 0; fi
   ensure_tables
-  admit "finals5.sh trees" 40
+  admit "finals5.sh trees" $TREE_RES
   status "finals5.sh trees running"
   [ $MODE = run ] && say "finals5.sh GL5_PARTS=trees: start (27 threads, hot views $HOT7)"
   run $L/finals7_trees.out env GL5_PARTS=trees GL5_REGEN=0 GL5_INPUTS_DIR=$INP7 GL5_TABLE_SHA=$T7 GL5_OUT=$FIN GL5_HOT=$HOT7 bash $D5/finals5.sh
