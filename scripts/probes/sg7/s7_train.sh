@@ -23,7 +23,7 @@
 #     columns, kind sg; S_g7 := S_g5's tables, kind s5) -> RANKS_DONE (or RANKS_FAIL <reason>); then the models' small records to
 #     s2/model_records and the RAM input tables deleted (deletions.log; the RAM fold models are kept for the main session).
 # Resources (this machine: 96 GB guaranteed; the main session's rule cgroup total_rss + total_shmem <= ~90 GB): a process starts only when
-# (total_rss + total_shmem) + its reserve <= MEM_LIMIT_GB = 90; reserves: hot91 1, inputs 14 (measured 11.2), trees 50 (S_g6 smoke
+# (total_rss + total_shmem) + its reserve <= MEM_LIMIT_GB = 90; reserves: hot91 1, inputs 14 (measured 11.2), trees 52 (S_g7 smoke 49.7 at 91 features, 16 threads; S_g6 smoke
 # 46.6 at 85 features), networks 32, build 40 (S_g5 ~37; the second of a pair: 40 + the first's unpeaked part), build gates 10, dry run 8
 # (S_g6 6.1); trees and builds also need total_rss < 80 GiB; free disk >= 11 GB. Deadline (R14: the S_g7 reading starts by 12-11 12:00
 # AZ): no step starts after 2026-12-11 12:00 AZ (19:00Z). RAM-loss resume: TRAIN7_END done but RAM models missing -> the training side is
@@ -244,7 +244,7 @@ train_side() {
       cargs=""; [ "$a" = "C" ] && cargs="--c-dumps $CD"
       tries=0
       while true; do
-        need_room "trees hot_${a}_s$s fold $k" 50 1
+        need_room "trees hot_${a}_s$s fold $k" 52 1
         log "trees hot_${a}_s$s fold $k: start ($(res_line))"
         PYTHONPATH=$R/src $PY -u scripts/train_c_rankers.py --config hot --arm $a --seed $s --folds $k --threads $TREE_THREADS --hot-runs $HOT \
           --m1-run $M1 --base-dumps $BASE $cargs --out-root $RK >> $L/trees_${a}_s$s.log 2>&1 < /dev/null
