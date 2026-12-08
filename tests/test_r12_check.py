@@ -269,3 +269,16 @@ def test_main_refuses_g5x_without_test(monkeypatch, argv):
     with pytest.raises(SystemExit) as e:
         M.main()
     assert _exit_code(e) == 3
+
+
+# ---------------------------------------------------------------------------------------------------------------- G5x review 1.3
+def test_g5x_records_must_be_registered():
+    info = {"g5x_noise_sha256": "a" * 64, "g5x_record_sha256": "b" * 64}
+    assert M.g5x_registered(info, "x " + "a" * 64 + " y " + "b" * 64 + " z") is True
+    for text in ("", None, "a" * 64, "b" * 64):
+        with pytest.raises(SystemExit) as e:
+            M.g5x_registered(info, text)
+        assert _exit_code(e) == 3
+    with pytest.raises(SystemExit) as e:
+        M.g5x_registered({"g5x_noise_sha256": None, "g5x_record_sha256": "b" * 64}, "None " + "b" * 64)
+    assert _exit_code(e) == 3

@@ -271,6 +271,15 @@ def g5x_reference(GX, folder, formal):
     return info
 
 
+def g5x_registered(info, reg_text):
+    """G5x review 1.3 (TUNE R13 supplement 4): the formal check uses G5x only when the SHA256 of its g5x_noise.json and g5x_record.json
+    stand in the TUNE registration (as the 4090 noise floor record must, noise_floor()); refuse otherwise."""
+    miss = [k for k in ("g5x_noise_sha256", "g5x_record_sha256") if not info.get(k) or info[k] not in (reg_text or "")]
+    if miss:
+        refuse("G5x records not in the TUNE registration (R13 supplement 4): " + ", ".join(miss))
+    return True
+
+
 def negate_world(w):
     """(old, B') vs (new, B') from the statistics of (new, B') vs (old, B'): the same worlds, the sign of every switch value flipped."""
     if w is None:
@@ -517,6 +526,8 @@ def run(args):
     pre["noise floor"] = floor_rec
     log(f"G5x reference {args.g5x}: g5x_noise.verify (formal {formal})")
     g5x = g5x_reference(GX, args.g5x, formal)
+    if formal:
+        g5x["records_in_registration"] = g5x_registered(g5x, reg_text)
     pre["G5x reference (TUNE R13 item 4)"] = g5x
     log("S_g6' reader module (read_s6.py, pinned) loading")
     RS = W6.load_read_s6()
