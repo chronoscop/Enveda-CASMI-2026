@@ -90,8 +90,9 @@ TSHA=(ed7be6f901eca8d6ad962cdc9492569533953d5925e938a6531dd68226b7b3f9 c96e8948d
       799771d495c72fd05fcbc6e045ccd0d63e052342294ae07c67062881bac46065 c04b1cae0b3ed580a8b629ec2e069d3d06ec34b3975e62774500cd699ee1001e
       cd6ad9d9c9d34febf7d931a558a21ecf9539420d8b0279ea8a0f88dd6aaab710)   # S_g5's input tables (inputs5_f<k>.json table_sha256)
 DEADLINE_FF=$(date -u -d 2026-12-08T09:00:00Z +%s)   # 12-08 02:00 AZ: FINAL_END by then
-MAINT_FROM=$(date -u -d 2026-12-08T17:00:00Z +%s)    # 12-08 10:00 AZ ... (vast.ai maintenance 11:15-13:15 AZ)
-MAINT_TO=$(date -u -d 2026-12-08T20:30:00Z +%s)      # ... 12-08 13:30 AZ: no step starts in this window (re-run the driver after it)
+# TUNE appendix R13 item 7 (supplement 2): the old host's maintenance window does not apply on the new host (vast C.64705724) -> empty
+MAINT_FROM=0
+MAINT_TO=0
 declare -A DATA=([e180]=data/external_val/v2_e180 [otherlight]=data/external_val/v2_otherlight [othernp]=data/external_val/v2_othernp
                  [r2]=runs/probes/casmi22_exam/data/all [myco]=runs/probes/myco_exam/data)
 BATCHES="e180 otherlight othernp r2 myco"
