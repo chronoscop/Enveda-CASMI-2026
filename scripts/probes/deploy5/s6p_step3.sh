@@ -113,8 +113,10 @@ MAIN_HEAD=5b4597055dfe31773ea4cfddfdc993d6347b980d
 CK_SHA=33074bfa74b4ef31c35d669a5a1388f989e5f91e751b480ee351d5e036f1d287           # s6p_checks.py (this commit)
 FLOOR_SHA=d0e709c9f0cf4c0f9e5368a2fa3ff26697e468f96188025890b653c799df8c0f     # finals_check_g6p.py (this commit; the main session registers it: TUNE appendix R11 supplement)
 PLAN_SHA=d8f6a77ef99a07e6134d64910fc4a572125ee162d227eb7c9442b49321402f5e       # kaggle_plan_g6p.py (this commit)
-MAINT_FROM=$(date -u -d 2026-12-08T17:00:00Z +%s)    # 12-08 10:00 AZ ... (vast.ai maintenance 11:15-13:15 AZ)
-MAINT_TO=$(date -u -d 2026-12-08T20:30:00Z +%s)      # ... 12-08 13:30 AZ: no step starts in this window (re-run the driver after it)
+# TUNE appendix R13 item 7: the old host's maintenance window (12-08 10:00-13:30 AZ) does not apply on the new host (vast C.64705724,
+# moved 12-07 22:4x AZ) -> empty window (MAINT_FROM = MAINT_TO = 0: cutoff_check never refuses a step)
+MAINT_FROM=0
+MAINT_TO=0
 MAINT_EDGE=$(date -u -d 2026-12-08T18:00:00Z +%s)    # 12-08 11:00 AZ: a step started before 10:00 must be expected to end by then
 WAIT_READ_UNTIL=$(date -u -d 2026-12-09T01:30:00Z +%s)   # 12-08 18:30 AZ (R9: the S_g6 reading starts by 18:00 AZ)
 MAINPRE_WAIT=$((4*3600))                             # step 5: how long the main session's preconditions are waited for
