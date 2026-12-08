@@ -27,6 +27,8 @@ Gates per fold, before any S_g6 rank of the fold: G-c6 (the twelve S_g6 models' 
 command line carries S_g6's base tables, and with an NNRREG recipe (s6_train.sh --nets-recipe R1..R5) its keys may differ and must hold
 the recipe's values; fold k trained; and against S_g's counterparts as G-c5 did), G-L-s6, G-L6, G-L768, G-FFL,
 G-d (the 24 S_g / S_g6 fold-k models' predictions on the fold's main rows under L_off / L6_off = their training-time oof_f<k>.npy bit
+[TUNE appendix R13 item 1, 4090 -> 5090 move: tree models stay bit-equal; a network model passes when bit-equal or when its rows,
+ NaN / +inf / -inf positions are equal and max |prediction - oof| over the finite positions <= GD_NET_TOL = 1e-3]
 for bit), G-a', r3 / r3-768 / r3-ffl (as S_g5), r3-6 (C_strict rows without a new-family score row 0; NaN / -inf positions as the
 family's P), G-s / G-s4 / G-s5 (as S_g5), G-s6 (the unseen P / new pair of every seen row; the rule with new := P gives P_seen bit for
 bit). build_s5.py is ffadd 087f547 (sha256 4791d989...: FFADD appendix B supplement G-s5, the G-s5 cos identity against the seen
@@ -313,8 +315,25 @@ def predict_all6(F, need, preds, tag=""):
     return preds
 
 
+GD_NET_TOL = 1e-3   # TUNE appendix R13 item 1: networks' G-d tolerance after the 4090 -> 5090 move (fixed before any 5090 measurement)
+
+
+def gd_r13(p, st, kind):
+    """TUNE appendix R13 item 1: a tree passes G-d only bit-equal; a network also when rows and non-finite positions are equal and
+    max |p - st| over the finite positions <= GD_NET_TOL."""
+    p64, s64 = np.asarray(p).astype(np.float64), np.asarray(st).astype(np.float64)
+    rows_equal = p64.shape == s64.shape
+    nonfinite_equal = bool(rows_equal and np.array_equal(np.isnan(p64), np.isnan(s64)) and np.array_equal(np.isposinf(p64), np.isposinf(s64))
+                           and np.array_equal(np.isneginf(p64), np.isneginf(s64)))
+    fin = (np.isfinite(p64) & np.isfinite(s64)) if rows_equal else np.zeros(0, bool)
+    max_abs_finite = float(np.abs(p64[fin] - s64[fin]).max()) if fin.any() else 0.0
+    within = bool(kind == "net" and rows_equal and nonfinite_equal and max_abs_finite <= GD_NET_TOL)
+    return {"kind": kind, "rows_equal": bool(rows_equal), "nonfinite_positions_equal": nonfinite_equal, "max_abs_finite": max_abs_finite,
+            "within_net_tolerance": within}
+
+
 def gd_check6(preds, groups, k, pos, nrows, smoke):
-    """G-d: S_g's groups under L_off, S_g6's under L6_off, against their training-time oof_f<k>.npy."""
+    """G-d: S_g's groups under L_off, S_g6's under L6_off, against their training-time oof_f<k>.npy (pass rule: TUNE appendix R13 item 1)."""
     out = {}
     for g in groups:
         cond = "L6_off" if g in S66 else "L_off"
@@ -323,7 +342,10 @@ def gd_check6(preds, groups, k, pos, nrows, smoke):
             st = np.load(run / f"oof_f{k}.npy")
             if not smoke and st.shape != (nrows,):
                 raise SystemExit(f"fold {k}: {run} oof shape {st.shape}, fold rows {nrows}")
-            out[f"{g}_s{s}"] = {**SB.compare(preds[(g, s, cond)], st[pos]), "cond": cond, "oof_sha256": Q.sha256(run / f"oof_f{k}.npy")}
+            v = {**SB.compare(preds[(g, s, cond)], st[pos]), "cond": cond, "oof_sha256": Q.sha256(run / f"oof_f{k}.npy")}
+            v.update(gd_r13(preds[(g, s, cond)], st[pos], C.GROUPS[g][0]))
+            v["pass"] = bool(v["bit_equal"] or v["within_net_tolerance"])
+            out[f"{g}_s{s}"] = v
     return out
 
 
@@ -404,8 +426,10 @@ def build_fold(k, smoke=False, sg_only=False, trees_only=False, standin_s5=False
     pos = F.rows.pos.to_numpy()
     gd = gd_check6(preds, groups, k, pos, len(F.q), smoke)
     mrep["G_d"] = gd
-    mrep["G_d_pass"] = bool(all(v["bit_equal"] for v in gd.values()))
-    log(f"fold {k}: G-d {sum(v['bit_equal'] for v in gd.values())} / {len(gd)} bit-equal")
+    mrep["G_d_pass"] = bool(all(v["pass"] for v in gd.values()))
+    nets = [v for v in gd.values() if v["kind"] == "net"]
+    log(f"fold {k}: G-d {sum(v['bit_equal'] for v in gd.values())} / {len(gd)} bit-equal; {sum(v['pass'] for v in gd.values())} / {len(gd)} pass "
+        f"(R13: trees bit-equal, networks max |d| <= {GD_NET_TOL:g}; networks' max |d| {max((v['max_abs_finite'] for v in nets), default=0.0):.3g})")
     if not mrep["G_d_pass"]:
         fail("gate G-d")
     mrep["G_d_power_rows_where_S6_oof_differs_from_S_g"] = {f"{g}_s{s}": int((preds[(g, s, "L6_off")] != preds[(REF6_SG[g], s, "L_off")]).sum())
@@ -495,15 +519,16 @@ def gates():
         ok = ok and pr["pass"]
         rep["parts"][part] = pr
     rep["G_a_pass"] = bool(ok and len(folds) == 5)
-    sub, gd_n, gd_e = {}, 0, 0
+    sub, gd_n, gd_e, gd_p = {}, 0, 0, 0
     for k in folds:
         b = json.loads((src / f"build_f{k}.json").read_text())
         gd = b["main"]["G_d"]
         gd_n += len(gd)
         gd_e += sum(v["bit_equal"] for v in gd.values())
+        gd_p += sum(v.get("pass", v["bit_equal"]) for v in gd.values())
         tables_now = {f"ranks_{p}_f{k}.parquet": Q.sha256(src / f"ranks_{p}_f{k}.parquet") for p in ("main", "cs", "seen")}
         sub[k] = {"G_L_s6": b["main"]["G_L_s6"]["pass"], "G_L6": b["main"]["G_L6"]["pass"], "G_L768": b["main"]["G_L768"]["pass"],
-                  "G_FFL": b["main"]["G_FFL"]["pass"], "G_d": [int(sum(v["bit_equal"] for v in gd.values())), len(gd)],
+                  "G_FFL": b["main"]["G_FFL"]["pass"], "G_d": [int(sum(v["bit_equal"] for v in gd.values())), len(gd)], "G_d_pass_r13": [int(sum(v.get("pass", v["bit_equal"]) for v in gd.values())), len(gd)],
                   "G_a_main": b["main"]["G_a"]["pass"], "G_a_cs": b["cstrict"]["G_a"]["pass"], "G_a_seen": b["seen"]["G_a"]["pass"],
                   "r3": b["cstrict"]["G_r_r3"]["pass"], "r3_768": b["cstrict"]["G_r3_768"]["pass"], "r3_ffl": b["cstrict"]["G_r3_ffl"]["pass"],
                   "r3_6": b["cstrict"]["G_r3_6"]["pass"], "P_merge_rule": b["cstrict"]["P_merge_rule_all_families"],
@@ -517,7 +542,8 @@ def gates():
                   "code_sha256": b["code_sha256"], "arms": b["arms"], "minutes": b.get("minutes"),
                   "G_d_power": b["main"].get("G_d_power_rows_where_S6_oof_differs_from_S_g")}
     rep["folds"] = sub
-    rep["G_d"] = {"bit_equal": [int(gd_e), int(gd_n)], "pass": bool(gd_e == gd_n == 120)}
+    rep["G_d"] = {"bit_equal": [int(gd_e), int(gd_n)], "pass_r13": [int(gd_p), int(gd_n)], "pass": bool(gd_p == gd_n == 120),
+                  "rule": "TUNE appendix R13 item 1: trees bit-equal; networks equal rows and non-finite positions, max |d| <= 1e-3"}
     keys = ("G_L_s6", "G_L6", "G_L768", "G_FFL", "G_a_main", "G_a_cs", "G_a_seen", "r3", "r3_768", "r3_ffl", "r3_6", "P_merge_rule", "G_s",
             "G_s4", "G_s5", "G_s6", "G_c6_fold", "rebuild", "tables_unchanged_since_build")
     rep["per_fold_pass"] = bool(len(sub) == 5 and all(all(v[x] for x in keys) and not v["smoke"] and not v["sg_only"] and not v["standin_s5"]

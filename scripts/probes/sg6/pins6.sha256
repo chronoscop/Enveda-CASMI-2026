@@ -61,7 +61,7 @@ b252cf38ca22f722a0ec84742bd121bc05b7161fd3e822df20d345394e9438c4  /root/wt-gnn76
 0bccfef94b3fef9cabd276c9df5d1d0521833aede23b6d0bdca0f7d2bc25405c  /root/wt-sg6/scripts/probes/ffadd/g5c.py
 d997a0b44347260990da5ea0a8798f2aeefa0eb1f45ff8b9baac15715b84b6a5  /root/wt-sg6/scripts/probes/ffadd/read_s5.py
 4e3b5e337a0a3f2976247970b76798fcda6705a0787084ba9e7d086788904318  /root/wt-sg6/scripts/probes/ffadd/s2_inputs5.py
-c8ee2b88997d87baa1de3957f2a81d36a06502564c51978f51c3edb1f8ebaef0  /root/wt-sg6/scripts/probes/sg6/build_s6.py
+2dd4f6c12e7f8923343c17a65355ff05cb92b38fcd4231141c6e14903419362f  /root/wt-sg6/scripts/probes/sg6/build_s6.py
 2532b8360ab8f9896037ef4f2cade067cdca6b3948088a22d56d37bef796b0b8  /root/wt-sg6/scripts/probes/sg6/forward_cv_dev.py
 26e76f5f1ec4b01a2c590009b4439b9dba51063fafbd1026228d7f6bf887dcba  /root/wt-sg6/scripts/probes/sg6/g6c.py
 4cb8bd994ba642ab0fcb3ed045b4a15f2052cc10e59eea6d63e822c19dd84310  /root/wt-sg6/scripts/probes/sg6/read_s6.py
