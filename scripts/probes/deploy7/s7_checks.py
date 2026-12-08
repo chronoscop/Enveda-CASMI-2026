@@ -28,6 +28,8 @@ unchanged for the ML48 final, the registration's integrity, the finals check's r
                 reference forward, flat MLP, weights = the ML48 final); features = S_g5's 85 + fwd48_*; gate, x3, ref_mismatch,
                 posthoc_veto, group weights equal; the four groups' 12 files all S_g7's own -> OK / ABSENT / BAD
   combined-input  r12_g7.json's combined_input (d_ext, se_ext finite, se_ext > 0, n 1,192) -> OK <d_ext> <se_ext> / BAD
+  a-identity    two local runs' A' outputs (gl_gate_arm_a_prime.csv, submission.csv): the same molecules, every first place equal ->
+                OK (lists differing reported: the A path is not bit-deterministic run to run), else BAD
   stale         s6p_checks.stale unchanged
   json-pass     a record's "pass" (or --key) is true: OK / BAD
 """
@@ -283,6 +285,31 @@ def bundle_vs_g5(new, g5, ml48_sha):
         else ("BAD", "; ".join(probs))
 
 
+def a_identity(a, b, files=("gl_gate_arm_a_prime.csv", "submission.csv")):
+    """Two local runs' A' outputs (the S_g7 bundle's and S_g5's bundle's, same data, same code): the A path is not bit-deterministic
+    run to run (identical code, bundle and machine: 1-4 of the 20 ranked molecules' lists differ deep in the list, e.g. SK_g6p vs SK_gl6p
+    2, the 4090's SK_g5 vs SK_gl5 2), so the line is: the same molecules and every molecule's first place equal in each file; the
+    molecules whose list differs are reported. OK / BAD."""
+    import csv
+    rec, probs = {}, []
+    for f in files:
+        rows = []
+        for d in (a, b):
+            with open(Path(d) / f, newline="") as fh:
+                rows.append({r["molecule_id"]: r["smiles"] for r in csv.DictReader(fh)})
+        x, y = rows
+        if set(x) != set(y):
+            probs.append(f"{f}: other molecules")
+            continue
+        top = sum(x[m].split(";")[0] != y[m].split(";")[0] for m in x)
+        diff = sum(x[m] != y[m] for m in x)
+        rec[f] = f"first places differing {top}, lists differing {diff} of {len(x)}"
+        if top:
+            probs.append(f"{f}: {top} first places differ")
+    text = "; ".join(f"{k}: {v}" for k, v in rec.items())
+    return ("OK", text) if not probs else ("BAD", "; ".join(probs) + f" ({text})")
+
+
 def json_pass(path, key="pass"):
     try:
         r = load(path)
@@ -321,6 +348,9 @@ def main(argv=None):
     s = sub.add_parser("stale")
     for k in ("--run", "--bundle"):
         s.add_argument(k, required=True)
+    s = sub.add_parser("a-identity")
+    for k in ("--a", "--b"):
+        s.add_argument(k, required=True)
     s = sub.add_parser("json-pass")
     s.add_argument("--record", required=True)
     s.add_argument("--key", default="pass")
@@ -343,6 +373,8 @@ def main(argv=None):
         v, t = combined_input(a.r12)
     elif a.cmd == "bundle-vs-g5":
         v, t = bundle_vs_g5(a.new, a.g5, a.ml48_sha)
+    elif a.cmd == "a-identity":
+        v, t = a_identity(a.a, a.b)
     elif a.cmd == "stale":
         v, t = s6p().stale(a.run, a.bundle)
     else:

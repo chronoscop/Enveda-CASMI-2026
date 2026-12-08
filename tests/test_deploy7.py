@@ -186,3 +186,18 @@ def test_cv_estimate_reads_the_only_hm_key(tmp_path):
     d, se, where, probs = CB.cv_estimate(p, "report_only/HM[S_g7 - S_g5] (report)/L1")
     assert (d, se, probs) == (0.002, 0.0007, [])
     assert CB.cv_estimate(p, prefix="HM[S_g8")[3]
+
+
+def test_a_identity_first_places(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    for d, lists in ((a, {"m1": "X;Y;Z", "m2": "P;Q"}), (b, {"m1": "X;Z;Y", "m2": "P;Q"})):
+        d.mkdir()
+        for f in ("gl_gate_arm_a_prime.csv", "submission.csv"):
+            (d / f).write_text("molecule_id,smiles\n" + "".join(f"{m},{s}\n" for m, s in lists.items()))
+    v, t = CK.a_identity(a, b)
+    assert v == "OK" and "lists differing 1 of 2" in t           # a deep swap: reported, not a stop
+    (b / "submission.csv").write_text("molecule_id,smiles\nm1,Y;X;Z\nm2,P;Q\n")
+    v, t = CK.a_identity(a, b)
+    assert v == "BAD" and "first places differ" in t
+    (b / "submission.csv").write_text("molecule_id,smiles\nm1,X;Y;Z\n")
+    assert CK.a_identity(a, b)[0] == "BAD"

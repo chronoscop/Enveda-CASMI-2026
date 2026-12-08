@@ -18,8 +18,9 @@
 #      unchanged: S_g5's base and three slots + fwd48:add:forward:<ML48 final>); bundle_check_g5.py with --expect-slot fwd48 = ML48's best.pt,
 #      gfwd / gfwd768 SHA256, ffwdl=@ff_final_check.json, --features-from the S_g7 view; s7_checks.py bundle-vs-g5 = OK
 #   4  local gates (runs/probes/deploy7/dgates7): SK_g7, SK_gl7 (S_g's bundle), SK_g5_7 (S_g5's bundle through this code: the A' identity),
-#      D1 (gate -inf), D2 (+inf), D3_g7 (masked, --gl-arms); check_gate_gl.py on each; smoke_check_g5.py; the A' arm of SK_g7 byte-identical
-#      to SK_g5_7's (gl_gate_arm_a_prime.csv, submission.csv)
+#      D1 (gate -inf), D2 (+inf), D3_g7 (masked, --gl-arms); check_gate_gl.py on each; smoke_check_g5.py; the A' arm of SK_g7 against
+#      SK_g5_7's (gl_gate_arm_a_prime.csv, submission.csv): every first place equal (s7_checks.py a-identity; the A path itself is not
+#      bit-deterministic run to run: 1-4 of 20 lists differ deep in the list between two runs of the same code and bundle)
 #   5  external set (runs/probes/deploy7/ext7, name G7; five batches, the same commands as S_g5 / S_g6' / G5x); check_gate_gl.py ext + Myco;
 #      the main session's preconditions (s7_checks.py mainpre: runs/probes/sg7/STEP3_GO; the TUNE registration intact with the SHA256 of
 #      ext_read_g6.py, finals_check_g6p.py, r12_g7.py, combined_g7.py, the S_g7 read.json, g5x_noise.json); n' from g5x_noise.json (30 ->
@@ -138,7 +139,7 @@ afe4af4410aeffdf896c1da7fc8ada96e426dfebebbcd882683ae853ed85f34b  $D5/bundle_che
 9686835834bcabea2bf0200a7fd56e961fd3f25563f959b614500b41544de773  $D5/bundle_upload_check_g5.py
 13ebd5e4fa03ad49e135c501f891687dbe65ecf9470ccdb5423cfca4cd89f26f  $D5/local_nb_smoke_g5.sh
 4c93172d8a7e3c4100c9f88441bdcbd30b987430e379d47d7f371f7e2cb0902a  $D5/nb_diff_g5.py
-6edb525ba413812568fde86d7a792ea6748008f1a38d66fee73730b9fda25859  $D/s7_checks.py
+7a430118d90e86f0bfd62287e814da98c8e5d930a82948977e53cac4759758c1  $D/s7_checks.py
 b14199478dacc643379cffb09ce29abcdf7abb26314928fbbdfd2fb755b08ae9  $D/derive_g7_bundle.py
 c5f6f4723317a7655c54fbc14aeab4789607f9c286252f427b00f419cb2bcaab  $D/r12_g7.py
 06bb67ccfd95b4f2e220d30af4e080792b08c09ae41a72baea68369d3c344a29  $D/combined_g7.py
@@ -605,12 +606,11 @@ step4() {
   check $DG SK_gl7 run $DG/SK_gl7 --expect a_prime --threshold 0.8 || fail "check SK_gl7"
   pipe $DG/SK_g5_7 $G5B data/raw 4 20 100-107 12 --smoke 20 || fail "SK_g5_7 run (S_g5's bundle through this code)"
   check $DG SK_g5_7 run $DG/SK_g5_7 --expect a_prime --threshold 0.8 || fail "check SK_g5_7"
-  if [ $MODE = run ]; then   # the A' identity: the S_g7 bundle's A' arm = S_g5's on the same data, byte for byte
-    for f in gl_gate_arm_a_prime.csv submission.csv; do
-      cmp -s $DG/SK_g7/$f $DG/SK_g5_7/$f || fail "A' identity: $DG/SK_g7/$f differs from $DG/SK_g5_7/$f"
-    done
-    say "A' identity: SK_g7 = SK_g5_7 byte for byte (gl_gate_arm_a_prime.csv $(sha $DG/SK_g7/gl_gate_arm_a_prime.csv | cut -c1-16), submission.csv $(sha $DG/SK_g7/submission.csv | cut -c1-16))"
-  else echo "    [cmp SK_g7 vs SK_g5_7: gl_gate_arm_a_prime.csv and submission.csv byte-identical, else stop]"; fi
+  if [ $MODE = run ]; then   # the A' identity: the S_g7 bundle's A' arm = S_g5's on the same data (first places; the A path is not
+    f=$(ck a-identity --a $DG/SK_g7 --b $DG/SK_g5_7)   # bit-deterministic run to run: lists differing are reported)
+    say "A' identity SK_g7 vs SK_g5_7: $f"
+    [ "${f%% *}" = OK ] || fail "A' identity: $f"
+  else echo "    [s7_checks.py a-identity --a $DG/SK_g7 --b $DG/SK_g5_7: every first place equal (lists differing reported), else stop]"; fi
   pipe $DG/D1 $DG/bundle_D1 data/raw 8 20 100-107 14 --smoke 40 --gl-arms --mask-structures || fail "D1 run"
   check $DG D1 run $DG/D1 --expect a_prime --threshold=-inf --dumps || fail "check D1"
   pipe $DG/D2 $DG/bundle_D2 data/raw 8 20 100-107 14 --smoke 40 --gl-arms --mask-structures || fail "D2 run"
