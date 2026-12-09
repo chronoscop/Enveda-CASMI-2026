@@ -178,6 +178,49 @@
   "run:shift_target_20261119T122930Z",
   "run:source_shift_20261119T070851Z"
  ],
+ "bundle:casmi-v3-s3t17c-nn-g6p": [
+  "run:ffwd_20261014T060138Z",
+  "run:fwd_20261010T040025Z",
+  "run:fwd_20261011T034525Z",
+  "run:fwd_20261203T182200Z",
+  "run:fwd_20261206T005228Z",
+  "run:fwdcv_20261020T132042Z",
+  "run:fwdcv_20261020T132042Z_2",
+  "run:fwdcv_20261020T132042Z_3",
+  "run:gen_20261020T034716Z",
+  "run:gen_20261020T084817Z",
+  "run:m1_20261011T042236Z",
+  "run:m2_20261009T031250Z",
+  "run:m2armCfinal_20261106T120016Z",
+  "run:m3_20261025T063530Z",
+  "run:m3_20261025T092355Z",
+  "run:m3_20261025T130019Z",
+  "run:nn_rankers_20261119T121738Z",
+  "run:pcx_20261014T172314Z",
+  "run:prank_20261015T042015Z",
+  "run:probes/deploy5/ff_final/runs/ffwd_20261207T192901Z",
+  "run:probes/deploy5/finals6p/nets/C_s0",
+  "run:probes/deploy5/finals6p/nets/C_s1",
+  "run:probes/deploy5/finals6p/nets/C_s2",
+  "run:probes/deploy5/finals6p/nets/M2_s0",
+  "run:probes/deploy5/finals6p/nets/M2_s1",
+  "run:probes/deploy5/finals6p/nets/M2_s2",
+  "run:probes/deploy5/finals6p/trees/hot_C_s0",
+  "run:probes/deploy5/finals6p/trees/hot_C_s1",
+  "run:probes/deploy5/finals6p/trees/hot_C_s2",
+  "run:probes/deploy5/finals6p/trees/hot_base_s0",
+  "run:probes/deploy5/finals6p/trees/hot_base_s1",
+  "run:probes/deploy5/finals6p/trees/hot_base_s2",
+  "run:probes/hot_c/blend/low_C",
+  "run:probes/hot_c/hot_C_s0",
+  "run:probes/hot_c/hot_C_s1",
+  "run:probes/hot_c/hot_C_s2",
+  "run:probes/ref_mismatch_t06",
+  "run:probes/src_shift/estimator",
+  "run:probes/tune1206/finals/ML48/w/final",
+  "run:shift_target_20261119T122930Z",
+  "run:source_shift_20261119T070851Z"
+ ],
  "bundle:casmi-v3-s3t17c-nn-gl": [
   "run:ffwd_20261014T060138Z",
   "run:fwd_20261010T040025Z",
@@ -1414,6 +1457,138 @@
   "run:probes/gnn768/5fold/s2/l768_cv",
   "run:repro_x17c"
  ],
+ "run:probes/deploy5/finals6p/nets/C_s0": [
+  "run:fwdcv_gnnlong24_20261203",
+  "run:m1_20261011T042236Z",
+  "run:probes/ffadd/s2/ffl24_cv",
+  "run:probes/ffadd/s2/hot85/m3_20261025T063530Z",
+  "run:probes/ffadd/s2/hot85/m3_20261025T092355Z",
+  "run:probes/ffadd/s2/hot85/m3_20261025T130019Z",
+  "run:probes/gnn768/5fold/s2/l768_cv",
+  "run:probes/sg6/s2/cv/mlp_ML48",
+  "run:repro_x17c"
+ ],
+ "run:probes/deploy5/finals6p/nets/C_s1": [
+  "run:fwdcv_gnnlong24_20261203",
+  "run:m1_20261011T042236Z",
+  "run:probes/ffadd/s2/ffl24_cv",
+  "run:probes/ffadd/s2/hot85/m3_20261025T063530Z",
+  "run:probes/ffadd/s2/hot85/m3_20261025T092355Z",
+  "run:probes/ffadd/s2/hot85/m3_20261025T130019Z",
+  "run:probes/gnn768/5fold/s2/l768_cv",
+  "run:probes/sg6/s2/cv/mlp_ML48",
+  "run:repro_x17c"
+ ],
+ "run:probes/deploy5/finals6p/nets/C_s2": [
+  "run:fwdcv_gnnlong24_20261203",
+  "run:m1_20261011T042236Z",
+  "run:probes/ffadd/s2/ffl24_cv",
+  "run:probes/ffadd/s2/hot85/m3_20261025T063530Z",
+  "run:probes/ffadd/s2/hot85/m3_20261025T092355Z",
+  "run:probes/ffadd/s2/hot85/m3_20261025T130019Z",
+  "run:probes/gnn768/5fold/s2/l768_cv",
+  "run:probes/sg6/s2/cv/mlp_ML48",
+  "run:repro_x17c"
+ ],
+ "run:probes/deploy5/finals6p/nets/M2_s0": [
+  "run:fwdcv_gnnlong24_20261203",
+  "run:m1_20261011T042236Z",
+  "run:probes/ffadd/s2/ffl24_cv",
+  "run:probes/ffadd/s2/hot85/m3_20261025T063530Z",
+  "run:probes/ffadd/s2/hot85/m3_20261025T092355Z",
+  "run:probes/ffadd/s2/hot85/m3_20261025T130019Z",
+  "run:probes/gnn768/5fold/s2/l768_cv",
+  "run:probes/sg6/s2/cv/mlp_ML48",
+  "run:repro_x17c"
+ ],
+ "run:probes/deploy5/finals6p/nets/M2_s1": [
+  "run:fwdcv_gnnlong24_20261203",
+  "run:m1_20261011T042236Z",
+  "run:probes/ffadd/s2/ffl24_cv",
+  "run:probes/ffadd/s2/hot85/m3_20261025T063530Z",
+  "run:probes/ffadd/s2/hot85/m3_20261025T092355Z",
+  "run:probes/ffadd/s2/hot85/m3_20261025T130019Z",
+  "run:probes/gnn768/5fold/s2/l768_cv",
+  "run:probes/sg6/s2/cv/mlp_ML48",
+  "run:repro_x17c"
+ ],
+ "run:probes/deploy5/finals6p/nets/M2_s2": [
+  "run:fwdcv_gnnlong24_20261203",
+  "run:m1_20261011T042236Z",
+  "run:probes/ffadd/s2/ffl24_cv",
+  "run:probes/ffadd/s2/hot85/m3_20261025T063530Z",
+  "run:probes/ffadd/s2/hot85/m3_20261025T092355Z",
+  "run:probes/ffadd/s2/hot85/m3_20261025T130019Z",
+  "run:probes/gnn768/5fold/s2/l768_cv",
+  "run:probes/sg6/s2/cv/mlp_ML48",
+  "run:repro_x17c"
+ ],
+ "run:probes/deploy5/finals6p/trees/hot_C_s0": [
+  "run:fwdcv_gnnlong24_20261203",
+  "run:m1_20261011T042236Z",
+  "run:probes/ffadd/s2/ffl24_cv",
+  "run:probes/ffadd/s2/hot85/m3_20261025T063530Z",
+  "run:probes/ffadd/s2/hot85/m3_20261025T092355Z",
+  "run:probes/ffadd/s2/hot85/m3_20261025T130019Z",
+  "run:probes/gnn768/5fold/s2/l768_cv",
+  "run:probes/sg6/s2/cv/mlp_ML48",
+  "run:repro_x17c"
+ ],
+ "run:probes/deploy5/finals6p/trees/hot_C_s1": [
+  "run:fwdcv_gnnlong24_20261203",
+  "run:m1_20261011T042236Z",
+  "run:probes/ffadd/s2/ffl24_cv",
+  "run:probes/ffadd/s2/hot85/m3_20261025T063530Z",
+  "run:probes/ffadd/s2/hot85/m3_20261025T092355Z",
+  "run:probes/ffadd/s2/hot85/m3_20261025T130019Z",
+  "run:probes/gnn768/5fold/s2/l768_cv",
+  "run:probes/sg6/s2/cv/mlp_ML48",
+  "run:repro_x17c"
+ ],
+ "run:probes/deploy5/finals6p/trees/hot_C_s2": [
+  "run:fwdcv_gnnlong24_20261203",
+  "run:m1_20261011T042236Z",
+  "run:probes/ffadd/s2/ffl24_cv",
+  "run:probes/ffadd/s2/hot85/m3_20261025T063530Z",
+  "run:probes/ffadd/s2/hot85/m3_20261025T092355Z",
+  "run:probes/ffadd/s2/hot85/m3_20261025T130019Z",
+  "run:probes/gnn768/5fold/s2/l768_cv",
+  "run:probes/sg6/s2/cv/mlp_ML48",
+  "run:repro_x17c"
+ ],
+ "run:probes/deploy5/finals6p/trees/hot_base_s0": [
+  "run:fwdcv_gnnlong24_20261203",
+  "run:m1_20261011T042236Z",
+  "run:probes/ffadd/s2/ffl24_cv",
+  "run:probes/ffadd/s2/hot85/m3_20261025T063530Z",
+  "run:probes/ffadd/s2/hot85/m3_20261025T092355Z",
+  "run:probes/ffadd/s2/hot85/m3_20261025T130019Z",
+  "run:probes/gnn768/5fold/s2/l768_cv",
+  "run:probes/sg6/s2/cv/mlp_ML48",
+  "run:repro_x17c"
+ ],
+ "run:probes/deploy5/finals6p/trees/hot_base_s1": [
+  "run:fwdcv_gnnlong24_20261203",
+  "run:m1_20261011T042236Z",
+  "run:probes/ffadd/s2/ffl24_cv",
+  "run:probes/ffadd/s2/hot85/m3_20261025T063530Z",
+  "run:probes/ffadd/s2/hot85/m3_20261025T092355Z",
+  "run:probes/ffadd/s2/hot85/m3_20261025T130019Z",
+  "run:probes/gnn768/5fold/s2/l768_cv",
+  "run:probes/sg6/s2/cv/mlp_ML48",
+  "run:repro_x17c"
+ ],
+ "run:probes/deploy5/finals6p/trees/hot_base_s2": [
+  "run:fwdcv_gnnlong24_20261203",
+  "run:m1_20261011T042236Z",
+  "run:probes/ffadd/s2/ffl24_cv",
+  "run:probes/ffadd/s2/hot85/m3_20261025T063530Z",
+  "run:probes/ffadd/s2/hot85/m3_20261025T092355Z",
+  "run:probes/ffadd/s2/hot85/m3_20261025T130019Z",
+  "run:probes/gnn768/5fold/s2/l768_cv",
+  "run:probes/sg6/s2/cv/mlp_ML48",
+  "run:repro_x17c"
+ ],
  "run:probes/ffadd/runs/ffwd_20261206T114903Z": [
   "artifact:binned/394d5b4a3af8a385",
   "run:annot_full_20261010T012540Z",
@@ -1812,6 +1987,27 @@
   "run:m3_20261016T213118Z_3",
   "run:refcv_20261012T064806Z"
  ],
+ "run:probes/sg6/s2/cv/mlp_ML48": [
+  "run:fwdcv_20261020T132042Z",
+  "run:gen_20261020T084817Z",
+  "run:m1_20261011T042236Z",
+  "run:pcx_20261014T172314Z",
+  "run:probes/tune1206/final/ML48",
+  "run:probes/tune1206/folds/ML48/f1",
+  "run:probes/tune1206/folds/ML48/f2",
+  "run:probes/tune1206/folds/ML48/f3",
+  "run:probes/tune1206/folds/ML48/f4",
+  "run:probes/tune1206/folds/ML48/runs/fwd_20261207T160615Z",
+  "run:probes/tune1206/folds/ML48/runs/fwd_20261207T160645Z",
+  "run:probes/tune1206/folds/ML48/runs/fwd_20261207T173806Z",
+  "run:probes/tune1206/folds/ML48/runs/fwd_20261207T174041Z",
+  "run:probes/tune1206/folds/ML48/w/f1",
+  "run:probes/tune1206/folds/ML48/w/f2",
+  "run:probes/tune1206/folds/ML48/w/f3",
+  "run:probes/tune1206/folds/ML48/w/f4",
+  "run:probes/tune1206/runs/fwd_20261207T085659Z",
+  "run:probes/tune1206/scores/ML48"
+ ],
  "run:probes/src_shift/estimator": [],
  "run:probes/tbx_em": [
   "artifact:tbx_keys/ab7a5fb197432b0d",
@@ -1835,6 +2031,114 @@
   "run:annot_full_20261010T012540Z",
   "run:m1_20261011T042236Z",
   "run:m2_20261009T031250Z"
+ ],
+ "run:probes/tune1206/final/ML48": [
+  "artifact:binned/394d5b4a3af8a385",
+  "run:annot_full_20261010T012540Z",
+  "run:m1_20261011T042236Z",
+  "run:m2_20261009T031250Z",
+  "run:probes/tune1206/runs/fwd_20261207T085659Z"
+ ],
+ "run:probes/tune1206/finals/ML48/runs/fwd_20261208T090105Z": [
+  "artifact:binned/394d5b4a3af8a385",
+  "run:annot_full_20261010T012540Z",
+  "run:m1_20261011T042236Z",
+  "run:m2_20261009T031250Z"
+ ],
+ "run:probes/tune1206/finals/ML48/w/final": [
+  "artifact:binned/394d5b4a3af8a385",
+  "run:annot_full_20261010T012540Z",
+  "run:m1_20261011T042236Z",
+  "run:m2_20261009T031250Z",
+  "run:probes/tune1206/finals/ML48/runs/fwd_20261208T090105Z"
+ ],
+ "run:probes/tune1206/folds/ML48/f1": [
+  "run:gen_20261020T084817Z",
+  "run:m1_20261011T042236Z",
+  "run:pcx_20261014T172314Z",
+  "run:probes/tune1206/folds/ML48/w/f1"
+ ],
+ "run:probes/tune1206/folds/ML48/f2": [
+  "run:gen_20261020T084817Z",
+  "run:m1_20261011T042236Z",
+  "run:pcx_20261014T172314Z",
+  "run:probes/tune1206/folds/ML48/w/f2"
+ ],
+ "run:probes/tune1206/folds/ML48/f3": [
+  "run:gen_20261020T084817Z",
+  "run:m1_20261011T042236Z",
+  "run:pcx_20261014T172314Z",
+  "run:probes/tune1206/folds/ML48/w/f3"
+ ],
+ "run:probes/tune1206/folds/ML48/f4": [
+  "run:gen_20261020T084817Z",
+  "run:m1_20261011T042236Z",
+  "run:pcx_20261014T172314Z",
+  "run:probes/tune1206/folds/ML48/w/f4"
+ ],
+ "run:probes/tune1206/folds/ML48/runs/fwd_20261207T160615Z": [
+  "artifact:binned/394d5b4a3af8a385",
+  "run:annot_full_20261010T012540Z",
+  "run:m1_20261011T042236Z",
+  "run:m2_20261009T031250Z"
+ ],
+ "run:probes/tune1206/folds/ML48/runs/fwd_20261207T160645Z": [
+  "artifact:binned/394d5b4a3af8a385",
+  "run:annot_full_20261010T012540Z",
+  "run:m1_20261011T042236Z",
+  "run:m2_20261009T031250Z"
+ ],
+ "run:probes/tune1206/folds/ML48/runs/fwd_20261207T173806Z": [
+  "artifact:binned/394d5b4a3af8a385",
+  "run:annot_full_20261010T012540Z",
+  "run:m1_20261011T042236Z",
+  "run:m2_20261009T031250Z"
+ ],
+ "run:probes/tune1206/folds/ML48/runs/fwd_20261207T174041Z": [
+  "artifact:binned/394d5b4a3af8a385",
+  "run:annot_full_20261010T012540Z",
+  "run:m1_20261011T042236Z",
+  "run:m2_20261009T031250Z"
+ ],
+ "run:probes/tune1206/folds/ML48/w/f1": [
+  "artifact:binned/394d5b4a3af8a385",
+  "run:annot_full_20261010T012540Z",
+  "run:m1_20261011T042236Z",
+  "run:m2_20261009T031250Z",
+  "run:probes/tune1206/folds/ML48/runs/fwd_20261207T160615Z"
+ ],
+ "run:probes/tune1206/folds/ML48/w/f2": [
+  "artifact:binned/394d5b4a3af8a385",
+  "run:annot_full_20261010T012540Z",
+  "run:m1_20261011T042236Z",
+  "run:m2_20261009T031250Z",
+  "run:probes/tune1206/folds/ML48/runs/fwd_20261207T160645Z"
+ ],
+ "run:probes/tune1206/folds/ML48/w/f3": [
+  "artifact:binned/394d5b4a3af8a385",
+  "run:annot_full_20261010T012540Z",
+  "run:m1_20261011T042236Z",
+  "run:m2_20261009T031250Z",
+  "run:probes/tune1206/folds/ML48/runs/fwd_20261207T173806Z"
+ ],
+ "run:probes/tune1206/folds/ML48/w/f4": [
+  "artifact:binned/394d5b4a3af8a385",
+  "run:annot_full_20261010T012540Z",
+  "run:m1_20261011T042236Z",
+  "run:m2_20261009T031250Z",
+  "run:probes/tune1206/folds/ML48/runs/fwd_20261207T174041Z"
+ ],
+ "run:probes/tune1206/runs/fwd_20261207T085659Z": [
+  "artifact:binned/394d5b4a3af8a385",
+  "run:annot_full_20261010T012540Z",
+  "run:m1_20261011T042236Z",
+  "run:m2_20261009T031250Z"
+ ],
+ "run:probes/tune1206/scores/ML48": [
+  "run:gen_20261020T084817Z",
+  "run:m1_20261011T042236Z",
+  "run:pcx_20261014T172314Z",
+  "run:probes/tune1206/final/ML48"
  ],
  "run:probes/upstream_f0/gnnlong/models/l24": [
   "artifact:binned/394d5b4a3af8a385",

@@ -67,6 +67,34 @@ SCRIPT = {"m1": "run_cv.py m1", "m2": "train_m2.py", "m3": "train_m3.py", "fwd":
                                             "(driver probes/deploy5/finals5.sh, branch deploy5)",
           "probes/deploy5/finals5/nets/C": "train_nn_rankers.py --table C --final --folds \"\" --epochs 24 "
                                            "(driver probes/deploy5/finals5.sh, branch deploy5)",
+          # S_g6' (casmi-v3-s3t17c-nn-g6p): the S arm's finals on S_g6''s input tables, and the ML48 forward model (MLP, 48 epochs)
+          "probes/deploy5/finals6p/trees/hot_base": "train_c_rankers.py --config hot --arm base --final --folds \"\" --threads 27 "
+                                                    "(driver probes/deploy5/finals5.sh with GL5_OUT=runs/probes/deploy5/finals6p, "
+                                                    "run by probes/deploy5/s6p_step3.sh; branch deploy5)",
+          "probes/deploy5/finals6p/trees/hot_C": "train_c_rankers.py --config hot --arm C --final --folds \"\" --threads 27 "
+                                                 "(driver probes/deploy5/finals5.sh with GL5_OUT=runs/probes/deploy5/finals6p, "
+                                                 "run by probes/deploy5/s6p_step3.sh; branch deploy5)",
+          "probes/deploy5/finals6p/nets/M2": "train_nn_rankers.py --table M2 --final --folds \"\" --epochs 24 "
+                                             "(driver probes/deploy5/finals5.sh with GL5_OUT=runs/probes/deploy5/finals6p, "
+                                             "run by probes/deploy5/s6p_step3.sh; branch deploy5)",
+          "probes/deploy5/finals6p/nets/C": "train_nn_rankers.py --table C --final --folds \"\" --epochs 24 "
+                                            "(driver probes/deploy5/finals5.sh with GL5_OUT=runs/probes/deploy5/finals6p, "
+                                            "run by probes/deploy5/s6p_step3.sh; branch deploy5)",
+          "probes/tune1206/runs/fwd": "train_forward.py of branch tune1206w2 (SHA256 c9952053...; not main's: the record's git commit is "
+                                      "the checkout the casmi package was imported from) (ML48 fold 0; driver probes/tune1206/tune_wave2.sh)",
+          "probes/tune1206/final/ML48": "train_forward.py of branch tune1206w2 (SHA256 c9952053...) --fold 0 --epochs 48: the last-epoch "
+                                        "weights of probes/tune1206/runs/fwd_20261207T085659Z (probes/tune1206/tune_ckpt.py; driver "
+                                        "probes/tune1206/tune_wave2.sh, arm ML48)",
+          "probes/tune1206/scores/ML48": "probes/regaudit/forward_cv_dev.py (SHA256 2532b836...; ML48's fold-0 CV scores; driver "
+                                         "probes/tune1206/tune_wave2.sh, branch tune1206w2)",
+          "probes/tune1206/folds/ML48/runs/fwd": "train_forward.py of branch tune1206folds (SHA256 c9952053..., = tune1206w2's) "
+                                                 "(ML48 folds 1-4; driver probes/tune1206/tune_folds.sh)",
+          "probes/tune1206/finals/ML48/runs/fwd": "train_forward.py of branch tune1206folds (SHA256 c9952053..., = tune1206w2's) "
+                                                  "--fold -1 --all-structures (the ML48 final; driver probes/tune1206/tune_final.sh)",
+          "probes/tune1206/finals/ML48/w/final": "train_forward.py of branch tune1206folds (SHA256 c9952053...) --fold -1 --all-structures "
+                                                 "--epochs 48: the last epoch of probes/tune1206/finals/ML48/runs/fwd_20261208T090105Z "
+                                                 "(best.pt hard-linked; final.json, provenance_final.json; driver "
+                                                 "probes/tune1206/tune_final.sh --mlp ML48)",
           "probes/ffadd/s2/hot85/m3": "probes/ffadd/g5c.py make_hot85 (branch ffadd; a view of runs/m3_<UTC>: its config.json with the 85 "
                                       "S_g5 features, results.parquet a link to the original; the git commit is the original's)",
           "probes/gnnlong/assets/l24": "train_forward.py through probes/gnnlong_train/train_wrap.py (GNN-long fold-0 model, 24 epochs; "
@@ -75,6 +103,13 @@ SCRIPT = {"m1": "run_cv.py m1", "m2": "train_m2.py", "m3": "train_m3.py", "fwd":
                                                    "its config.json and best.pt are links to that run's)",
           "probes/upstream_f0/gnnlong/scores/l24": "probes/upstream_f0/fwd_score_f0.py with uf0_common.py (the GNN-long fold-0 CV scores; "
                                                    "git-ignored at the time, kept as a record since 2026-12-09)"}
+SCRIPT.update({f"probes/tune1206/folds/ML48/w/f{k}": f"train_forward.py of branch tune1206folds (SHA256 c9952053...) --fold {k} --epochs 48: "
+                                                     "the last-epoch weights of its run probes/tune1206/folds/ML48/runs/fwd_<UTC> "
+                                                     "(probes/tune1206/tune_ckpt.py; driver probes/tune1206/tune_folds.sh --mlp ML48)"
+               for k in range(1, 5)})
+SCRIPT.update({f"probes/tune1206/folds/ML48/f{k}": f"probes/regaudit/forward_cv_dev.py --fold {k} (SHA256 2532b836...; ML48's fold-{k} CV "
+                                                   "scores; driver probes/tune1206/tune_folds.sh, branch tune1206folds)"
+               for k in range(1, 5)})
 
 
 def relative(text, prefixes):
