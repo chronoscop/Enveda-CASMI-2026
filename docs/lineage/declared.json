@@ -90,6 +90,123 @@
   "run:source_shift_20261119T070851Z",
   "run:probes/ref_mismatch_t06"
  ],
+ "run:probes/gnnlong/step2/finals/trees/hot_base_s0": [
+  "run:repro_x17c",
+  "run:fwdcv_gnnlong24_20261203"
+ ],
+ "run:probes/gnnlong/step2/finals/trees/hot_base_s1": [
+  "run:repro_x17c",
+  "run:fwdcv_gnnlong24_20261203"
+ ],
+ "run:probes/gnnlong/step2/finals/trees/hot_base_s2": [
+  "run:repro_x17c",
+  "run:fwdcv_gnnlong24_20261203"
+ ],
+ "run:probes/gnnlong/step2/finals/trees/hot_C_s0": [
+  "run:fwdcv_gnnlong24_20261203"
+ ],
+ "run:probes/gnnlong/step2/finals/trees/hot_C_s1": [
+  "run:fwdcv_gnnlong24_20261203"
+ ],
+ "run:probes/gnnlong/step2/finals/trees/hot_C_s2": [
+  "run:fwdcv_gnnlong24_20261203"
+ ],
+ "run:probes/gnnlong/step2/finals/nets/M2_s0": [
+  "run:repro_x17c",
+  "run:fwdcv_gnnlong24_20261203"
+ ],
+ "run:probes/gnnlong/step2/finals/nets/M2_s1": [
+  "run:repro_x17c",
+  "run:fwdcv_gnnlong24_20261203"
+ ],
+ "run:probes/gnnlong/step2/finals/nets/M2_s2": [
+  "run:repro_x17c",
+  "run:fwdcv_gnnlong24_20261203"
+ ],
+ "run:probes/gnnlong/step2/finals/nets/C_s0": [
+  "run:fwdcv_gnnlong24_20261203"
+ ],
+ "run:probes/gnnlong/step2/finals/nets/C_s1": [
+  "run:fwdcv_gnnlong24_20261203"
+ ],
+ "run:probes/gnnlong/step2/finals/nets/C_s2": [
+  "run:fwdcv_gnnlong24_20261203"
+ ],
+ "run:probes/deploy5/finals5/trees/hot_base_s0": [
+  "run:repro_x17c",
+  "run:fwdcv_gnnlong24_20261203",
+  "run:probes/gnn768/5fold/s2/l768_cv",
+  "run:probes/ffadd/s2/ffl24_cv"
+ ],
+ "run:probes/deploy5/finals5/trees/hot_base_s1": [
+  "run:repro_x17c",
+  "run:fwdcv_gnnlong24_20261203",
+  "run:probes/gnn768/5fold/s2/l768_cv",
+  "run:probes/ffadd/s2/ffl24_cv"
+ ],
+ "run:probes/deploy5/finals5/trees/hot_base_s2": [
+  "run:repro_x17c",
+  "run:fwdcv_gnnlong24_20261203",
+  "run:probes/gnn768/5fold/s2/l768_cv",
+  "run:probes/ffadd/s2/ffl24_cv"
+ ],
+ "run:probes/deploy5/finals5/trees/hot_C_s0": [
+  "run:fwdcv_gnnlong24_20261203",
+  "run:probes/gnn768/5fold/s2/l768_cv",
+  "run:probes/ffadd/s2/ffl24_cv"
+ ],
+ "run:probes/deploy5/finals5/trees/hot_C_s1": [
+  "run:fwdcv_gnnlong24_20261203",
+  "run:probes/gnn768/5fold/s2/l768_cv",
+  "run:probes/ffadd/s2/ffl24_cv"
+ ],
+ "run:probes/deploy5/finals5/trees/hot_C_s2": [
+  "run:fwdcv_gnnlong24_20261203",
+  "run:probes/gnn768/5fold/s2/l768_cv",
+  "run:probes/ffadd/s2/ffl24_cv"
+ ],
+ "run:probes/deploy5/finals5/nets/M2_s0": [
+  "run:repro_x17c",
+  "run:fwdcv_gnnlong24_20261203",
+  "run:probes/gnn768/5fold/s2/l768_cv",
+  "run:probes/ffadd/s2/ffl24_cv"
+ ],
+ "run:probes/deploy5/finals5/nets/M2_s1": [
+  "run:repro_x17c",
+  "run:fwdcv_gnnlong24_20261203",
+  "run:probes/gnn768/5fold/s2/l768_cv",
+  "run:probes/ffadd/s2/ffl24_cv"
+ ],
+ "run:probes/deploy5/finals5/nets/M2_s2": [
+  "run:repro_x17c",
+  "run:fwdcv_gnnlong24_20261203",
+  "run:probes/gnn768/5fold/s2/l768_cv",
+  "run:probes/ffadd/s2/ffl24_cv"
+ ],
+ "run:probes/deploy5/finals5/nets/C_s0": [
+  "run:fwdcv_gnnlong24_20261203",
+  "run:probes/gnn768/5fold/s2/l768_cv",
+  "run:probes/ffadd/s2/ffl24_cv"
+ ],
+ "run:probes/deploy5/finals5/nets/C_s1": [
+  "run:fwdcv_gnnlong24_20261203",
+  "run:probes/gnn768/5fold/s2/l768_cv",
+  "run:probes/ffadd/s2/ffl24_cv"
+ ],
+ "run:probes/deploy5/finals5/nets/C_s2": [
+  "run:fwdcv_gnnlong24_20261203",
+  "run:probes/gnn768/5fold/s2/l768_cv",
+  "run:probes/ffadd/s2/ffl24_cv"
+ ],
+ "run:probes/ffadd/s2/hot85/m3_20261025T063530Z": [
+  "run:m3_20261025T063530Z"
+ ],
+ "run:probes/ffadd/s2/hot85/m3_20261025T092355Z": [
+  "run:m3_20261025T092355Z"
+ ],
+ "run:probes/ffadd/s2/hot85/m3_20261025T130019Z": [
+  "run:m3_20261025T130019Z"
+ ],
  "_notes": {
   "Model C (bundle casmi-v3-x17c)": "the final C model (`m2armCfinal_20261106T120016Z`, the bundle's `c_final.pt` and `c_selected.npy`) and the five fold models (`m2armC_20261105T185431Z`, `m2armCf1..4_*`) were trained by `scripts/train_c.py` on the wide fingerprints of `scripts/wide_fingerprints.py` with the bit selections of `scripts/select_wide_bits.py` (the final run keeps its selection, its `selection.json` is copied here; the fold runs did not keep theirs, which the script regenerates with the recorded widths). The cold rankers on C's features (`probes/c_cold_prod/C_s0..2`, the bundle's `m3_blend_0..2.txt`) were trained by `scripts/train_c_rankers.py` on per-fold ranker inputs that were not kept: for each CV fold, the production rows (`scripts/c_features.py --keep-stored`, then `scripts/train_m3.py --dump-ranker-inputs` with production M2; fold 0's tables are `probes/m2rank/base`) and the same rows with that fold's C scores (`scripts/c_features.py` with the fold model, then the same dump). Their inputs are declared (*); the per-file SHA256 and commands are in `bundles/casmi-v3-x17c.json` (`lineage`) and `../reproduce.md`.",
   "Catalog pool (bundles casmi-v3-v16sv-ac, casmi-v3-x17c-ac, casmi-v3-v17v-ac, casmi-v3-s3t17c-ac)": "`pool/6dd6aa17000da74f` is `pool/5af2c82e445b5e69` (every structure, identity column and fingerprint unchanged) plus 272 structures of the AnalytiCon Discovery screening libraries MEGx, NATx and MACROx (releases of 2026-09-01) that are in neither PubChem (the keys of `pubchem_popularity/c1d1429c293bbf9a`) nor the base pool. It was made by `scripts/build_catalog_pool.py` from the vendor's SD files (their SHA256 and the archives' are in the script and in the asset's `manifest.json`) and checked by `scripts/check_catalog_pool.py`; these two inputs are declared in `declared.json`. The two bundles are casmi-v3-v16sv and casmi-v3-x17c with this pool (`scripts/export_bundle.py --pool-dir artifacts/pool/6dd6aa17000da74f --catalog-rule 1a`): nothing was retrained, every model file is byte-identical to the earlier bundle's. Per-file SHA256 and the export commands are in `bundles/casmi-v3-v16sv-ac.json` and `bundles/casmi-v3-x17c-ac.json` (`lineage`). casmi-v3-v17v-ac is casmi-v3-v17v with this pool in the same way (every model file byte-identical to the uploaded casmi-v3-v17v's); casmi-v3-s3t17c-ac is casmi-v3-s3t17 with this pool and the hot-C ranker group (next note). These four bundles were candidate submissions only: the final submissions do not use the catalog pool (final A's low bundle casmi-v3-s3t17c is casmi-v3-s3t17c-ac without it).",
@@ -97,6 +214,7 @@
   "NP-likeness model (np_model.pkl, every bundle with the sp_ features; both finals)": "the only model in the bundles not trained here: RDKit's public NP_Score fragment model `rdkit/Contrib/NP_Score/publicnp.model.gz` of the pinned wheel `rdkit==2026.3.3`, decompressed by `scripts/export_bundle.py` into `np_model.pkl` (SHA256 of the .gz `34db5b02d762e05a0243e640aee24202a5303b7ec810ced7ff929a233e082ab6`, of `np_model.pkl` `e0fac0ff02fccf8969a664bce7ee0188d69c7233bcd0dff21e6a8e04fddc3aba` = every bundle's `structure_prior.sha256`). The CV features read the same file from the installed RDKit (`casmi.chem.np_likeness.load_model`), the notebook the bundle's copy. Training data, verbatim from the header of RDKit's `Contrib/NP_Score/npscorer.py`: \"for the training of this model only openly available data have been used / ~50,000 natural products collected from various open databases / ~1 million drug-like molecules from ZINC as a \"non-NP background\"\" (peter ertl, august 2015). Details in `../data_sources.md`.",
   "CASMI 2022 reference library (bundles casmi-v3-x17c-c22, casmi-v3-v16sv-c22; used by final B, Kaggle kernel version 36)": "`casmi22/b48faef018ac598c` was built by `scripts/build_casmi22.py` from `casmi_2022.tgz` of Zenodo record 8399738 (the MassFormer public data files, CC BY 4.0; SHA256 `febe375faf786ab65950c50ec8f0c4ee8ea9c8ce6ff10b4cd68f25fcd5ce1e31`; the 131 extracted files checked against `src/casmi/data/casmi22_sha256.txt`): the CASMI 2022 organizers' MSP extracts of their raw data on MassIVE MSV000089239 (CC0 1.0) and their answer table (no licence stated at its source; freely available and used non-commercially, which the hosts' 2026-10-17 open-data rule allows; see `../data_sources.md`). 1,414 reference spectra of 495 of the 497 answer structures (rules in `casmi.data.casmi22`: precursor within 10 ppm of structure + adduct, RT within 0.15 min of the answer, base peak >= 1,000 raw counts, the largest raw TIC per structure and adduct; peaks above precursor + 2 Da removed by the library build, as the official test curation) are `casmi22_library.parquet` (train.parquet rows, Orbitrap, ingest_lib casmi22), which the bundles' block `casmi22` names with its SHA256 and `casmi.submission.v3.run` appends to the library after the training rows; the 208 answer structures that were not pool structures (4 more are outside 100-1,500 Da) join pool.parquet with ecfp4_2048.npy, maccs167.npy and, for the model-C bundle, c_pool_taut.parquet in (exact mass, key) order; label_keys.parquet gains 495 strings. The bundles are casmi-v3-x17c and casmi-v3-v16sv with these additions (`scripts/export_casmi22_bundle.py`): nothing was retrained, every other file is a byte-identical copy. Checks: the asset's reference table and library rows equal the evaluated research copy's (the copy measured on the CV and the external set), the exported pool files equal the evaluated bundle copies byte for byte, and the library a bundle builds at run time (train.parquet plus the extra rows) equals the evaluated library (train.parquet with the rows appended) in every file. Per-file SHA256 and the export commands are in `bundles/casmi-v3-x17c-c22.json` and `bundles/casmi-v3-v16sv-c22.json` (`lineage`).",
   "Probe code behind model C and final B's cold C rankers (both finals' c_final.pt and c_selected.npy; final B's m3_blend_0..2.txt)": "these runs were made by probe scripts that were not under version control at the time (run_cv.git_state counts untracked files but not ignored ones, so their records show a clean commit; the producing-script column above names the tracked ports). The final model C `m2armCfinal_20261106T120016Z`: `scripts/probes/c_cold/train_c_final.py` (driver `chain_final.sh`), its bits `c_selected.npy` from `scripts/probes/c_cold/wide_select_final.py`; the fold models `m2armC_20261105T185431Z` (`scripts/probes/m2_arms/run_c.sh`) and `m2armCf1..4_*` (`chain_g2_train.sh`): `scripts/probes/m2_arms/train_c.py` with `common.py`, `fpnet_rewrite.py` and `scripts/probes/m2_rank_eval.py`, their bit selections `wide_select.py`, the wide fingerprints `wide_fp.py` (2026-11-05, not kept); the fold models' query logits and C tables `score.py` (with `arms.py`, `scripts/rescore_m2.py`, `scripts/probes/m2_rank_rescore.py`), the ranker inputs `dump.sh` (fold 0, `chain_c.sh`; folds 1-4 `chain_g2_rank.sh`; fold 0's production rows `probes/m2rank/base`); the cold C rankers `probes/c_cold_prod/C_s0..2`: `scripts/probes/c_cold/prod_rank.py` (folds `chain_prod.sh`, finals `chain_rep.sh`) with the weights of `prod_weights.py` (`weights_prod.parquet`). These files are tracked since 2026-11-27 as the record of that code, the versions on disk at the time (each file older than the runs it made), with two exceptions: `m2_arms/train_c.py` and `wide_select.py` were edited at 2026-11-05 23:03, after fold 0 had started (18:55), so fold 0's exact training code is not preserved, and `wide_fp.py` was edited at 2026-11-06 00:40 (folds 1-4's sources added) after the pool's fingerprints had been made (2026-11-05 20:06). The tracked ports (`scripts/train_c.py`, `scripts/wide_fingerprints.py`, `scripts/select_wide_bits.py`, `scripts/c_features.py`, `scripts/train_c_rankers.py`, `casmi.chem.wide_fp`, `casmi.models.fpnet`) reproduce them as `../reproduce.md` section 11 lists; rerun on 2026-11-27, the restored `prod_weights.py` gives `weights_prod.parquet` byte for byte (SHA256 31ccdd2e...) and the probe's fingerprint function equals the port's and the port's stored pool array on 3,000 of 3,000 sampled pool structures.",
-  "TBx-EM (bundle casmi-v3-s3t17c-nn-tbx: final A + the exclusive-supplier prior shift; kernel versions 49 and 50)": "`casmi-v3-s3t17c-nn-tbx` is `casmi-v3-s3t17c-nn` (every file byte-identical) plus `tbx_keys.parquet` and the block `tbx_em` (`scripts/derive_tbx_bundle.py`; module `casmi.ranker.tbx_em`; registration `runs/probes/tbx_em/decisions.md`, sections 1-14). The key table `tbx_keys/ab7a5fb197432b0d` (`scripts/build_tbx_keys.py`, git 9070638) was built from PubChem's `Substance/Extras/SID-Map.gz` (3,619,626,382 bytes, SHA256 782c2293e8f28a8935187b499c57584ff98ff0113e21fd67d01268727836c7dc) and `Compound/Extras/CID-InChI-Key.gz` (7,391,310,120 bytes, SHA256 18ab5757e351b25e673df07b66fff5db020c73aec13e81ed44cc5dd0a29f4fad) of the release of 2026-11-24, downloaded 2026-11-25 into `data/external/pubchem_meta_20261125/` (`scripts/download_pubchem.sh 20261125`). PubChem replaced both files on 2026-11-27; every line the build reads is kept off-machine as the private Kaggle dataset `chronoscop/casmi-pubchem-snapshot-20261125-tbx` (`scripts/extract_tbx_snapshot.py`; `scripts/build_tbx_keys.py --from-extract` rebuilds the table byte for byte under the same key). The constants (`probes/tbx_em`: `constants.json`, pi0 and the dead zone) were computed once by `scripts/check_tbx_em.py constants` (git c1055e4) on the CV out-of-fold scores of the four groups (the records list the probe pseudo runs `probes/hot_c/runs/C_s<k>` and `probes/nn_retest/runs/net_<T>_s<k>`, whose scores equal `probes/hot_c/hot_C_s<k>` and `probes/nn_retest/nets/<T>_s<k>`), the source shift run's out-of-fold classifier outputs and the CV veto set (declared, *)."
+  "TBx-EM (bundle casmi-v3-s3t17c-nn-tbx: final A + the exclusive-supplier prior shift; kernel versions 49 and 50)": "`casmi-v3-s3t17c-nn-tbx` is `casmi-v3-s3t17c-nn` (every file byte-identical) plus `tbx_keys.parquet` and the block `tbx_em` (`scripts/derive_tbx_bundle.py`; module `casmi.ranker.tbx_em`; registration `runs/probes/tbx_em/decisions.md`, sections 1-14). The key table `tbx_keys/ab7a5fb197432b0d` (`scripts/build_tbx_keys.py`, git 9070638) was built from PubChem's `Substance/Extras/SID-Map.gz` (3,619,626,382 bytes, SHA256 782c2293e8f28a8935187b499c57584ff98ff0113e21fd67d01268727836c7dc) and `Compound/Extras/CID-InChI-Key.gz` (7,391,310,120 bytes, SHA256 18ab5757e351b25e673df07b66fff5db020c73aec13e81ed44cc5dd0a29f4fad) of the release of 2026-11-24, downloaded 2026-11-25 into `data/external/pubchem_meta_20261125/` (`scripts/download_pubchem.sh 20261125`). PubChem replaced both files on 2026-11-27; every line the build reads is kept off-machine as the private Kaggle dataset `chronoscop/casmi-pubchem-snapshot-20261125-tbx` (`scripts/extract_tbx_snapshot.py`; `scripts/build_tbx_keys.py --from-extract` rebuilds the table byte for byte under the same key). The constants (`probes/tbx_em`: `constants.json`, pi0 and the dead zone) were computed once by `scripts/check_tbx_em.py constants` (git c1055e4) on the CV out-of-fold scores of the four groups (the records list the probe pseudo runs `probes/hot_c/runs/C_s<k>` and `probes/nn_retest/runs/net_<T>_s<k>`, whose scores equal `probes/hot_c/hot_C_s<k>` and `probes/nn_retest/nets/<T>_s<k>`), the source shift run's out-of-fold classifier outputs and the CV veto set (declared, *).",
+  "S_g and S_g5 (bundles casmi-v3-s3t17c-nn-gl, Kaggle submission 59357310; casmi-v3-s3t17c-nn-g5, submission 59534261)": "both are casmi-v3-s3t17c-nn (every file a hard link, byte-identical; SHA256 in `derived_from.hard_linked_files_sha256`) plus a block `gnnlong` and its files (`scripts/probes/gnnlong_step2/derive_gl_bundle.py`, branch gnnlong-step2 aa69cbf; `scripts/probes/deploy5/derive_g5_bundle.py`, branch deploy5 f6b2d2d; each file's source path and SHA256 in `derived_from.sources` / `block_sha256`): molecules with s* >= 0.8 keep A''s list, the others take the S arm. Forward slots: S_g's `forward2l_*` = S_g5's `gl_gfwd_*` = `fwd_20261203T182200Z` (GNN-long: the production GNN recipe with 24 epochs, `--fold -1`); `gl_gfwd768_*` = `fwd_20261206T005228Z` (L768: width 768, 10 layers, 24 epochs); `gl_ffwdl_*` = `probes/deploy5/ff_final/runs/ffwd_20261207T192901Z` (FF-L24: FragForward, 24 epochs, `--fold -1` without `--all-structures`, best.pt = the nested-dev-selected epoch 15; checked by `ff_final_check.py`, `runs/probes/deploy5/ff_final/ff_final_check.json`). The GNN runs ran `scripts/train_forward.py` unchanged through `scripts/probes/gnnlong_train/train_wrap.py` (GPU memory cap, activation checkpointing; no number changes). S arm: trees `hot_base`, `hot_C` (`train_c_rankers.py`) and networks `M2`, `C` (`train_nn_rankers.py`), seeds 0-2, main 5b45970's trainers (SHA256 checked by the drivers), trained on five ranker input tables that were not kept: S_g's (`runs/probes/gnnlong/5fold/s2/inputs/base_f<k>`, deleted) are `repro_x17c/base_f<k>` with the six gfwd_* columns derived from the GNN-long five-fold scores `fwdcv_gnnlong24_20261203` (`scripts/probes/gnnlong5f/s2_swap_inputs.py`); S_g5's (RAM) are S_g's plus gfwd768_* from `probes/gnn768/5fold/s2/l768_cv` (`scripts/probes/gnn768add/s2_inputs.py`) plus ffwdl_* from `probes/ffadd/s2/ffl24_cv` (`scripts/probes/ffadd/s2_inputs5.py`), SHA256 in `runs/probes/ffadd/s2/gates/inputs5_f<k>.json` (ed7be6f9..., c96e8948..., 799771d4..., c04b1cae..., cd6ad9d9...), checked again by `scripts/probes/deploy5/regen_inputs5.py` before the finals. These inputs are declared (*); the score archives record their fold models (`models`, `weights_sha256`). The hot runs the S_g5 trainers read are views `probes/ffadd/s2/hot85/m3_<UTC>` (config.json with the 85 features; results.parquet a link to `runs/m3_<UTC>`; declared). The ranker and forward records show git 5b45970 with git_dirty true: the drivers start only when `src/` and the training scripts have no tracked changes, so the dirt is in other tracked files of the main checkout (its digest differs from run to run). The probe code is on the pushed branches gnnlong5f, gnnlong-step2, gnn768, gnn768add, ffadd, deploy5 and train-audit2; the L768 fold 1-4 and final drivers, which were only in runs/, are kept verbatim as `scripts/probes/gnn768/train_folds.sh` and `train_final.sh`, and the GNN-long fold-0 CV scores (`probes/upstream_f0/gnnlong/scores/l24`, fold 0 of `fwdcv_gnnlong24_20261203`) were made by `scripts/probes/upstream_f0/fwd_score_f0.py` with `uf0_common.py`, git-ignored at the time and kept verbatim since 2026-12-09 (both files older than the run; `scripts/probes/gnnlong5f/fwd_score_fold.py` is the same scorer with the fold as an argument). Commands: `../reproduce.md` section 12."
  }
 }

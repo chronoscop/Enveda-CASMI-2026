@@ -186,7 +186,7 @@
  "T_prime": 0.5099175975748703,
  "git_commit": "c1055e488a83a25d0991c7316242b3f1760b9676",
  "git_dirty": false,
- "casmi": "src/casmi/__init__.py",
+ "casmi": "/root/wt-tbx/src/casmi/__init__.py",
  "registration_sha256_at_freeze": "8d81a87c74fdee3d11e0a006f4c8e2406fc78ab444772c72f5e7f011ffe4ee7b",
  "created_utc": "2026-11-27T09:58:27Z"
 }
