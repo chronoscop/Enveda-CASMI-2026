@@ -1,22 +1,28 @@
 #!/usr/bin/env python
-"""XENC P2', TUNE R23 (b) external part (R22 supplement 1 item 6: for every statistic line P2 failed after its external reading, X_P2' -
-X_P2 on that line's statistic >= 1 paired SE toward passing; R22-g: the X_P2 side = P2's research-side external lists, the same evidence as
-X_P2''s research re-ordering). Inputs: the two external readings' per-molecule tables written by P2's reader read_x_ext.py (through
-p2n_ext_read.py): arm p2n runs/probes/xenc/p2n/ext_read/ext_rr_x[_myco].parquet (X = X_P2') and arm p2r
-runs/probes/xenc/p2n/ext_read_p2r/ext_rr_x[_myco].parquet (X = X_P2, research side); every W-side column must be equal in both (the same
-G6 run, gate, labels, molecules). Per molecule d = rr_X(p2n) - rr_X(p2r) (= [RR(X_P2') - RR(W)] - [RR(X_P2) - RR(W)]).
+"""XENC P2', the external pairing X_P2' - X_P2 (R22-g: the X_P2 side = P2's research-side external lists, the same evidence as X_P2''s
+research re-ordering). Run UNCONDITIONALLY, once, after the arm-p2n and the arm-p2r formal external readings (review M1; R23 supplement
+1 item 2): R20 supplement 14 makes X_P2 the qualified incumbent once submitted and not vetoed, so P2' takes the "P2 passes" branch and
+needs (ii) against X_P2 (R22 supplement 1 item 4), whose external inputs only this pairing gives; the branch itself is decide_p2n.py's
+(at the selection time).
+Inputs: the two external readings' per-molecule tables written by P2's reader read_x_ext.py (through p2n_ext_read.py): arm p2n
+runs/probes/xenc/p2n/ext_read/ext_rr_x[_myco].parquet (X = X_P2') and arm p2r runs/probes/xenc/p2n/ext_read_p2r/ext_rr_x[_myco].parquet
+(X = X_P2, research side); every W-side column must be equal in both (the same G6 run, gate, labels, molecules). Per molecule
+d = rr_X(p2n) - rr_X(p2r) (= [RR(X_P2') - RR(W)] - [RR(X_P2) - RR(W)]).
 Statistics with read_x_ext's own functions (imported unchanged by p2n_ext_read.load_xe): groups = r12_check.groups on the 1,192
 (arm_c / source_c), MycoMSBase separately, timsTOF = batch e180 rows (table order) + MycoMSBase rows (table order); summary =
 read_x_ext.summary (ext_read_g6.boot: mean, 95 % interval, n, up / down; SE = sd (ddof 1) of 2,000 molecule-bootstrap means, rng seed 0).
 Known answers before the marker (each reading's own numbers from its table: d = rr_X - rr_W, d_ext / se_ext / d_myco / se_myco = its
 for_decide exactly, d_ext_tims within 1e-15).
-R23 (b) lines against X_P2 (all written; which apply is the main session's): combined estimator (R14 supplement 1: T = inverse-variance mean
-of d_cv (p2n/read/read.json "p2n" R23 (b) CV inputs, both sigma variants) and d_ext; >= +1 SE_T), d_ext >= +1 SE_ext, T_tims (CV d_cv,tims +
-external 647) >= +1 SE, T_NP (CV d_cv,tims,NP + MycoMSBase 161) >= +1 SE, X4 e180 / X4 NP-like / X6 MycoMSBase >= +1 SE, placebo (CV only,
-HM[X'sh - X_P2sh](L2)) <= -1 SE.
-Once (refused unless registration.md carries appendix R23 and this file's, p2n_ext_read.py's and p2n_ext_lists.py's sha256): O_EXCL
-marker runs/probes/xenc/p2n/ext_pair/read.started; --dry: the two readings' dry-w tables and p2n_read's s5 dry read.json
-(X := W everywhere: every number exactly 0) -> runs/probes/xenc/p2n/ext_pair/dry.
+(ii) against X_P2 (R22 supplement 1 item 4; the binding judgement is decide_p2n.py's, which recomputes this block and requires equality):
+decide_p2n.ii_lines(the CV reading's p2n "R23 (b): CV inputs ..." block, this file's external summaries): (ii-1) T - 1.645 SE_T > 0 and
+(ii-2) d_ext >= -SE_ext (decide_p2.combine), (ii-3) T_NP >= -SE_NP (decide_p2.ivw); sigma = R22-g's paired-seed sigma; NaN, missing,
+SE <= 0 -> false (fail closed; a dry pairing's zeros fail).
+R23 (b) (R22 supplement 1 item 6, report only): the empty set after R20 supplement 13 (P2 failed no statistic line of item 6 after its
+external reading, only the point-estimate guards P2-5 / P2-7); the paired ">= 1 SE toward passing" statistics of every item-6 line are
+still written (both sigma variants) for the record - they are not lines.
+Once (refused unless registration.md carries appendix R23 and this file's, decide_p2n.py's, p2n_ext_read.py's and p2n_ext_lists.py's
+sha256): O_EXCL marker runs/probes/xenc/p2n/ext_pair/read.started; --dry: the two readings' dry-w tables and p2n_read's s5 dry read.json
+(X := W everywhere: every number exactly 0; (ii) fails closed on the zero SEs) -> runs/probes/xenc/p2n/ext_pair/dry.
 
     cd /root/Enveda-CASMI-2026 && .venv/bin/python -I -B /root/wt-xenc/scripts/probes/xenc/p2n/p2n_ext_pair.py [--dry]
 """
@@ -36,11 +42,14 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 import p2n_ext_read as PER  # noqa: E402
+import decide_p2n as DP  # noqa: E402   (P2's decide_p2.py loaded unchanged, sha256 checked; (ii)'s arithmetic)
 
 ROOT = PER.ROOT
 P2N = PER.P2N
 OUT = P2N / "ext_pair"
 K_B = "R23 (b): CV inputs of the statistic lines against X_P2"
+K_LINES_B = ("R23 (b) paired >= 1 SE statistics (report only: R23 (b) is the empty set after R20 supplement 13; the binding lines "
+             "against X_P2 are (ii), decided by decide_p2n.py)")
 W_COLS = ["batch", "set", "subset", "high", "arm_c", "s_star_c", "instrument", "source_c", "rank_AC", "rank_SC", "rank_W_list", "rr_W", "d12",
           "ext_P0", "ext_W"]
 TOL = 1e-15
@@ -68,7 +77,8 @@ def own_kat(XE, EX6, t, ty, fd):
     rec = {"d column = rr_X - rr_W": bool(np.array_equal(d, t.d.to_numpy(np.float64)) and np.array_equal(dy, ty.d.to_numpy(np.float64))),
            "d_ext": [s_all["mean"], fd["d_ext"]], "se_ext": [s_all["se_boot"], fd["se_ext"]], "d_myco": [s_my["mean"], fd["d_myco"]],
            "se_myco": [s_my["se_boot"], fd["se_myco"]], "d_ext_tims (mean; order-free)": [float(tims.mean()), fd["d_ext_tims"]]}
-    rec["pass"] = bool(rec["d column = rr_X - rr_W"] and all(abs(a - b) <= TOL for k, (a, b) in rec.items() if isinstance(rec[k], list)))
+    pairs = [v for v in rec.values() if isinstance(v, list)]
+    rec["pass"] = bool(rec["d column = rr_X - rr_W"] and len(pairs) == 5 and all(abs(a - b) <= TOL for a, b in pairs))
     st = XE.summary(EX6, tims)
     rec["report: se_ext_tims with e180 rows then MycoMSBase rows (equal iff that is read_x_ext's frame order)"] = [st["se_boot"], fd["se_ext_tims"]]
     return rec
@@ -98,7 +108,7 @@ def run(dry):
         if (OUT / "read.started").exists() or (OUT / "pair.json").exists():
             raise SystemExit("the pairing runs once; it has started already")
         text = (ROOT / "runs/probes/tune1206/registration.md").read_text(encoding="utf-8")
-        miss = [n for n in ("p2n_ext_pair.py", "p2n_ext_read.py", "p2n_ext_lists.py") if sha256(HERE / n) not in text]
+        miss = [n for n in ("p2n_ext_pair.py", "decide_p2n.py", "p2n_ext_read.py", "p2n_ext_lists.py") if sha256(HERE / n) not in text]
         if miss or "## 附录 R23" not in text:
             raise SystemExit(f"registration.md does not carry appendix R23 / the sha256 of {miss}: refused")
         bad = [n for n, j in (("p2n", ja), ("p2r", jb)) if j.get("mode") != "formal" or j.get("checks_pass") is not True]
@@ -113,7 +123,8 @@ def run(dry):
     EX6 = C.R12.load_pinned("ext_read_g6.py")
     ta, tb, ya, yb = load_arm(a_dir), load_arm(b_dir), load_arm(a_dir, True), load_arm(b_dir, True)
     rec = {"inputs": {str(p): sha256(p) for p in need + [a_dir / "ext_rr_x_myco.parquet", b_dir / "ext_rr_x_myco.parquet"]}, "dry": dry,
-           "script_sha256": sha256(__file__), "read_x_ext_sha256": sha256(PER.XE_PATH), "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+           "script_sha256": sha256(__file__), "read_x_ext_sha256": sha256(PER.XE_PATH), "decide_p2n_sha256": sha256(HERE / "decide_p2n.py"),
+           "decide_p2_sha256": sha256(DP.DECIDE_P2_PATH), "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     same = {"molecules and order (1,192)": bool(ta.index.equals(tb.index) and len(ta) == 1192),
             "molecules and order (MycoMSBase 161)": bool(ya.index.equals(yb.index) and len(ya) == 161)}
     for c in W_COLS:
@@ -162,21 +173,35 @@ def run(dry):
         lines[k] = line(ext[k]["mean"], ext[k]["se_boot"])
     pl = b.get("placebo, five folds (paired): HM[X'sh - X_P2sh](L2) = HM[X'sh - W] - HM[X_P2sh - W]") or {}
     lines["placebo HM[Xsh - W](L2) (CV only)"] = line(pl.get("point", float("nan")), pl.get("se_boot", float("nan")), sign=-1.0)
+    ext_plain = json.loads(json.dumps(ext, default=float))      # plain floats, exactly what decide_p2n.py reads back from pair.json
+    ii = DP.ii_lines(b, ext_plain)                 # R22 supplement 1 item 4 (the binding judgement: decide_p2n.py, which recomputes it)
     rec.update({"definition": "d = rr_X(X_P2') - rr_X(X_P2 research side) per molecule; summaries read_x_ext.summary (2,000 molecule bootstrap, "
                               "rng seed 0); inverse-variance combinations as R14 supplement 1",
                 "external (X_P2' - X_P2)": ext, "groups (report)": groups, "CV inputs (p2n read.json, R23 (b))": {"d_cv": dc, "T_tims": tt, "T_NP": tn, "placebo": pl},
-                "R23 (b) lines against X_P2 (which apply: the lines P2 failed after its external reading)": lines,
+                DP.PAIR_II: ii, K_LINES_B: lines,
                 "finished_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
     if dry:
         nz = [k for k, v in ext.items() if v["mean"] != 0 or v["se_boot"] != 0] + [k for k, v in lines.items() if v["statistic"] != 0 and not math.isnan(v["statistic"])]
-        rec["dry_expectations"] = {"nonzero": nz, "pass": not nz}
+        comb = ii.get("combined estimator (decide_p2.combine)") or {}
+        ii_closed = bool(ii.get("pass") is False and "missing_input" not in ii and comb.get("input_problems")
+                         and (ii.get("T_NP (decide_p2.ivw)") or {}).get("input_problems"))
+        rec["dry_expectations"] = {"nonzero": nz, "(ii) fails closed on the dry zeros (SE_ext 0, MycoMSBase SE 0), every key found": ii_closed,
+                                   "pass": bool(not nz and ii_closed)}
     (out / "pair.json").write_text(json.dumps(rec, indent=1, default=float) + "\n")
-    md = [f"# XENC P2′ R23 (b) 外部配对（p2n_ext_pair.py {rec['script_sha256'][:16]}…；{'空跑' if dry else '正式'}）", "",
-          "| 线（对 X_P2 的配对差） | 统计量 | SE | 朝过线方向 ≥ 1 SE |", "|---|---:|---:|---|"]
+    t_ii, t_np = ii.get("combined estimator (decide_p2.combine)") or {}, ii.get("T_NP (decide_p2.ivw)") or {}
+    md = [f"# XENC P2′ 外部配对 X_P2′ − X_P2（p2n_ext_pair.py {rec['script_sha256'][:16]}…；decide_p2n.py {rec['decide_p2n_sha256'][:16]}…；"
+          f"{'空跑' if dry else '正式'}）", "",
+          "## (ii)（R22 补记 1 第 4 条；R20 补记 14 之后 P2′ 走「P2 过线」支；判定以 decide_p2n.py 为准，它重算本块并要求相等）", "",
+          "| 条件 | 值 | 过 |", "|---|---|---|",
+          f"| (ii-1) T − 1.645·SE_T > 0（σ = R22-g） | T {t_ii.get('T')!r}，SE_T {t_ii.get('SE_T')!r}，下界 {t_ii.get('lower')!r} | {ii.get('(ii-1) T - 1.645 SE_T > 0')} |",
+          f"| (ii-2) d_ext ≥ −SE_ext | d_ext {ext_plain['d_ext']['mean']!r}，SE_ext {ext_plain['d_ext']['se_boot']!r} | {ii.get('(ii-2) d_ext >= -SE_ext')} |",
+          f"| (ii-3) T_NP ≥ −SE_NP | T_NP {t_np.get('T_NP')!r}，SE_NP {t_np.get('SE_NP')!r} | {ii.get('(ii-3) T_NP >= -SE_NP')} |",
+          f"| (ii) 合计（缺值 / 非有限 / SE ≤ 0 判不过） | 问题 {ii.get('input_problems')!r} {(t_ii.get('input_problems') or [])!r} | **{ii.get('pass')}** |", "",
+          "## R23 (b) 的配对统计量（只报告：R20 补记 13 之后 (b) 是空集，不是线）", "",
+          "| 统计量（对 X_P2 的配对差） | 统计量 | SE | 朝过线方向 ≥ 1 SE |", "|---|---:|---:|---|"]
     md += [f"| {k} | {v['statistic']:+.6f} | {v['SE']:.6f} | {v['pass (>= 1 SE toward passing)']} |" for k, v in lines.items()]
-    md += ["", "哪几条线适用由主会话按 P2 外部读数后未过的统计线定（R22 补记 1 第 6 条）；本文件全部列出、不判定。"]
     (out / "pair.md").write_text("\n".join(md) + "\n")
-    print(json.dumps({"dry": dry, "lines": {k: v["pass (>= 1 SE toward passing)"] for k, v in lines.items()}, **({"dry_pass": rec["dry_expectations"]["pass"]} if dry else {})}))
+    print(json.dumps({"dry": dry, "(ii) pass": ii.get("pass"), **({"dry_pass": rec["dry_expectations"]["pass"]} if dry else {})}))
     return 0 if (not dry or rec["dry_expectations"]["pass"]) else 1
 
 

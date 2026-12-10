@@ -1,0 +1,22 @@
+# XENC P1 code (branch xenc, worktree /root/wt-xenc, based on sg8 bad9c24; uncommitted) - 2026-12-09T19:13:46Z
+6e3bda937e8cb95a3c3ab5f2122d15d0f5fd0e1a09b1bb93d4a72c0763f79f2e  scripts/probes/xenc/xc.py
+32a646b16f718df9a7723c50ab535bd590d709ce860a17944def645a570cc2bc  scripts/probes/xenc/xenc_base.py
+0d52c4543a8263fe98bc0f25ea9f33e77368b5f916e0f5e7ce37e9d27618e54a  scripts/probes/xenc/xenc_detail.py
+1054e0fefb017c82ef9f5bb5f674cc7ca8140bc8e9c10264e7a1fa468b381d02  scripts/probes/xenc/xenc_export.py
+95e4c6fa0cacd00e2e37ed4da9f9d896fa6d0a20041274def4a354440b95012c  scripts/probes/xenc/xenc_feats.py
+096219ca68f44d1a08fc4e2ef00ec51b81ce6b622ce93b9275f55c2c5749fdd0  scripts/probes/xenc/xenc_train.py
+c6cb3a4858b42d069ccc9445cdf24ba893a894353cfa4cf9db7db87dfa8c745d  scripts/probes/xenc/xenc_t1r.py
+25345944cc085e9b4e418b3bbc8a0e9c76851ef9f101a30faf9e9a07263aa259  scripts/probes/xenc/read_p1.py
+bee81a577ae156c1136111271a7475626f668c425aea1fb72930efc3af118bca  scripts/probes/xenc/oracle_check.py
+d806bd1dd3a050688977e48a637176f1309270a815bf4887677bbbea338af91a  scripts/probes/xenc/xenc_p1.sh
+22a528c3caf0699ab824e164219a30286da0160252ef663c53739f5fe6895e70  tests/test_xenc.py
+# pinned dependencies the code checks or imports unchanged
+faf0dc50bc8be94dfe142f8b5f026eabf23729da683cf0afaf68b220460a4ff8  src/casmi/models/forward.py
+92847ceaa7d892494142a00e0402ab2e6bcd40cc40d4b990d5491f5e43b92a71  src/casmi/models/fragforward.py
+bc1a461915719a99841b3289708634d0fac84ab813ee14992a56cce5b97ec61f  scripts/forward_cv.py
+a1eb1f1076d38c8e631a1b3f12a2110d03faa7312bc83207addfb5e6dbeffb62  /root/Enveda-CASMI-2026/scripts/probes/gnnlong5f/s2_read.py
+933acf0806545ad3d384382c5ce7d7b33d945e5690f3f54b96917f08945db943  /root/Enveda-CASMI-2026/runs/probes/nnrlong/5fold/code_b9cf63d/scripts/probes/nmstack/nm_core.py
+8307941f400ffe4e4a8139b67674ab4308d7f7016a679d542b900b031bbc0f41  /root/Enveda-CASMI-2026/runs/probes/nnrlong/5fold/code_b9cf63d/scripts/probes/nmstack/nm_build.py
+e631218170b8232dc73f4d8ac3c41562fb3193a8d664fc17da76f865e7657e6d  /root/Enveda-CASMI-2026/runs/probes/nnrlong/5fold/code_b9cf63d/scripts/probes/final_pair/cv_build.py
+30d72c5bf072d1b3028dd3b90678ecd2d2d3d7a4bfe64b63dbbf08271302c388  /root/Enveda-CASMI-2026/runs/probes/nnrlong/5fold/code_b9cf63d/scripts/probes/blend_rankers.py
+8418841732aee8e25711328fddac98b7eb9b29df428982e2d6997367a63e3472  /root/Enveda-CASMI-2026/runs/probes/xenc/assets_forward.json

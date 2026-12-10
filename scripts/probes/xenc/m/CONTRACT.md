@@ -80,10 +80,11 @@ Configurations `XM.CONFIGS`: `M-full, M-row, M-noaux, M-norel, M-nomiss, lite, l
   `models/f<k>_s<s>/` for the rest, `models/f0_s0_shufflelabels/`, `models/f1_s0_shufflelabels/`, `models/tables.json`,
   `models/train_record.json`, `models/TRAIN_DONE`.
 - DONE.json: `arch, config, switches, fold_k, seed, train_folds, shuffle_labels, model_sha256, selected_epoch, selected_dev, history,
-  selfcheck{pass, abs_diff, ...}, roundtrip{logits_equal, e_equal, finite}, code_sha256_at_start, code_unchanged_since_start, data_units,
+  selfcheck{pass, abs_diff, ...}, roundtrip{device, lists, rows, logits_equal, e_equal, finite}, code_sha256_at_start, code_unchanged_since_start, data_units,
   norm_file, norm_sha256, device` (+ `selfcheck_b_shuffled_labels{pass, ...}` on the shuffled-label runs).
 - x2_ranks' matcher slot: `mc.MODELS / f"f{k}_s{s}" / "model.pt"`; check as P2's `x2_ranks.matchers` (model_sha256 == DONE, fold_k == k,
-  k not in train_folds, not shuffle_labels, arch "xenc_m", selfcheck pass, roundtrip logits_equal).
+  k not in train_folds, not shuffle_labels, arch "xenc_m", selfcheck pass, round trip passed: DONE.json's roundtrip logits_equal, e_equal
+  and finite all true, or the run's `roundtrip_post.json` pass true with model_sha256 = model.pt now; section 9, 1.2).
 
 ## 5. Known answers already passed by A (runs/probes/xenc/m/kat/, timing.json)
 KAT-Mdata / KAT-Mrel (`m_data.py kat`), KAT-Mperm, KAT-Mpad, KAT-Mresume, KAT-Mcpu, self-check (a) (`m_train.py kat`), timing
@@ -92,3 +93,9 @@ KAT-Mdata / KAT-Mrel (`m_data.py kat`), KAT-Mperm, KAT-Mpad, KAT-Mresume, KAT-Mc
 ## 9. Changes after 1.0
 - 1.1 (2026-12-09 21:0x AZ): `MD.w_train` added (R22 supplement 2 / RULING_weights.md); `make_batch(...)["w"]` and the trainer's CE /
   alpha0 / paired SE use it. predict_rows, the units, the file layout and every signature above are unchanged.
+- 1.2 (2026-12-10, main-session fix): the save / load round trip runs on the CPU (predict_rows on the GPU is not bitwise
+  deterministic, so the GPU comparison of the selection runs was False by construction): a CPU copy of the in-memory model vs model.pt
+  loaded on the CPU, 128 dev lists, `roundtrip.device = "cpu"`. Finished runs get after-the-fact evidence from `m_roundtrip_post.py`
+  (`<run>/roundtrip_post.json`: CPU recomputation of dev_ce_selected.npy, max |diff| <= 1e-4, two CPU loads bit-equal, model_sha256).
+  'Round trip passed' (m_train.roundtrip_passed = m_wrapc.AIface.roundtrip_ok) = DONE.json's three items all true, or roundtrip_post.json
+  pass true with model_sha256 = the current model.pt; `m_train.py folds` copies roundtrip_post.json with f0_s0 / f0_s1.

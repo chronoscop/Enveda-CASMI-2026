@@ -22,8 +22,9 @@ Stages:
   runs     extra selection-style runs on M_0 (e.g. the gate's 'C* without missed tokens'): --spec CONFIG:SEED[,...] -> select/.
   folds    R22-e: needs select/final_config.json (config, the two M_0 run dirs); copies them byte for byte to models/f0_s0, f0_s1 and trains
            f0_s2, f<k>_s<0..2> (k 1-4) and the shuffled-label self-checks f0_s0_shufflelabels, f1_s0_shufflelabels; TRAIN_DONE when the 15
-           fold matchers and the two checks exist, every (a), (b) and save / load round trip passed and no code file changed during any run
-           (per launch, S11).
+           fold matchers and the two checks exist, every (a), (b) and save / load round trip passed (roundtrip_passed: DONE.json's CPU
+           round trip, or the run's roundtrip_post.json from m_roundtrip_post.py, copied along with f0_s0 / f0_s1) and no code file
+           changed during any run (per launch, S11).
   timing   R22-c item 6: real data shapes, training lists only, no dev number: mean step time over --timing-steps steps after a warm-up,
            the evaluation time per list, the extrapolated minutes of one run; the budget levels (missed 8 -> 4, d 48, 1 layer) tried in
            order until <= 18 min -> timing.json.
@@ -186,14 +187,42 @@ def device_of(name):
     return torch.device("cpu")
 
 
-def roundtrip(model, nt, MD, dev_l, path, device):
+def roundtrip(model, norm, MD, dev_l, path, rounds=None):
+    """Save / load round trip, bit for bit on the CPU (main-session fix 2026-12-10: predict_rows on the GPU is not bitwise deterministic,
+    one model scored twice there differs by up to ~1e-5, so the GPU comparison failed by construction; on the CPU two passes and a save /
+    load are bit-equal). A CPU copy of the in-memory model (copy.deepcopy, made inside the GPU lock when `rounds` is given; the model on
+    the GPU is left as it is) with the in-memory standardisation, and model.pt loaded on the CPU, score the same first 128 dev lists."""
+    import copy
+    import torch
     import xenc_m as XM
+    cpu = torch.device("cpu")
+    if rounds is not None:
+        rounds.enter()
+    try:
+        m_mem = copy.deepcopy(model).to(cpu)
+    finally:
+        if rounds is not None:
+            rounds.exit()
     probe = dev_l[:128]
-    lo_mem, e_mem = XM.predict_rows(model, nt, MD, probe, device)
-    m2, n2, _ = XM.load_model(path, device)
-    lo_disk, e_disk = XM.predict_rows(m2, n2, MD, probe, device)
-    return {"lists": int(len(probe)), "rows": int(len(lo_mem)), "logits_equal": bool(np.array_equal(lo_mem, lo_disk)),
+    lo_mem, e_mem = XM.predict_rows(m_mem, XM.norm_tensors(norm, cpu), MD, probe, cpu)
+    m2, n2, _ = XM.load_model(path, cpu)
+    lo_disk, e_disk = XM.predict_rows(m2, n2, MD, probe, cpu)
+    return {"device": "cpu", "lists": int(len(probe)), "rows": int(len(lo_mem)), "logits_equal": bool(np.array_equal(lo_mem, lo_disk)),
             "e_equal": bool(np.array_equal(e_mem, e_disk)), "finite": bool(np.isfinite(lo_mem).all())}
+
+
+def roundtrip_passed(rd, done):
+    """'Save / load round trip passed' (main-session fix 2026-12-10; m_wrapc.AIface.roundtrip_ok is the same rule): DONE.json's roundtrip
+    has logits_equal, e_equal and finite all true, or rd/roundtrip_post.json (m_roundtrip_post.py: the after-the-fact evidence for runs
+    whose GPU round trip could not be bit-equal) has pass true and its model_sha256 equals the current rd/model.pt."""
+    rt = done.get("roundtrip") or {}
+    if rt.get("logits_equal") is True and rt.get("e_equal") is True and rt.get("finite") is True:
+        return True
+    rd = Path(rd)
+    if not ((rd / "roundtrip_post.json").is_file() and (rd / "model.pt").is_file()):
+        return False
+    post = mc.read_json(rd / "roundtrip_post.json")
+    return bool(post.get("pass") is True and post.get("model_sha256") == mc.sha256(rd / "model.pt"))
 
 
 def run_one(MD, train_l, dev_l, norm, norm_path, info, config, seed, rd, device, k, hp=None, shuffle=False, code_start=None,
@@ -218,13 +247,7 @@ def run_one(MD, train_l, dev_l, norm, norm_path, info, config, seed, rd, device,
           "code_sha256": code_start or mc.code_sha(), "pins_rule": "R20 supplement 7 (N2) + supplement 8 ruling 1"}
     ex.update(extra or {})
     XM.save_model(model, norm, rec, rd / "model.pt", ex)
-    nt = XM.norm_tensors(norm, device)
-    rounds = XM.GpuRounds(device)                     # the round trip scores on the GPU: inside the lock
-    rounds.enter()
-    try:
-        rt = roundtrip(model, nt, MD, dev_l, rd / "model.pt", device)
-    finally:
-        rounds.exit()
+    rt = roundtrip(model, norm, MD, dev_l, rd / "model.pt", XM.GpuRounds(device))   # on the CPU; the lock only for the copy off the GPU
     done = dict(rec)
     done.update({"fold_k": k, "train_folds": info["train_folds"], "train_lists": int(len(train_l)), "dev_lists": int(len(dev_l)),
                  "population": info["population_by_view"], "inactive_lists": info["inactive_lists"], "w_train": info["w_train"],
@@ -353,7 +376,7 @@ def cmd_folds(args):
         shutil.copyfile(srcd / "model.pt", dst / "model.pt")
         if mc.sha256(dst / "model.pt") != done["model_sha256"]:
             raise SystemExit(f"{dst}: copy differs")
-        for f in ("dev_ce_selected.npy", "dev_ce_epoch0.npy", "dev_lists_qidx.npy"):
+        for f in ("dev_ce_selected.npy", "dev_ce_epoch0.npy", "dev_lists_qidx.npy", "roundtrip_post.json"):
             if (srcd / f).is_file():
                 shutil.copyfile(srcd / f, dst / f)
         done["copied_from"] = str(srcd)
@@ -401,7 +424,7 @@ def train_done(out, config):
         return False
     a_ok = {n: bool(v["selfcheck"]["pass"]) for n, v in done.items()}
     b_ok = {n: bool(v["selfcheck_b_shuffled_labels"]["pass"]) for n, v in done.items() if v.get("shuffle_labels")}
-    rt_ok = {n: bool(v["roundtrip"]["logits_equal"] and v["roundtrip"]["e_equal"] and v["roundtrip"]["finite"]) for n, v in done.items()}
+    rt_ok = {n: roundtrip_passed(out / n, v) for n, v in done.items()}
     code_ok = {n: bool(v["code_unchanged_since_start"]) for n, v in done.items()}
     cfg_ok = {n: v["config"] == config for n, v in done.items()}
     fold_ok = {n: (v["fold_k"] == int(n[1]) and int(n[1]) not in v["train_folds"]) for n, v in done.items()}

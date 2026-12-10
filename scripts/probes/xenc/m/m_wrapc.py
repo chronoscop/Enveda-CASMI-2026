@@ -240,13 +240,27 @@ class AIface:
                                                                                     if isinstance(info, dict) else {})}))
         return out
 
+    @staticmethod
+    def roundtrip_ok(rd, done, model_sha):
+        """'Round trip passed' (main-session fix 2026-12-10; m_train.roundtrip_passed is the same rule): DONE.json's roundtrip has
+        logits_equal, e_equal and finite all true, or rd/roundtrip_post.json (m_roundtrip_post.py) has pass true and its model_sha256
+        equals model_sha (the sha256 of rd/model.pt now)."""
+        rt = done.get("roundtrip") or {}
+        if rt.get("logits_equal") is True and rt.get("e_equal") is True and rt.get("finite") is True:
+            return True
+        p = Path(rd) / "roundtrip_post.json"
+        if not p.is_file():
+            return False
+        post = read_json(p)
+        return bool(post.get("pass") is True and post.get("model_sha256") == model_sha)
+
     def _load(self, rd, device, want_fold, want_seed=None, selection=False):
         rd = Path(rd)
         done = read_json(rd / "DONE.json")
         h = sha256(rd / "model.pt")
         ok = (h == done.get("model_sha256") and done.get("fold_k") == want_fold and want_fold not in (done.get("train_folds") or [want_fold])
               and not done.get("shuffle_labels") and done.get("arch") == "xenc_m" and (done.get("selfcheck") or {}).get("pass") is True
-              and (done.get("roundtrip") or {}).get("logits_equal") is True and (want_seed is None or done.get("seed") == want_seed))
+              and self.roundtrip_ok(rd, done, h) and (want_seed is None or done.get("seed") == want_seed))
         if selection:
             ok = ok and sorted(done.get("train_folds") or []) == [1, 2, 3, 4]
         if not ok:
