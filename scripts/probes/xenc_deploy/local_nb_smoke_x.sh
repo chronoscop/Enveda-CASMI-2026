@@ -15,6 +15,7 @@ REPO=/root/Enveda-CASMI-2026
 K=$REPO/runs/probes/gnnlong/step2/kaggle          # S_g's nb_runner.py (unchanged)
 NB=$(realpath ${1:?notebook}); BUNDLE=$(realpath ${2:?bundle folder}); SLUG=${3:?slug}; OUT=$(realpath -m ${4:?out folder})
 XOV=$(realpath ${5:?xenc overlay folder}); XSLUG=${6:?xenc slug}
+CODE=${7:-}; CSLUG=${8:-}   # optional: the code dataset folder (casmi/ + README / MANIFEST) and its slug (build_submission --code-dataset)
 PY=$REPO/.venv/bin/python
 I=/kaggle/input
 D=$I
@@ -53,6 +54,13 @@ for f in $XOV/*; do
   [ "$(basename $f)" = dataset-metadata.json ] && continue
   ln $f $D/$XSLUG/
 done
+if [ -n "$CODE" ]; then
+  mkdir -p $D/$CSLUG
+  for f in $(realpath $CODE)/*; do
+    [ "$(basename $f)" = dataset-metadata.json ] && continue
+    if [ -d "$f" ]; then cp -al "$f" $D/$CSLUG/; else ln "$f" $D/$CSLUG/; fi
+  done
+fi
 find $I -type f | sort > $OUT/staged_files.txt
 log "staged $(wc -l < $OUT/staged_files.txt) files under $I (hard links), disk $(free_gb) GB free"
 touch $OUT/.mark_before_run; sleep 1

@@ -51,6 +51,8 @@ def main():
     ap.add_argument("--expect-changed", action="append", default=[])
     ap.add_argument("--xenc-slug", required=True)
     ap.add_argument("--no-gate-closed", action="store_true")
+    ap.add_argument("--code-dataset", default=None, help="owner/slug: the new notebook loads casmi from this dataset (build_submission --code-dataset) instead of embedding it")
+    ap.add_argument("--code-dir", default=None, help="the uploaded code dataset folder (its casmi/ is the new sources)")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     old, new = Path(args.old_dir), Path(args.new_dir)
@@ -65,7 +67,12 @@ def main():
     if len(o_cells) != len(n_cells) or len(i_src) != 1:
         raise SystemExit("cell structure differs")
     i_src = i_src[0]
-    o_src, n_src = sources_of(o_cells[i_src]), sources_of(n_cells[i_src])
+    o_src = sources_of(o_cells[i_src])
+    if args.code_dataset:
+        cpkg = Path(args.code_dir) / "casmi"
+        n_src = {str(q.relative_to(cpkg)).replace("\\", "/"): q.read_text(encoding="utf-8") for q in sorted(cpkg.rglob("*.py"))}
+    else:
+        n_src = sources_of(n_cells[i_src])
     expect = dict(e.split("=", 1) for e in args.expect_changed)
     added = sorted(set(n_src) - set(o_src))
     removed = sorted(set(o_src) - set(n_src))
@@ -77,8 +84,17 @@ def main():
     digest = hashlib.sha256(json.dumps(n_src, sort_keys=True).encode()).hexdigest()
     o_lines, n_lines = o_cells[i_src].split("\n"), n_cells[i_src].split("\n")
     diff_lines = [(a, b) for a, b in zip(o_lines, n_lines) if a != b]
-    cell_ok = (len(o_lines) == len(n_lines) and all(a.startswith("SOURCES = ") or a.startswith(ASSERT_PREFIX) for a, _ in diff_lines)
-               and any(b == ASSERT_PREFIX + repr(digest) for _, b in diff_lines))
+    if args.code_dataset:   # the loader cell: finds <slug>/casmi under /kaggle/input, copies it, checks this digest, imports it
+        slug = args.code_dataset.split("/")[1]
+        cell_ok = (n_lines.count(ASSERT_PREFIX + repr(digest) + ', "the code dataset is not the verified casmi package"') == 1
+                   and any(f'rglob("{slug}")' in b for b in n_lines) and 'sys.path.insert(0, str(PKG))' in n_lines
+                   and not any(b.startswith("SOURCES = {'") for b in n_lines))
+    else:
+        cell_ok = (len(o_lines) == len(n_lines) and all(a.startswith("SOURCES = ") or a.startswith(ASSERT_PREFIX) for a, _ in diff_lines)
+                   and any(b == ASSERT_PREFIX + repr(digest) for _, b in diff_lines))
+    rep["notebook_bytes"] = (new / NB).stat().st_size
+    rep["notebook_under_kaggle_limit"] = rep["notebook_bytes"] < 1_000_000
+    ok &= rep["notebook_under_kaggle_limit"]
     i_run = [i for i, c in enumerate(o_cells) if "SUMMARY = run(" in c]
     run_ok = False
     if len(i_run) == 1:
@@ -102,7 +118,7 @@ def main():
     ok &= rep["source"]
     ok_km, nk = json.loads((old / KM).read_text()), json.loads((new / KM).read_text())
     o_ds, n_ds = ok_km.pop("dataset_sources"), nk.pop("dataset_sources")
-    rep["kernel"] = ok_km == nk and n_ds == o_ds + [args.xenc_slug]
+    rep["kernel"] = ok_km == nk and n_ds == o_ds + [args.xenc_slug] + ([args.code_dataset] if args.code_dataset else [])
     ok &= rep["kernel"]
     rep["new_notebook_sha256"] = sha_bytes((new / NB).read_bytes())
     rep["new_kernel_metadata_sha256"] = sha_bytes((new / KM).read_bytes())

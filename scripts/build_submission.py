@@ -71,6 +71,8 @@ def main():
                         "gate. Needs --xenc-dir")
     parser.add_argument("--xenc-dir", help="the local folder of that dataset: the SHA256 of its xenc_spec.json goes into the notebook, which "
                         "finds the attached overlay by it")
+    parser.add_argument("--code-dataset", default=None,
+                        help="load the casmi package from this Kaggle dataset (owner/slug; its casmi/ folder = this src/casmi) instead of embedding it; the notebook checks the same package SHA256 (Kaggle refuses notebook sources of 1 MB or more)")
     parser.add_argument("--smoke-gate-closed", action="store_true",
                         help="the smoke-only diagnostic switch (default off: the gate open): run(smoke_gate_closed=True) closes the class-1 "
                              "gate in smoke runs only (the Kaggle commit run on the placeholder test), so the smoke molecules take the S arm "
@@ -125,6 +127,17 @@ def main():
               "| torch", torch.__version__, "| lightgbm", lightgbm.__version__)
         """),
         code_cell(f"""
+        # The casmi package from the code dataset {args.code_dataset} (its casmi/ folder), checked against this notebook's fingerprint
+        import hashlib, json, shutil, sys
+        from pathlib import Path
+        CODE = next(p for p in Path("/kaggle/input").rglob("{args.code_dataset.split('/')[1]}") if (p / "casmi" / "__init__.py").is_file()) / "casmi"
+        PKG = Path("/kaggle/working/_casmi_pkg")
+        shutil.copytree(CODE, PKG / "casmi", dirs_exist_ok=True)
+        SOURCES = {{str(p.relative_to(PKG / "casmi")): p.read_text(encoding="utf-8") for p in sorted((PKG / "casmi").rglob("*.py"))}}
+        assert hashlib.sha256(json.dumps(SOURCES, sort_keys=True).encode()).hexdigest() == {digest!r}, "the code dataset is not the verified casmi package"
+        sys.path.insert(0, str(PKG))
+        print(len(SOURCES), "casmi modules from", CODE)
+        """) if args.code_dataset else code_cell(f"""
         import hashlib, json, sys
         from pathlib import Path
         SOURCES = {sources!r}
@@ -181,6 +194,8 @@ def main():
             datasets.append(args.popularity_alias_dataset)
         if args.xenc_dataset:
             datasets.append(args.xenc_dataset)
+        if args.code_dataset:
+            datasets.append(args.code_dataset)
         owner = bundle_id.split("/")[0]
         slug = "-".join(args.kernel_title.lower().split())
         metadata = {"id": f"{owner}/{slug}", "title": args.kernel_title, "code_file": out.name, "language": "python",
