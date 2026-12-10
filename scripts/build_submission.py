@@ -66,9 +66,30 @@ def main():
     parser.add_argument("--docker-image", help="pin the kernel's Docker image (kernel-metadata docker_image, e.g. "
                         "gcr.io/kaggle-private-byod/python@sha256:<digest>): a kernel version otherwise runs on whatever image the "
                         "server picks, which can be another version's pin (2026-11-07: versions 24-26 were pinned to a Python 3.12 image)")
+    parser.add_argument("--xenc-dataset", help="XENC (TUNE registration R20 supplements 5 / 7; off by default): Kaggle dataset with the XENC "
+                        "overlay (scripts/probes/xenc_deploy/derive_xenc_overlay.py); run(xenc=...) re-orders the S lists' top K before the "
+                        "gate. Needs --xenc-dir")
+    parser.add_argument("--xenc-dir", help="the local folder of that dataset: the SHA256 of its xenc_spec.json goes into the notebook, which "
+                        "finds the attached overlay by it")
+    parser.add_argument("--smoke-gate-closed", action="store_true",
+                        help="the smoke-only diagnostic switch (default off: the gate open): run(smoke_gate_closed=True) closes the class-1 "
+                             "gate in smoke runs only (the Kaggle commit run on the placeholder test), so the smoke molecules take the S arm "
+                             "(+ XENC); the scoring rerun (not a smoke) keeps the bundle's threshold")
     args = parser.parse_args()
     if args.gated_low and args.probe:
         parser.error("--gated-low and --probe are separate notebooks")
+    if bool(args.xenc_dataset) != bool(args.xenc_dir):
+        parser.error("--xenc-dataset and --xenc-dir go together")
+    if (args.xenc_dataset or args.smoke_gate_closed) and args.gated_low:
+        parser.error("XENC and the gate-closed switch are defined on the v3.run notebook only")
+    xenc_arg = ""   # run()'s extra arguments for XENC and the gate-closed switch (none by default: the notebook as before)
+    if args.xenc_dir:
+        spec = Path(args.xenc_dir) / "xenc_spec.json"
+        if json.loads(spec.read_text(encoding="utf-8")).get("standin"):
+            parser.error(f"{spec}: a stand-in overlay (wiring smokes only) never goes into a notebook")
+        xenc_arg += f", xenc={{'spec_sha256': {hashlib.sha256(spec.read_bytes()).hexdigest()!r}}}"
+    if args.smoke_gate_closed:
+        xenc_arg += ", smoke_gate_closed=True"
     alias = ""   # the run's extra argument (none without --popularity-alias-dataset: the notebook is the one built before POPKEY)
     if bool(args.popularity_alias_dataset) != bool(args.popularity_alias_dir):
         parser.error("--popularity-alias-dataset and --popularity-alias-dir go together")
@@ -121,7 +142,7 @@ def main():
         SUMMARY
         """) if args.gated_low else code_cell(f"""
         from casmi.submission.v3 import run
-        SUMMARY = run(BUNDLE_DIR, DATA_DIR{", probe=" + repr(json.loads(args.probe)) if args.probe else ""}{alias})
+        SUMMARY = run(BUNDLE_DIR, DATA_DIR{", probe=" + repr(json.loads(args.probe)) if args.probe else ""}{alias}{xenc_arg})
         SUMMARY
         """),
     ]
@@ -158,6 +179,8 @@ def main():
             datasets.append(args.popularity_split_dataset)
         if args.popularity_alias_dataset:
             datasets.append(args.popularity_alias_dataset)
+        if args.xenc_dataset:
+            datasets.append(args.xenc_dataset)
         owner = bundle_id.split("/")[0]
         slug = "-".join(args.kernel_title.lower().split())
         metadata = {"id": f"{owner}/{slug}", "title": args.kernel_title, "code_file": out.name, "language": "python",

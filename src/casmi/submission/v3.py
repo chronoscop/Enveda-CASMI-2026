@@ -45,7 +45,7 @@ from ..retrieval.entropy import SearchParams, search_view
 from ..retrieval.fusion import Dispatch, ScoreParams
 from ..retrieval.m1 import M1Ranker
 from ..retrieval.rank import Ranker, neutral_mass
-from .gl_arm import GATE_PREFIX, GL_BLOCK, GLArm, GLGate, apply_gl_arm, gl_switch
+from .gl_arm import GATE_PREFIX, GL_BLOCK, GLArm, GLGate, apply_gl_arm, gate_threshold, gl_switch, threshold_record
 
 BUNDLE_MARKER = "casmi_bundle.json"
 FALLBACK_SMILES = "C"
@@ -657,7 +657,7 @@ def extra_library(bundle, config):
 def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tmp/casmi_work", top_k=25,
         threads=None, mask_test_structures=False, mask_test_pool=False, pubchem_dir=None, popularity_dir=None, probe=None, smoke=None,
         molecules=None, s_star_only=False, dump_candidates=False, source_shift=True, popularity_alias=None, popularity_arms=False,
-        gl_arms=False):
+        gl_arms=False, xenc=None, smoke_gate_closed=False, xenc_allow_standin=False):
     """smoke: rank only the first N molecules (sorted ids), the others get FALLBACK_SMILES; None = SMOKE_MOLECULES when this is a
     Kaggle run on the placeholder test (sha256), else 0 (local dry runs always run in full unless asked). molecules: rank only
     these molecule ids (the query-gated submission's branches, casmi.submission.gated; overrides smoke). s_star_only: stop after
@@ -696,7 +696,17 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     adds one forward-feature block; gl_arm.forward_slots), scored one after the other on the same candidate rows and checked against
     the A path's scores of their reference family (forward / forward2 / forward3); the dump's raw columns are gfwdl_ll / gfwdl_cos for
     the gfwd slot and <prefix>l_ll / <prefix>l_cos for the others. With gl_arms and a research "ref" block, the reference groups rank
-    the same S table: gl_gate_arm_ref.csv and candidate_dump_gl_ref."""
+    the same S table: gl_gate_arm_ref.csv and candidate_dump_gl_ref.
+    XENC (TUNE registration R20 supplements 5 / 7; casmi.submission.xenc; None, the default, changes nothing): xenc = the overlay dataset
+    (a folder, or the notebook's {"spec_sha256": ...} record found under /kaggle/input). Loaded and checked with the S arm (its matchers,
+    the bundle's five final forward models and K_train against the overlay's SHA256; this run's library keys = K_train); after the S arm
+    ranked the batch, XENC re-orders the top K of every molecule's S list before the gate (apply_gl_arm(xenc=...)). A strict run raises
+    on any XENC failure and asserts XENC active; otherwise a failure keeps the S lists (X = W), recorded in the manifest's "xenc" block.
+    Strict runs (and candidate-dump runs) write out_dir/xenc_rows.parquet (each molecule's K rows: W and X positions, pinned, a, e, s).
+    xenc_allow_standin: wiring smokes only (an overlay whose spec says "standin").
+    smoke_gate_closed (the smoke-only diagnostic switch; default False = the gate open): in a smoke run only (smoke > 0: the Kaggle commit
+    run on the placeholder test, or an explicit local smoke), the class-1 gate's threshold becomes +inf (gl_arm.gate_threshold), so every
+    smoke molecule takes the S arm's (XENC-re-ordered) list; a run that is not a smoke (the scoring rerun) keeps the bundle's threshold."""
     import numba
     if popularity_arms and not (popularity_alias and dump_candidates):
         raise ValueError("popularity_arms needs popularity_alias and dump_candidates")
@@ -801,6 +811,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     tbx_info = None     # the TBx step's record of the batch (bundles with a tbx_em block)
     gl_info = None      # the S arm's record (m3 bundles; set in the m3 block)
     gl_gate = None      # the S_g class-1 gate of the batch (a switched-on gnnlong block)
+    xenc_info, xenc_run = None, None   # XENC's record and its run object (xenc=...)
     if method == "m3":
         import lightgbm as lgb
         from ..ranker.inference import (add_pubchem, bundle_spectra, forward_candidate_scores, m3_orders, m3_tables, pubchem_inputs,
@@ -904,6 +915,25 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
         elif config.get(GL_BLOCK) is not None:
             print("gnnlong S arm: the bundle's block is switched off; the A path", flush=True)
             gl_info = {"enabled": False}
+        xenc_overlay = xenc_keys = None
+        if xenc is not None:   # XENC (casmi.submission.xenc): the overlay loaded and checked before the heavy stages
+            xenc_info = {"enabled": True, "active": False, "strict": gl_strict}
+            try:
+                if gl_arm is None:
+                    raise ValueError("XENC re-orders the S arm's lists: the bundle's gnnlong block is off or failed to load")
+                from .xenc import XencOverlay, find_overlay
+                t_x = time.monotonic()
+                xenc_overlay = XencOverlay(find_overlay(xenc), bundle, config, gl_arm.slots, compute_device(), allow_standin=xenc_allow_standin)
+                xenc_keys = xenc_overlay.check_keys(library.meta.official_key.tolist())
+                xenc_info.update(xenc_overlay.summary())
+                timings["xenc_load_seconds"] = round(time.monotonic() - t_x, 1)
+                print("XENC: " + json.dumps(xenc_overlay.summary()), flush=True)
+            except Exception as error:
+                if gl_strict:
+                    raise
+                print(f"XENC: loading failed ({error!r}); the S lists stay W's", flush=True)
+                xenc_info["fallback"] = repr(error)
+                xenc_overlay = None
         if "pubchem" in config:
             from ..retrieval.pubchem_channel import run_bundles
             t_pc = time.monotonic()
@@ -1104,14 +1134,32 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                                                         if "batch_s_star_below" in shift_info else {})}), flush=True)
             if gl_arm is not None:   # S_g: the S arm on the A path's table, with the A path's source-shift record fixed, then the gate
                 a_table, a_dump = m3_features, dump
-                gl_gate = GLGate(gl_arm.gate_threshold, batch_s_star(tables[0]), list(rows_by_molecule.keys()))
+                threshold = gate_threshold(gl_arm.gate_threshold, smoke_gate_closed, smoke)
+                if smoke_gate_closed:
+                    gl_info["smoke_gate_closed"] = bool(smoke)
+                    gl_info["gate_threshold_bundle"] = threshold_record(gl_arm.gate_threshold)
+                    print(f"gnnlong gate: smoke_gate_closed set; {'smoke run: the gate is closed (threshold ' + str(threshold) + ')' if smoke else 'not a smoke run: the gate stays open'}",
+                          flush=True)
+                gl_gate = GLGate(threshold, batch_s_star(tables[0]), list(rows_by_molecule.keys()))
+                if xenc_overlay is not None:   # XENC on the S lists, before the gate
+                    from .xenc import XencRun, spectra_accessor, structure_accessors
+                    xenc_run = XencRun(xenc_overlay, xenc_keys, gl_strict, lambda cfg: _forward_scorer(bundle, cfg),
+                                       structure_accessors(pool, extra, fingerprints), spectra_accessor(molecule_rows, curated, *_forward_inputs(test)),
+                                       list(rows_by_molecule.keys()), workers=threads or available_cpus())
+                    xenc_run.references = {"forward": forward, "forward2": forward2, "forward3": forward3}
+                    xenc_run.slots = gl_arm.slots
                 gl_ref_out = {}   # research (gl_arms with a reference block): the reference arm's lists and dump
                 orders, m3_features, dump, gl_scores = apply_gl_arm(
                     gl_arm, gl_strict, orders, m3_features, dump, shift, queries_t, reference, prior, c_scores,
                     lambda slot: forward_candidate_scores(_forward_scorer(bundle, slot), merged, molecule_rows, curated,
                                                           *_forward_inputs(test), pool, extra, fingerprints,
                                                           workers=threads or available_cpus()),
-                    {"forward": forward, "forward2": forward2, "forward3": forward3}, gl_info, timings, gl_gate, ref_out=gl_ref_out)
+                    {"forward": forward, "forward2": forward2, "forward3": forward3}, gl_info, timings, gl_gate, ref_out=gl_ref_out,
+                    xenc=xenc_run)
+                if xenc_run is not None:
+                    xenc_info.update(xenc_run.info)
+                    if gl_strict and not xenc_run.info.get("active"):
+                        raise AssertionError(f"strict run: XENC is not active ({xenc_run.info.get('disabled')})")
                 if gl_scores is None:
                     gl_gate = None
                 if gl_strict and not (gl_info.get("active") and gl_scores is not None):   # computed even when every molecule is gated
@@ -1242,6 +1290,14 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     ranked.drop(columns=["smiles"]).to_csv(out_dir / "submission_diagnostics.csv", index=False)
     if gl_gate is not None and gl_gate.take_a is not None and gl_info.get("strict"):   # S_g records (strict runs): s*, arm, both arms' lists
         gl_info["gate_files"] = write_gate_files(out_dir, submission, gl_gate, smiles, top_k)
+    if xenc_run is not None and ((gl_info or {}).get("strict") or dump_candidates or xenc_run.info.get("fail_injected") is not None):
+        # XENC's rows: smoke checks, equivalence runs and the local non-strict check with an injected failure
+        frame = xenc_run.rows_frame()
+        if gl_gate is not None and gl_gate.take_a is not None:
+            arm = dict(zip(gl_gate.molecule_ids, np.where(gl_gate.take_a, "a_prime", "s")))
+            frame["arm"] = frame.molecule_id.map(arm)
+        frame.to_parquet(out_dir / "xenc_rows.parquet", index=False)
+        xenc_info["rows_file"] = {"file": "xenc_rows.parquet", "rows": int(len(frame))}
     summary = {"method": method, "bundle": config, "rdkit": rdkit, "validation": report, "smoke": int(smoke),
                "test_spectra": int(len(test)), "test_molecules": int(len(rows_by_molecule)),
                "test_peaks_removed_above_precursor_plus_2da": removed,
@@ -1261,6 +1317,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                **({"tbx_em": tbx_info} if tbx_info is not None else {}),
                **({"popularity_alias": alias_info} if alias_info is not None else {}),
                **({"gnnlong": gl_info} if gl_info is not None else {}),
+               **({"xenc": xenc_info} if xenc_info is not None else {}),
                "placeholder_check": placeholder_check(test, hashes, library, ranked_keys),
                "device": _device_summary(),
                "timings": {**timings, "total_seconds": round(time.monotonic() - started, 1)}}
