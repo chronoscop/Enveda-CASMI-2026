@@ -25,6 +25,13 @@ Known answers inside every run: the five families' ll recomputed from the per-pe
 (the A path's forward / forward3, the S slots' gfwd / gfwd768 / ffwdl) per molecule (non-finite positions equal, median |d| <= 1e-4,
 at most two rows with |d| > 1e-3 per family: the CV's KAT-3 tolerance, R20 supplement 2 ruling 1); K_train's count and SHA256 equal the
 overlay's; every matcher and forward-model file's SHA256 equals the overlay's; the matchers' token / scalar names equal this module's.
+XENC-M (TUNE registration appendix R22, supplements 1, 5, 9, 10; the overlay's xenc_spec.json "arch": "xenc_m"; xenc_m.py): the same
+evidence, pins, guards and records; the S0r tokens and matchers are replaced by XENC-M's inputs (xenc_m.block_inputs: m_data's quantities
+on the block's evidence, m_feats copied byte for byte as xenc_m_feats.py) and its 15 fold matchers (xenc_m.MatcherM, logits averaged).
+The per-molecule a is then the unshifted route of the research (F2): a_lin = (final - mean_K(u)) / sd_K(u) and a_u = (u - mean_K(u)) /
+sd_K(u) by m_feats.z_by_list (pandas; bit for bit names.a / the research's a^u), phi in the unshifted space with the molecule's s* (set
+by the caller: XencRun.s_star; missing -> 0, counted). The evidence of every block is computed first (blocks of block_molecules, the
+same per-molecule retry), then the matchers score all molecules together in the research's chunks (xenc_m.predict).
 strict (smoke runs, research runs): any failure raises. Otherwise (the scoring run): a failing block of molecules is retried molecule by
 molecule and only the failing molecules keep their S lists; more than fallback_budget of the batch's molecules failing, or a loading /
 K_train / SHA256 mismatch, keeps every S list (the whole batch = W), recorded in the manifest's "xenc" block. No exception of XENC
@@ -69,6 +76,8 @@ FF_ARRAYS = {"ll": ("pair", np.float32), "pnull": ("pair", np.float32), "matched
 LL_CHECK = {"median_abs": 1e-4, "big": 1e-3, "max_big_rows": 2}
 SMOKE_FILE = "xenc_rows.parquet"
 FAIL_ENV = "CASMI_XENC_FAIL_MOLECULES"   # local non-strict check only: comma-separated molecule ids made to fail inside XENC's guard
+ARCH_S0R, ARCH_M = "s0r", "xenc_m"        # the overlay's matcher architecture (xenc_spec.json "arch"; absent = S0r, P2)
+M_MODULES = ("casmi/submission/xenc.py", "casmi/submission/xenc_m.py", "casmi/submission/xenc_m_feats.py")   # an XENC-M spec's src_sha256
 
 
 class XencError(Exception):
@@ -598,14 +607,31 @@ class XencOverlay:
             raise XencError(f"{SPEC_FILE}: format {spec.get('format')!r}")
         if spec.get("standin") and not allow_standin:
             raise XencError(f"{SPEC_FILE}: a stand-in overlay (wiring smoke only), not the registered matchers")
-        if int(spec["k"]) != K or list(spec["token_names"]) != TOKEN_NAMES or list(spec["scalar_names"]) != SCALAR_NAMES:
-            raise XencError(f"{SPEC_FILE}: K / token names / scalar names differ from this module's")
+        self.arch = spec.get("arch", ARCH_S0R)
+        if self.arch == ARCH_S0R:
+            if int(spec["k"]) != K or list(spec["token_names"]) != TOKEN_NAMES or list(spec["scalar_names"]) != SCALAR_NAMES:
+                raise XencError(f"{SPEC_FILE}: K / token names / scalar names differ from this module's")
+        elif self.arch == ARCH_M:
+            from . import xenc_m as XM
+            if (int(spec["k"]) != K or spec.get("feature_version") != XM.F.FEATURE_VERSION or spec.get("feature_names") != XM.FEATURE_NAMES):
+                raise XencError(f"{SPEC_FILE}: K / XENC-M feature version / feature names differ from this module's")
+        else:
+            raise XencError(f"{SPEC_FILE}: unknown arch {self.arch!r}")
         self.spec = spec
         src = Path(src_file or __file__)
         self.src_sha256 = file_sha256(src)
-        want_src = spec.get("src_sha256", {}).get("casmi/submission/xenc.py")
-        if want_src is not None and want_src != self.src_sha256:
-            raise XencError(f"casmi/submission/xenc.py sha256 {self.src_sha256[:12]} differs from the overlay's {want_src[:12]}")
+        want = dict(spec.get("src_sha256", {}))
+        if self.arch == ARCH_M and set(want) != set(M_MODULES):
+            raise XencError(f"{SPEC_FILE}: an XENC-M overlay records the sha256 of {sorted(M_MODULES)}, this one {sorted(want)}")
+        here = {"casmi/submission/xenc.py": src, **{k: Path(__file__).with_name(Path(k).name) for k in M_MODULES if k != "casmi/submission/xenc.py"}}
+        self.src_sha256_all = {}
+        for name, sha in want.items():
+            if name not in here:
+                raise XencError(f"{SPEC_FILE}: sha256 of an unknown module {name}")
+            got = self.src_sha256 if name == "casmi/submission/xenc.py" else file_sha256(here[name])
+            self.src_sha256_all[name] = got
+            if got != sha:
+                raise XencError(f"{name} sha256 {got[:12]} differs from the overlay's {sha[:12]}")
         by_prefix = {s["prefix"]: s for s in slots}
         self.family_config = {}
         for fam in FAMILIES:
@@ -629,9 +655,17 @@ class XencOverlay:
             p = folder / rec["file"]
             if file_sha256(p) != rec["sha256"]:
                 raise XencError(f"matcher {rec['file']}: sha256 differs from the overlay's")
-            self.matchers.append(Matcher(p, device))
+            if self.arch == ARCH_S0R:
+                self.matchers.append(Matcher(p, device))
+            else:
+                try:
+                    self.matchers.append(XM.MatcherM(p, device))
+                except (ValueError, KeyError) as error:
+                    raise XencError(f"matcher {rec['file']}: {error}") from error
         if not self.matchers:
             raise XencError("the overlay has no matcher")
+        if self.arch == ARCH_M and any(m.config != spec.get("config") for m in self.matchers):
+            raise XencError(f"the XENC-M matchers' configurations {sorted({m.config for m in self.matchers})} differ from the spec's {spec.get('config')}")
         kt = spec["k_train"]
         sha, n = key_table_sha256((folder / kt["file"]).read_text(encoding="utf-8").split("\n"))
         if sha != kt["sha256"] or n != int(kt["n"]):
@@ -648,10 +682,14 @@ class XencOverlay:
         return {str(k) for k in library_keys if isinstance(k, str) and k}
 
     def summary(self):
-        return {"dir": str(self.folder), "spec_sha256": self.spec_sha256, "standin": bool(self.spec.get("standin")), "matchers": len(self.matchers),
-                "matcher_alphas": [round(m.alpha, 6) for m in self.matchers], "k_train": self.spec["k_train"]["n"],
-                "families": {f: self.family_config[f]["weights"] for f in FAMILIES}, "block_molecules": self.block,
-                "fallback_budget": self.budget, "src_sha256": self.src_sha256}
+        out = {"dir": str(self.folder), "spec_sha256": self.spec_sha256, "standin": bool(self.spec.get("standin")), "matchers": len(self.matchers),
+               "matcher_alphas": [round(m.alpha, 6) for m in self.matchers], "k_train": self.spec["k_train"]["n"],
+               "families": {f: self.family_config[f]["weights"] for f in FAMILIES}, "block_molecules": self.block,
+               "fallback_budget": self.budget, "src_sha256": self.src_sha256}
+        if self.arch != ARCH_S0R:
+            out.update(arch=self.arch, config=self.spec.get("config"), feature_version=self.spec.get("feature_version"),
+                       src_sha256_modules=self.src_sha256_all)
+        return out
 
 
 class XencRun:
@@ -669,6 +707,9 @@ class XencRun:
         self.rows = None
         self.ll_summary = {f: {"molecules": 0, "max_abs": 0.0, "rows_gt_1e-3": 0} for f in FAMILIES}
         self.references, self.slots = None, None     # set by the caller once the A path has scored (v3.run)
+        self.arch = getattr(overlay, "arch", ARCH_S0R)
+        self.s_star = None               # XENC-M: the batch's s* per molecule position (v3.run: the gate's; NaN / None = missing)
+        self.input_hook = None           # research equivalence only (XENC-M): a callable(group, MInputs) after the block's inputs are built
         self.fail_inject = None          # tests / a local non-strict check: a callable(molecule positions) that may raise
         inject = os.environ.get(FAIL_ENV)    # the local non-strict check (critique N5): these molecule ids fail inside XENC's guard
         if inject:
@@ -752,9 +793,16 @@ class XencRun:
         for i, (keep, rows, ids) in enumerate(per_mol):
             keys = keys_of(ids)
             mols.append({"i": i, "keep": keep, "rows": ids, "table_rows": rows, "keys": keys,
-                         "pinned": np.asarray([k in self.k_train for k in keys], bool), "a": self.a_values(final[rows], unshifted[rows]),
+                         "pinned": np.asarray([k in self.k_train for k in keys], bool),
+                         "a": self.a_values(final[rows], unshifted[rows]) if self.arch == ARCH_S0R else None,
                          "formulas": self.structures["formulas"](ids), "raw": self.spectra(i),
                          "ref": {f: ref[f][rows] for f in FAMILIES}})
+            if self.arch == ARCH_M:   # the unshifted space (F2): a_lin / a_u by m_feats.z_by_list on this molecule's K rows
+                from . import xenc_m as XM
+                u_, f_ = unshifted[rows], final[rows]
+                zero = np.zeros(len(rows), np.int64)
+                s = float(self.s_star[i]) if self.s_star is not None else math.nan
+                mols[-1].update(u=u_, final=f_, a=XM.F.z_by_list(u_, f_, zero)[0], a_u=XM.F.z_by_list(u_, u_, zero)[0], s_star=s)
         tl["rows"] = time.monotonic() - t
         t = time.monotonic()
         scorers = {f: self.scorer_of(self.overlay.family_config[f]) for f in FAMILIES}
@@ -769,22 +817,19 @@ class XencRun:
         for m in mols:
             if not len(m["rows"]):
                 results[m["i"]] = (np.zeros(0, np.int64), np.zeros(0), np.zeros(0))
-        for b0 in range(0, len(work), self.overlay.block):
-            group = work[b0:b0 + self.overlay.block]
-            try:
-                results.update(self._block(group, scorers, graphs, tl))
-            except Exception as error:
-                if self.strict:
-                    raise
-                self.log(f"XENC: block of molecules {b0}..{b0 + len(group) - 1} failed ({error!r}); retrying one by one", flush=True)
-                for m in group:
-                    try:
-                        results.update(self._block([m], scorers, graphs, tl))
-                    except Exception as error1:
-                        failed.append((m["i"], repr(error1)))
-        del scorers
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        m_record = None
+        if self.arch == ARCH_M:
+            feats = self._guarded(work, lambda group: self._block_m(group, scorers, graphs, tl), failed)
+            del scorers
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            m_record = {}
+            results.update(self._match_m([m for m in work if m["i"] in feats], feats, tl, failed, m_record))
+        else:
+            results.update(self._guarded(work, lambda group: self._block(group, scorers, graphs, tl), failed))
+            del scorers
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
         budget = self.overlay.budget * n
         disabled = len(failed) > budget
         new_lists = [np.asarray(x, np.int64).copy() for x in s_lists]
@@ -814,13 +859,103 @@ class XencRun:
                          top1_changed=top1 if not disabled else 0, rows=n_rows, pinned_rows=int(sum(m["pinned"].sum() for m in mols)),
                          lists_shorter_than_k=int(sum(len(m["rows"]) < K for m in mols)),
                          timings={k: round(v, 1) for k, v in tl.items()}, ll_check=self.ll_summary)
+        if self.arch == ARCH_M:
+            self.info.update(arch=ARCH_M, s_star_missing=int(sum(not math.isfinite(m["s_star"]) for m in mols)),
+                             inactive_lists=int((m_record or {}).get("inactive_lists", 0)), matcher_chunks=m_record)
         self.log(f"XENC: {'active' if not disabled else 'DISABLED'}; {n} molecules, {len(results)} re-ranked, {len(failed)} kept their S "
                  f"list on an error; lists changed {changed}, first place changed {top1}; {n_rows:,} rows, pinned "
                  f"{self.info['pinned_rows']:,}; {json.dumps(self.info['timings'])}", flush=True)
         return new_lists
 
-    def _block(self, group, scorers, graphs, tl):
-        """Evidence, tokens, matchers and re-ordering of a block of molecules: {molecule position: (new positions 1..n, s, e mean)}."""
+    def _guarded(self, work, fn, failed):
+        """fn(group) -> {molecule position: result} over blocks of block_molecules; outside strict, a failing block is retried molecule by
+        molecule and the molecules that still fail are appended to `failed` (position, error)."""
+        out = {}
+        for b0 in range(0, len(work), self.overlay.block):
+            group = work[b0:b0 + self.overlay.block]
+            try:
+                out.update(fn(group))
+            except Exception as error:
+                if self.strict:
+                    raise
+                self.log(f"XENC: block of molecules {b0}..{b0 + len(group) - 1} failed ({error!r}); retrying one by one", flush=True)
+                for m in group:
+                    try:
+                        out.update(fn([m]))
+                    except Exception as error1:
+                        failed.append((m["i"], repr(error1)))
+        return out
+
+    def _block_m(self, group, scorers, graphs, tl):
+        """XENC-M, first stage: the block's evidence (with the in-run ll known answer) and its inputs: {molecule position: (MInputs of the
+        block, the molecule's list index in it)}."""
+        from . import xenc_m as XM
+        lay, ev = self._evidence(group, scorers, graphs, tl)
+        t = time.monotonic()
+        inp = XM.block_inputs(lay, ev, [{"pinned": m["pinned"], "u": m["u"], "final": m["final"], "s_star": m["s_star"]} for m in group])
+        for j, m in enumerate(group):   # the inputs' a = the molecule's (one route; checked)
+            rows = inp.rows_of([j])
+            if not (np.array_equal(inp.a_lin[rows], m["a"]) and np.array_equal(inp.a_u[rows], m["a_u"])):
+                raise XencError(f"molecule {self.molecule_ids[m['i']]}: a_lin / a_u of the block differ from the molecule's")
+        if self.input_hook is not None:
+            self.input_hook(group, inp)
+        tl["tokens"] += time.monotonic() - t
+        return {m["i"]: (inp, j) for j, m in enumerate(group)}
+
+    def _match_m(self, work, feats, tl, failed, record):
+        """XENC-M, second stage: the matchers on every molecule whose inputs were built, in the research's chunks (xenc_m.predict; the 15
+        logits averaged); outside strict, a failure is retried list by list (a list that still fails keeps its S list).
+        {molecule position: (new positions 1..n, s, e mean)}."""
+        from . import xenc_m as XM
+        t = time.monotonic()
+        parts, seen = [], set()
+        for m in work:          # the blocks' MInputs in molecule order (each block complete: it was built whole or redone per molecule)
+            inp, _ = feats[m["i"]]
+            if id(inp) not in seen:
+                seen.add(id(inp))
+                parts.append(inp)
+        if not parts:
+            return {}
+        MB = XM.MInputs.concat(parts)
+        if MB.n != len(work):
+            raise XencError(f"XENC-M inputs of {MB.n} lists for {len(work)} molecules")
+        record["inactive_lists"] = int((~MB.active).sum())
+        device = self.overlay.matchers[0].device
+        per_list = {}
+        try:
+            preds = XM.predict(self.overlay.matchers, MB, np.arange(MB.n), device, record=record)
+            S = np.mean([lo for lo, _ in preds], axis=0)
+            E = np.mean([e for _, e in preds], axis=0)
+            for li in range(MB.n):
+                rows = MB.rows_of([li])
+                per_list[li] = (S[rows], E[rows])
+        except Exception as error:
+            if self.strict:
+                raise
+            self.log(f"XENC-M: scoring failed ({error!r}); retrying list by list", flush=True)
+            record["retried_list_by_list"] = repr(error)
+            for li in range(MB.n):
+                try:
+                    p = XM.predict(self.overlay.matchers, MB, [li], device)
+                    per_list[li] = (np.mean([lo for lo, _ in p], axis=0), np.mean([e for _, e in p], axis=0))
+                except Exception as error1:
+                    failed.append((work[li]["i"], repr(error1)))
+        out = {}
+        for li, m in enumerate(work):
+            if li not in per_list:
+                continue
+            s_val, e_mean = per_list[li]
+            rows = MB.rows_of([li])
+            pos, pinned = MB.pos[rows], MB.pinned[rows]
+            new = reorder_positions(s_val, np.zeros(len(pos), np.int64), pos, pinned)
+            if (new[pinned] != pos[pinned]).any():
+                raise XencError("a pinned row moved")
+            out[m["i"]] = (new, s_val, e_mean)
+        tl["matchers"] += time.monotonic() - t
+        return out
+
+    def _evidence(self, group, scorers, graphs, tl):
+        """The block's layout and per-peak evidence of the five families, with the in-run ll known answer per molecule."""
         import torch
         from ..models.fingerprint import unpack_fingerprints
         if self.fail_inject is not None:
@@ -859,6 +994,12 @@ class XencRun:
                 if not ok:
                     raise XencError(f"molecule {self.molecule_ids[m['i']]}: {fam} ll recomputed from the per-peak evidence differs from the run's "
                                     f"score: {rec}")
+        return lay, ev
+
+    def _block(self, group, scorers, graphs, tl):
+        """Evidence, tokens, matchers and re-ordering of a block of molecules: {molecule position: (new positions 1..n, s, e mean)}."""
+        lay, ev = self._evidence(group, scorers, graphs, tl)
+        c0 = np.cumsum([0] + [len(m["rows"]) for m in group])
         t = time.monotonic()
         tok = tokens(lay, ev, np.concatenate([m["a"] for m in group]) if group else np.zeros(0))
         tl["tokens"] += time.monotonic() - t
@@ -890,9 +1031,9 @@ class XencRun:
             parts.append(pd.DataFrame({"molecule_id": self.molecule_ids[i], "pos_w": np.arange(1, n + 1, dtype=np.int16),
                                        "pos_x": np.asarray(new_pos, np.int16), "s_index": keep.astype(np.int32), "pool_id": m["rows"],
                                        "official_key": np.asarray(m["keys"], object).astype(str), "pinned": m["pinned"],
-                                       "a": m["a"], "e": e_mean, "s": s_val}))
-        return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(
-            columns=["molecule_id", "pos_w", "pos_x", "s_index", "pool_id", "official_key", "pinned", "a", "e", "s"])
+                                       "a": m["a"], "e": e_mean, "s": s_val, **({"a_u": m["a_u"]} if "a_u" in m else {})}))
+        cols = ["molecule_id", "pos_w", "pos_x", "s_index", "pool_id", "official_key", "pinned", "a", "e", "s"] + (["a_u"] if self.arch == ARCH_M else [])
+        return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=cols)
 
 
 # ----------------------------------------------------------------------------------------------------------------------------------

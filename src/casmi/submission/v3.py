@@ -1148,6 +1148,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                                        list(rows_by_molecule.keys()), workers=threads or available_cpus())
                     xenc_run.references = {"forward": forward, "forward2": forward2, "forward3": forward3}
                     xenc_run.slots = gl_arm.slots
+                    xenc_run.s_star = gl_gate.s_star   # XENC-M's phi reads each molecule's s* (the gate's; NaN = missing)
                 gl_ref_out = {}   # research (gl_arms with a reference block): the reference arm's lists and dump
                 orders, m3_features, dump, gl_scores = apply_gl_arm(
                     gl_arm, gl_strict, orders, m3_features, dump, shift, queries_t, reference, prior, c_scores,
