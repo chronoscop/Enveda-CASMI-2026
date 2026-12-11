@@ -654,6 +654,21 @@ def extra_library(bundle, config):
     return [path]
 
 
+def training_library_keys(library_meta, extra_paths):
+    """XENC's K_train source (TUNE R42 supplement 1, ruling (A)): the official keys of the training library, i.e. the library rows before
+    the extra reference spectra that build_library appends after the training rows (extra_paths = extra_library(...)), in library order.
+    This is the overlay's own definition of K_train (xenc_spec.json: "unique official keys of the training library"): an extra row's key
+    is pinned only when a training row has it too. Without extra rows: library_meta.official_key.tolist(), the same list as before."""
+    import pyarrow.parquet as pq
+    n_extra = sum(int(pq.ParquetFile(path).metadata.num_rows) for path in extra_paths)
+    if not n_extra:
+        return library_meta.official_key.tolist()
+    n_train = len(library_meta) - n_extra
+    if n_train < 1:
+        raise AssertionError(f"the library has {len(library_meta):,} rows and its extra files {n_extra:,}")
+    return library_meta.official_key.iloc[:n_train].tolist()
+
+
 def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tmp/casmi_work", top_k=25,
         threads=None, mask_test_structures=False, mask_test_pool=False, pubchem_dir=None, popularity_dir=None, probe=None, smoke=None,
         molecules=None, s_star_only=False, dump_candidates=False, source_shift=True, popularity_alias=None, popularity_arms=False,
@@ -699,7 +714,8 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     the same S table: gl_gate_arm_ref.csv and candidate_dump_gl_ref.
     XENC (TUNE registration R20 supplements 5 / 7; casmi.submission.xenc; None, the default, changes nothing): xenc = the overlay dataset
     (a folder, or the notebook's {"spec_sha256": ...} record found under /kaggle/input). Loaded and checked with the S arm (its matchers,
-    the bundle's five final forward models and K_train against the overlay's SHA256; this run's library keys = K_train); after the S arm
+    the bundle's five final forward models and K_train against the overlay's SHA256; K_train = the keys of this run's training library,
+    the rows before the bundle's extra reference spectra: training_library_keys, TUNE R42 supplement 1); after the S arm
     ranked the batch, XENC re-orders the top K of every molecule's S list before the gate (apply_gl_arm(xenc=...)). A strict run raises
     on any XENC failure and asserts XENC active; otherwise a failure keeps the S lists (X = W), recorded in the manifest's "xenc" block.
     Strict runs (and candidate-dump runs) write out_dir/xenc_rows.parquet (each molecule's K rows: W and X positions, pinned, a, e, s).
@@ -739,8 +755,9 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
 
     t = time.monotonic()
     labels = pd.read_parquet(bundle / "label_keys.parquet")
+    extra_paths = extra_library(bundle, config)
     build_library(data / "train.parquet", dict(zip(labels.normalized_smiles, labels.official_key)), work / "library",
-                  above_da=float(config["library_above_precursor_da"]), extra_paths=extra_library(bundle, config))
+                  above_da=float(config["library_above_precursor_da"]), extra_paths=extra_paths)
     library = Library(work / "library")
     view_mz, view_in, view_off, _ = search_view(np.load(work / "library" / "mz.npy"), np.load(work / "library" / "intensity.npy"),
                                                 np.load(work / "library" / "offsets.npy"), library.meta.precursor_mz.to_numpy(), params)
@@ -924,7 +941,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                 from .xenc import XencOverlay, find_overlay
                 t_x = time.monotonic()
                 xenc_overlay = XencOverlay(find_overlay(xenc), bundle, config, gl_arm.slots, compute_device(), allow_standin=xenc_allow_standin)
-                xenc_keys = xenc_overlay.check_keys(library.meta.official_key.tolist())
+                xenc_keys = xenc_overlay.check_keys(training_library_keys(library.meta, extra_paths))   # K_train: the training rows' keys
                 xenc_info.update(xenc_overlay.summary())
                 timings["xenc_load_seconds"] = round(time.monotonic() - t_x, 1)
                 print("XENC: " + json.dumps(xenc_overlay.summary()), flush=True)
