@@ -32,6 +32,12 @@ The per-molecule a is then the unshifted route of the research (F2): a_lin = (fi
 sd_K(u) by m_feats.z_by_list (pandas; bit for bit names.a / the research's a^u), phi in the unshifted space with the molecule's s* (set
 by the caller: XencRun.s_star; missing -> 0, counted). The evidence of every block is computed first (blocks of block_molecules, the
 same per-molecule retry), then the matchers score all molecules together in the research's chunks (xenc_m.predict).
+KAPPA-TIMS (TUNE registration appendix R44, supplements 1 / 2; XENC-M only): on a molecule whose query is timsTOF (the query table's
+query_instrument = data.library.instrument_family of its first spectrum's instrument_type, an observation column) the movable rows take
+their positions by s' = KAPPA_TIMS (s - e) + e (KAPPA_TIMS = .75; s - e = the matchers' mean base term abar a, e their mean evidence;
+float64, the reading's kappa_common.kappa_score); every other molecule keeps s (KAPPA_TIMS = 1.0: version 59 bit for bit). Pins, gate,
+evidence and the rows file's s / e are unchanged; the manifest's "xenc" block records "kappa" (the value, the timsTOF molecules, how
+many it re-ordered and how many lists / first places differ from kappa = 1).
 strict (smoke runs, research runs): any failure raises. Otherwise (the scoring run): a failing block of molecules is retried molecule by
 molecule and only the failing molecules keep their S lists; more than fallback_budget of the batch's molecules failing, or a loading /
 K_train / SHA256 mismatch, keeps every S list (the whole batch = W), recorded in the manifest's "xenc" block. No exception of XENC
@@ -78,6 +84,8 @@ SMOKE_FILE = "xenc_rows.parquet"
 FAIL_ENV = "CASMI_XENC_FAIL_MOLECULES"   # local non-strict check only: comma-separated molecule ids made to fail inside XENC's guard
 ARCH_S0R, ARCH_M = "s0r", "xenc_m"        # the overlay's matcher architecture (xenc_spec.json "arch"; absent = S0r, P2)
 M_MODULES = ("casmi/submission/xenc.py", "casmi/submission/xenc_m.py", "casmi/submission/xenc_m_feats.py")   # an XENC-M spec's src_sha256
+KAPPA_TIMS = 0.75          # TUNE R44 (KAPPA-TIMS): XENC-M orders a timsTOF molecule's movable rows by KAPPA_TIMS (s - e) + e; 1.0 = v59 bit for bit
+KAPPA_FAMILY = "timstof"   # the query instrument family it applies to (data.library.instrument_family)
 
 
 class XencError(Exception):
@@ -202,6 +210,22 @@ def reorder_positions(score, row_list, pos, pinned=None):
     by_pos = mv[np.lexsort((pos[mv], row_list[mv]))]
     new[by_score] = pos[by_pos]
     return new
+
+
+def kappa_score(s, e, kappa):
+    """TUNE R44 (KAPPA-TIMS): the movable rows' ordering key s' = kappa (s - e) + e in float64 (the reading's
+    scripts/probes/kappa/kappa_common.kappa_score; s = the matchers' mean logit, e = their mean evidence, s - e = the mean base term
+    abar a). kappa = 1 returns s itself (no arithmetic): the order of version 59 bit for bit."""
+    if kappa == 1.0:
+        return s
+    s, e = np.asarray(s, np.float64), np.asarray(e, np.float64)
+    return kappa * (s - e) + e
+
+
+def timstof_query(queries, i):
+    """TUNE R44: whether molecule position i's query is timsTOF: the query table's query_instrument (v3: data.library.instrument_family
+    of the molecule's first spectrum's instrument_type, an observation column) is KAPPA_FAMILY; False when the table has no such column."""
+    return bool("query_instrument" in queries and str(queries.query_instrument.iat[i]) == KAPPA_FAMILY)
 
 
 # ----------------------------------------------------------------------------------------------------------------------------------
@@ -796,7 +820,7 @@ class XencRun:
                          "pinned": np.asarray([k in self.k_train for k in keys], bool),
                          "a": self.a_values(final[rows], unshifted[rows]) if self.arch == ARCH_S0R else None,
                          "formulas": self.structures["formulas"](ids), "raw": self.spectra(i),
-                         "ref": {f: ref[f][rows] for f in FAMILIES}})
+                         "ref": {f: ref[f][rows] for f in FAMILIES}, "tims": timstof_query(queries, i)})
             if self.arch == ARCH_M:   # the unshifted space (F2): a_lin / a_u by m_feats.z_by_list on this molecule's K rows
                 from . import xenc_m as XM
                 u_, f_ = unshifted[rows], final[rows]
@@ -817,14 +841,16 @@ class XencRun:
         for m in mols:
             if not len(m["rows"]):
                 results[m["i"]] = (np.zeros(0, np.int64), np.zeros(0), np.zeros(0))
-        m_record = None
+        m_record = k_record = None
         if self.arch == ARCH_M:
             feats = self._guarded(work, lambda group: self._block_m(group, scorers, graphs, tl), failed)
             del scorers
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
             m_record = {}
-            results.update(self._match_m([m for m in work if m["i"] in feats], feats, tl, failed, m_record))
+            k_record = {"kappa_tims": float(KAPPA_TIMS), "family": KAPPA_FAMILY, "timstof_molecules": int(sum(m["tims"] for m in mols)),
+                        "molecules": 0, "lists_changed": 0, "first_place_changed": 0}
+            results.update(self._match_m([m for m in work if m["i"] in feats], feats, tl, failed, m_record, k_record))
         else:
             results.update(self._guarded(work, lambda group: self._block(group, scorers, graphs, tl), failed))
             del scorers
@@ -860,11 +886,15 @@ class XencRun:
                          lists_shorter_than_k=int(sum(len(m["rows"]) < K for m in mols)),
                          timings={k: round(v, 1) for k, v in tl.items()}, ll_check=self.ll_summary)
         if self.arch == ARCH_M:
+            if disabled:      # every S list kept: no list of the batch carries kappa's order (as lists_changed above)
+                k_record.update(lists_changed=0, first_place_changed=0)
             self.info.update(arch=ARCH_M, s_star_missing=int(sum(not math.isfinite(m["s_star"]) for m in mols)),
-                             inactive_lists=int((m_record or {}).get("inactive_lists", 0)), matcher_chunks=m_record)
+                             inactive_lists=int((m_record or {}).get("inactive_lists", 0)), matcher_chunks=m_record, kappa=k_record)
         self.log(f"XENC: {'active' if not disabled else 'DISABLED'}; {n} molecules, {len(results)} re-ranked, {len(failed)} kept their S "
                  f"list on an error; lists changed {changed}, first place changed {top1}; {n_rows:,} rows, pinned "
                  f"{self.info['pinned_rows']:,}; {json.dumps(self.info['timings'])}", flush=True)
+        if self.arch == ARCH_M:
+            self.log(f"XENC-M kappa (TUNE R44): {json.dumps(k_record)}", flush=True)
         return new_lists
 
     def _guarded(self, work, fn, failed):
@@ -902,9 +932,10 @@ class XencRun:
         tl["tokens"] += time.monotonic() - t
         return {m["i"]: (inp, j) for j, m in enumerate(group)}
 
-    def _match_m(self, work, feats, tl, failed, record):
+    def _match_m(self, work, feats, tl, failed, record, kappa_record=None):
         """XENC-M, second stage: the matchers on every molecule whose inputs were built, in the research's chunks (xenc_m.predict; the 15
-        logits averaged); outside strict, a failure is retried list by list (a list that still fails keeps its S list).
+        logits averaged); outside strict, a failure is retried list by list (a list that still fails keeps its S list). The movable rows
+        are ordered by s, or on a timsTOF molecule by kappa_score(s, e, KAPPA_TIMS) (TUNE R44; counted in kappa_record).
         {molecule position: (new positions 1..n, s, e mean)}."""
         from . import xenc_m as XM
         t = time.monotonic()
@@ -947,9 +978,15 @@ class XencRun:
             s_val, e_mean = per_list[li]
             rows = MB.rows_of([li])
             pos, pinned = MB.pos[rows], MB.pinned[rows]
-            new = reorder_positions(s_val, np.zeros(len(pos), np.int64), pos, pinned)
+            kappa = KAPPA_TIMS if m["tims"] else 1.0          # TUNE R44
+            new = reorder_positions(kappa_score(s_val, e_mean, kappa), np.zeros(len(pos), np.int64), pos, pinned)
             if (new[pinned] != pos[pinned]).any():
                 raise XencError("a pinned row moved")
+            if kappa != 1.0 and kappa_record is not None:     # R44's record: against the order of kappa = 1 (s itself)
+                new1 = reorder_positions(s_val, np.zeros(len(pos), np.int64), pos, pinned)
+                kappa_record["molecules"] += 1
+                kappa_record["lists_changed"] += int(not np.array_equal(new, new1))
+                kappa_record["first_place_changed"] += int(len(new) > 0 and int(np.argmin(new)) != int(np.argmin(new1)))
             out[m["i"]] = (new, s_val, e_mean)
         tl["matchers"] += time.monotonic() - t
         return out
