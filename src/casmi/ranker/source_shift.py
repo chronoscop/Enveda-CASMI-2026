@@ -25,6 +25,13 @@ The batch is every query the branch ranks (the gated submission's low branch), o
 molecule, no gate), only its queries with s* below that threshold (s* missing counts as below, as in the gate): they alone enter the EM
 and are shifted.
 
+G1-ALL (TUNE registration appendix R52, supplement 3, 2026-12-12): with the bundle block's key GATE_IN_KEY = "min0" and s_star_below
+set, the gate-in queries (s* >= s_star_below, the complement of the batch; they never enter the EM) also get min(o_gen, 0) x shift_T on
+their generated rows, with o_gen the batch's estimate unchanged (a negative offset only: the batch's evidence may push the generated
+candidates of every molecule down, never raise them where it was not measured). The record of the batch then carries the mode, the
+gate-in offset and how many gate-in queries / generated rows it moved; a fixed record (_apply_fixed: the popularity alias table, the S
+arm) moves the same rows of its own scores. Without the key (or null) every score and every record is the one before, bit for bit.
+
 Validated before deployment on the CV (batches of 400 drawn within folds over class-share worlds) and on an external set (714 molecules
 whose generated candidates almost never hold the answer). The CV used each fold's own classifier and temperature; the deployed
 estimator averages the five fold classifiers and uses the temperature fit on all folds.
@@ -58,6 +65,9 @@ FORMULAS = ("original", "G1", "G2", "two_level")
 PC_FLOOR, PC_DEAD_ZONE, PC_CLIP = 1e-3, 0.5, (-1.5, 1.5)   # the two-level formula's PubChem layer
 DEFAULT_CLIP = (-3.0, 0.5)
 EM_ITERS, EM_TOL = 1000, 1e-7
+# G1-ALL (R52 supplement 3): the bundle block's key and its modes; "min0" = the gate-in queries' generated rows + min(o_gen, 0) x shift_T
+GATE_IN_KEY = "shift_gate_in"
+GATE_IN_MODES = ("min0",)
 # The classifiers' LightGBM settings (scikit-learn API; n_jobs is the thread count of the fit, which LightGBM's sums depend on)
 CLASSIFIER_PARAMS = dict(objective="multiclass", num_class=4, n_estimators=300, learning_rate=0.05, num_leaves=31, min_child_samples=100,
                          subsample=0.8, subsample_freq=1, colsample_bytree=0.8, random_state=0, n_jobs=8, verbose=-1)
@@ -187,11 +197,15 @@ class SourceShift:
     last batch (pi-hat, o_gen, ...) is kept in .info."""
 
     def __init__(self, models, T, prior, reference, formula="original", lam=1.0, clip=DEFAULT_CLIP, em_iters=EM_ITERS, em_tol=EM_TOL,
-                 features=FEATURES, s_star_below=None, estimate=None, shift_T=None):
+                 features=FEATURES, s_star_below=None, estimate=None, shift_T=None, gate_in=None):
         if list(features) != FEATURES:
             raise ValueError(f"the classifiers' features {list(features)} are not this module's {FEATURES}")
         if formula not in FORMULAS:
             raise ValueError(f"unknown offset formula {formula!r} (one of {FORMULAS})")
+        if gate_in is not None and gate_in not in GATE_IN_MODES:
+            raise ValueError(f"unknown {GATE_IN_KEY} {gate_in!r} (null or one of {GATE_IN_MODES})")
+        if gate_in is not None and formula == "two_level":
+            raise ValueError(f"{GATE_IN_KEY} moves the generated source only; the two-level formula also moves the PubChem-only one")
         self.models = list(models)
         self.T = float(T)
         self.prior = np.asarray(prior, np.float64)
@@ -208,6 +222,8 @@ class SourceShift:
         # POPKEY (registration 6.9 (b)): None, or another arm's record of the same batch; apply() then adds that record's offsets and
         # estimates nothing (the popularity alias arm takes the source shift estimated on the official-key counts)
         self.fixed = None
+        # G1-ALL (R52 supplement 3): None, or "min0" (the gate-in queries' generated rows + min(o_gen, 0) x shift_T; module docstring)
+        self.gate_in = gate_in
 
     @classmethod
     def from_directory(cls, directory, formula="original", lam=1.0, clip=DEFAULT_CLIP):
@@ -223,7 +239,7 @@ class SourceShift:
     @classmethod
     def from_bundle(cls, bundle, block):
         """The bundle's source_shift block (scripts/export_bundle.py --source-shift): its classifier files are checked against the
-        recorded SHA256 before they are loaded."""
+        recorded SHA256 before they are loaded. The optional key GATE_IN_KEY (G1-ALL, R52 supplement 3): absent or null = off."""
         import lightgbm as lgb
         bundle = Path(bundle)
         for name in block["classifiers"]:
@@ -234,7 +250,7 @@ class SourceShift:
         models = [lgb.Booster(model_file=str(bundle / name)) for name in block["classifiers"]]
         return cls(models, block["T"], block["prior"], block["reference"], block["formula"], block["lambda"], block["clip"],
                    block["em"]["iters"], block["em"]["tol"], block["features"], block.get("batch_s_star_below"), block.get("estimate"),
-                   block.get("shift_temperature"))
+                   block.get("shift_temperature"), block.get(GATE_IN_KEY))
 
     def features(self, qidx, source, score, queries, veto=None):
         """FEATURES of every query of `queries` (qidx + QUERY_COLUMNS) that has candidate rows, sorted by qidx; and the qidx of the
@@ -277,12 +293,29 @@ class SourceShift:
             return queries
         return queries[~(queries.s_star.to_numpy(np.float64) >= self.s_star_below)]
 
+    def gate_in_members(self, queries):
+        """The gate-in queries: s* >= s_star_below (the complement of batch()); none without the s* filter."""
+        if self.s_star_below is None:
+            return queries.iloc[:0]
+        return queries[queries.s_star.to_numpy(np.float64) >= self.s_star_below]
+
+    def gate_in_shift(self, qidx, source, queries, o_gen):
+        """G1-ALL (gate_in "min0"): (the generated rows of the gate-in queries that move, their offset min(o_gen, 0) on the calibrated
+        scale, the record's fields). Nothing moves when o_gen >= 0."""
+        qidx = np.asarray(qidx)
+        o_in = min(float(o_gen), 0.0)
+        on = np.isin(qidx, self.gate_in_members(queries).qidx.to_numpy())
+        moved = (np.asarray(source) == GENERATED) & on if o_in < 0 else np.zeros(len(qidx), bool)
+        return moved, o_in, {"gate_in": self.gate_in, "o_gen_gate_in": o_in, "gate_in_queries": int(len(np.unique(qidx[on]))),
+                             "gate_in_queries_shifted": int(len(np.unique(qidx[moved]))), "gate_in_generated_rows_shifted": int(moved.sum())}
+
     def apply(self, qidx, source, score, queries, veto=None, target=None):
         """Estimate pi-hat over the batch (batch(): every query, or those below s_star_below) from `score`, compute the offsets and shift
         the batch's generated (and, two_level, PubChem-only) rows: the adjusted scores (aligned with the inputs) and the record (also kept
         in .info). target: another score of the same rows to shift instead (the full ranking score when the estimator reads a subset of
         the ranker groups), in units of shift_T. An empty batch or a non-finite offset leaves the scores as they are. With .fixed set
-        (another arm's record of this batch), nothing is estimated: that record's offsets are added (_apply_fixed)."""
+        (another arm's record of this batch), nothing is estimated: that record's offsets are added (_apply_fixed). With gate_in "min0"
+        (G1-ALL) the gate-in queries' generated rows also get min(o_gen, 0) x the same T (gate_in_shift; recorded in the record)."""
         qidx, source, score = np.asarray(qidx), np.asarray(source), np.asarray(score, np.float64)
         T_shift = self.T if target is None else (self.shift_T if self.shift_T is not None else self.T)
         if target is not None:
@@ -292,7 +325,7 @@ class SourceShift:
         members = self.batch(queries)
         rows = None if self.s_star_below is None else np.isin(qidx, members.qidx.to_numpy())
         if self.fixed is not None:
-            return self._apply_fixed(qidx, source, score, members, rows, T_shift, target is not None)
+            return self._apply_fixed(qidx, source, score, members, rows, T_shift, target is not None, queries)
         sub =(lambda x: x) if rows is None else (lambda x: None if x is None else np.asarray(x)[rows])   # noqa: E731
         feats, missing = self.features(sub(qidx), sub(source), sub(score_read), members, sub(veto))
         info = {"formula": self.formula, "lambda": self.lam, "clip": list(clip_bounds(self.formula, self.clip)), "T": self.T,
@@ -303,6 +336,8 @@ class SourceShift:
             info.update(batch_s_star_below=self.s_star_below, queries_left_out=int(len(queries) - len(members)))
         if not len(feats):
             self.info = {**info, "pi_hat": None, "o_gen": 0.0, "o_gen_raw": None, "note": "no query in the batch: no offset"}
+            if self.gate_in is not None:   # G1-ALL: no offset to carry to the gate-in queries either
+                self.info.update(self.gate_in_shift(qidx, source, queries, 0.0)[2])
             return score, self.info
         pi, est = self.estimate(feats)
         o = self.offsets(pi)
@@ -311,24 +346,36 @@ class SourceShift:
             info.update(o_pc=o["o_pc"], r_pc=o["r_pc"], o_gen_g1=o["o_gen_g1"])
         if not (np.isfinite(o["o_gen"]) and np.isfinite(o["o_pc"])):
             info.update(o_gen=0.0, o_pc=0.0, note=f"non-finite offset {o}: no offset")
+            if self.gate_in is not None:
+                info.update(self.gate_in_shift(qidx, source, queries, 0.0)[2])
             self.info = info
             return score, info
         in_batch = (source == GENERATED) if rows is None else (source == GENERATED) & rows
         info["generated_rows_shifted"] = int(in_batch.sum())
+        out = self.adjust(score, source, o["o_gen"], o["o_pc"], rows, T_shift)
+        if self.gate_in is not None:   # G1-ALL: the gate-in queries' generated rows + min(o_gen, 0) x shift_T (the batch's rows as above)
+            moved, o_in, rec = self.gate_in_shift(qidx, source, queries, o["o_gen"])
+            info.update(rec)
+            out = np.where(moved, out + o_in * T_shift, out)
         self.info = info
-        return self.adjust(score, source, o["o_gen"], o["o_pc"], rows, T_shift), info
+        return out, info
 
-    def _apply_fixed(self, qidx, source, score, members, rows, T_shift, has_target):
+    def _apply_fixed(self, qidx, source, score, members, rows, T_shift, has_target, queries=None):
         """apply() with .fixed, the record of another arm of the same batch and rows (POPKEY, registration 6.9 (b): the popularity alias
         arm takes the source shift estimated on the official-key counts): that record's offsets on these scores, its pi-hat and o_gen in
         this arm's record (a copy marked "fixed"); nothing is estimated. The batch must be the same: its queries with rows, the score
-        the offset goes onto (shift_T) and, when shifted, its generated rows; otherwise AssertionError."""
+        the offset goes onto (shift_T) and, when shifted, its generated rows; otherwise AssertionError. G1-ALL (gate_in): the record
+        must carry this estimator's mode (none = none) and, when shifted, the same gate-in queries, offset and generated rows; those rows
+        of these scores get the record's gate-in offset (queries: the batch's queries, for the gate-in members)."""
         info = {**self.fixed, "fixed": True}
         listed = np.unique(qidx if rows is None else qidx[rows])
         n = int(np.isin(listed, members.qidx.to_numpy()).sum())
         if n != info.get("queries") or ("shift_T" in info) != has_target or (has_target and info["shift_T"] != T_shift):
             raise AssertionError(f"fixed source shift: this batch ({n} queries with rows, target {has_target}, T {T_shift}) is not the "
                                  f"fixed record's ({info.get('queries')} queries, shift_T {info.get('shift_T')})")
+        if info.get("gate_in") != self.gate_in:
+            raise AssertionError(f"fixed source shift: the record's {GATE_IN_KEY} {info.get('gate_in')!r} is not this estimator's "
+                                 f"{self.gate_in!r}")
         if info.get("pi_hat") is None or "note" in info:   # that arm left its scores as they were (no batch, or no finite offset)
             self.info = info
             return score, info
@@ -336,5 +383,14 @@ class SourceShift:
         if int(in_batch.sum()) != info.get("generated_rows_shifted"):
             raise AssertionError(f"fixed source shift: {int(in_batch.sum())} generated rows in this batch, "
                                  f"{info.get('generated_rows_shifted')} in the fixed record")
+        out = self.adjust(score, source, info["o_gen"], info.get("o_pc", 0.0), rows, T_shift)
+        if self.gate_in is not None:
+            if queries is None:
+                raise AssertionError(f"fixed source shift with {GATE_IN_KEY}: the batch's queries are needed for the gate-in members")
+            moved, o_in, rec = self.gate_in_shift(qidx, source, queries, info["o_gen"])
+            if any(rec[k] != info.get(k) for k in rec):
+                raise AssertionError(f"fixed source shift: this batch's gate-in shift {rec} is not the fixed record's "
+                                     f"{ {k: info.get(k) for k in rec} }")
+            out = np.where(moved, out + o_in * T_shift, out)
         self.info = info
-        return self.adjust(score, source, info["o_gen"], info.get("o_pc", 0.0), rows, T_shift), info
+        return out, info
