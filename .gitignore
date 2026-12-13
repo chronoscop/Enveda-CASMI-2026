@@ -39,12 +39,10 @@ kaggle.json
 /build_fusion*/
 /build_external_public/
 /docs/*
-!/docs/README.md
 !/docs/method.md
 !/docs/reproduce.md
 !/docs/data_sources.md
 !/docs/figures/
-!/docs/lineage/
 /scripts/chains/
 /scripts/iceberg/
 /scripts/glacier/

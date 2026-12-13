@@ -32,6 +32,7 @@ Things to know before running them:
 | `xenc/`, `xenc_deploy/` | the re-ranker: lists, evidence export, XENC-M training and readers ([`xenc/m/CONTRACT.md`](xenc/m/CONTRACT.md)); overlay and code datasets | 13 |
 | `gateoff/`, `g1all/` | final B's two bundle edits and their checks | 12 |
 | `nmstack/`, `pairlab/`, `c_strict/` | closed experiments whose code or outputs the CV builders use: `nmstack/nm_core.py` and `nm_build.py` are imported; `pairlab/build.py` made the donor pairs of the re-ranker's placebo check; `c_strict/` made the lists of a stricter class-3 CV view | 11, 13 |
+| `c_strict/train_m3_c_strict.py` | the version of `scripts/train_m3.py` that the C_strict pipeline ran (it adds the `--strict` and `--dump-ids` options); kept here because `scripts/train_m3.py` on main is the later version |
 | `final_pair/`, `final_review/`, `late_tail.py`, `blend_rankers.py`, `dreams_ft/stage2a_read.py` | helpers that the CV builders and readers import | 11, 13 |
 | `myco_exam/` | the MycoMSBase external test set: build, runner, reader | 15 |
 
