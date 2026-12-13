@@ -394,3 +394,196 @@ def test_m3_orders_with_network_like_groups_and_the_estimate_groups():
     bad.estimate_groups = {"groups": [0, 4], "weights": [0.5, 0.5]}
     with pytest.raises(ValueError):
         m3_orders(four, used, queries, candidates, analogs, m2, pool, ecfp, source_shift=bad)
+
+
+# --------------------------------------------------------------------- POPKEY (registration 6.9 (b)): a fixed record of another arm
+def test_apply_with_a_fixed_record_adds_its_offsets_and_estimates_nothing():
+    qidx, source, score, veto = _rows(seed=9)
+    queries = _queries(qidx)
+    ref = _estimator("G1")
+    _, info = ref.apply(qidx, source, score, queries, veto)
+    other = score + np.where(source == 0, 0.8, 0.0)                     # another score of the same rows (pool rows raised)
+    own = _estimator("G1")
+    _, info_own = own.apply(qidx, source, other, queries, veto)
+    assert info_own["pi_hat"] != info["pi_hat"]                         # estimated on its own, the other score moves pi-hat
+    fixed = _estimator("G1")
+    fixed.fixed = dict(info)
+    adjusted, info_fixed = fixed.apply(qidx, source, other, queries, veto)
+    assert info_fixed["pi_hat"] == info["pi_hat"] and info_fixed["o_gen"] == info["o_gen"] and info_fixed["o_gen_raw"] == info["o_gen_raw"]
+    assert info_fixed["fixed"] is True and fixed.info is info_fixed and "fixed" not in info
+    assert np.array_equal(adjusted, fixed.adjust(other, source, info["o_gen"]))   # the record's offset on this arm's scores
+
+
+def test_a_fixed_record_of_another_batch_is_refused_and_a_record_without_offset_changes_nothing():
+    qidx, source, score, veto = _rows(seed=9)
+    queries = _queries(qidx)
+    ref = _estimator("G1")
+    _, info = ref.apply(qidx, source, score, queries, veto)
+    keep = qidx != qidx[0]                                               # a batch without one of the queries
+    bad = _estimator("G1")
+    bad.fixed = dict(info)
+    with pytest.raises(AssertionError):
+        bad.apply(qidx[keep], source[keep], score[keep], queries[queries.qidx != qidx[0]], veto[keep])
+    moved = source.copy()                                                # one more generated row
+    moved[np.flatnonzero(source == 0)[0]] = 2
+    with pytest.raises(AssertionError):
+        bad.apply(qidx, moved, score, queries, veto)
+    with pytest.raises(AssertionError):                                  # read without a target: it cannot shift a target
+        bad.apply(qidx, source, score, queries, veto, target=score)
+    nan = _estimator("G1")
+    nan.offsets = lambda pi: {"o_gen": float("nan"), "o_pc": 0.0, "raw": float("nan")}
+    _, info_nan = nan.apply(qidx, source, score, queries, veto)
+    still = _estimator("G1")
+    still.fixed = dict(info_nan)
+    out, info_still = still.apply(qidx, source, score + 1.0, queries, veto)
+    assert np.array_equal(out, score + 1.0) and info_still["o_gen"] == 0.0 and info_still["fixed"] is True
+
+
+def _alias_case(seed=31, n_q=8, per=12):
+    """Final A's shape: four ranker groups, the estimate on groups 0 and 1, the batch s* < 0.8; popularity counts of every row with
+    the official key and with the alias (two PubChem / pool rows of four batch queries raised, every other row the same)."""
+    queries, candidates, analogs, m2, pool, ecfp, source = _m3_inputs(seed=seed, n_q=n_q, per=per)
+    queries.loc[queries.qidx == 1, "s_star"] = 0.9                     # one query outside the batch
+    rng = np.random.default_rng(seed)
+    n = len(candidates)
+    official = rng.integers(0, 40, (n, 3)).astype(np.float64)
+    raised = np.zeros(n, bool)
+    for q in (0, 2, 3, 6):
+        rows = np.flatnonzero((candidates.qidx.to_numpy() == q) & (source[candidates.pool_id.to_numpy()] != 2))[:2]
+        raised[rows] = True
+    alias = official.copy()
+    alias[raised] = np.maximum(official[raised], rng.integers(200, 5000, (int(raised.sum()), 3)))
+    used = ["m2", "m2_rank", "mass_ppm", "pop_sid", "pop_syn", "pop_pmid", "pop_gap", "pop_rank", "pop_rank_src"]
+    g = [[_Linear([1.0, -0.1, -2.0, 0.6, 0.4, 0.3, -0.5, -0.2, -0.1])], [_Linear([0.5, -0.3, 1.0, 0.2, 0.7, 0.1, -0.3, -0.4, 0.0])],
+         [_Linear([-0.4, 0.2, 0.7, 0.3, 0.1, 0.5, -0.1, 0.0, -0.3])], [_Linear([0.3, 0.1, -1.0, 0.1, 0.2, 0.2, -0.2, -0.1, -0.2])]]
+    model = {"groups": g, "weights": [0.25, 0.25, 0.25, 0.25]}
+
+    def estimator():
+        est = _estimator("G1")
+        est.estimate_groups, est.shift_T, est.s_star_below = {"groups": [0, 1], "weights": [0.5, 0.5]}, 0.51, 0.8
+        return est
+
+    def score_lists(popularity, dump, shift, popularity_official=None, dump_official=None):   # v3.run's closure, on m3_orders
+        return m3_orders(model, used, queries, candidates, analogs, m2, pool, ecfp, popularity=popularity, dump=dump,
+                         **({"source_shift": shift} if shift is not None else {}),
+                         **({"popularity_official": popularity_official, "dump_official": dump_official}
+                            if popularity_official is not None else {}))
+    return queries, candidates, official, alias, raised, estimator, score_lists
+
+
+RECORD = ("pi_hat", "o_gen_raw", "o_gen", "queries", "generated_rows_shifted")   # the new gate 4's identity fields
+
+
+def test_alias_equal_to_the_official_keys_gives_the_off_path_bit_for_bit():
+    from casmi.submission.v3 import alias_scoring
+    queries, candidates, official, alias, raised, estimator, score_lists = _alias_case()
+    plain, dump_plain = estimator(), {}                                  # the option off: one pass on the official-key counts
+    lists_plain, f_plain = score_lists(official, dump_plain, plain)
+    for arms in (False, True):                                           # every key its own alias: both arms are the off path
+        est, dump = estimator(), {}
+        lists, f, arm = alias_scoring(score_lists, official.copy(), official, est, dump, arms)
+        assert all(np.array_equal(a, b) for a, b in zip(lists, lists_plain))
+        pd.testing.assert_frame_equal(f, f_plain, check_exact=True)
+        for k in ("fused", "unshifted", "final", "order"):
+            assert np.array_equal(dump[k], dump_plain[k])
+        assert {k: est.info[k] for k in RECORD} == {k: plain.info[k] for k in RECORD} and est.info["fixed"] is True
+        if arms:
+            for k in ("fused", "unshifted", "final", "order"):
+                assert np.array_equal(arm[1][k], dump_plain[k])
+            assert arm[1]["source_shift"] == plain.info
+        else:
+            assert arm is None
+
+
+def test_alias_raising_known_rows_keeps_the_official_key_estimate_and_adds_its_offset():
+    from casmi.submission.v3 import alias_scoring
+    queries, candidates, official, alias, raised, estimator, score_lists = _alias_case()
+    est, dump_on = estimator(), {}
+    lists_on, f_on, (f_arm, dump_off) = alias_scoring(score_lists, alias, official, est, dump_on, True)
+    plain, dump_plain = estimator(), {}
+    lists_plain, f_plain = score_lists(official, dump_plain, plain)
+    for k in ("fused", "unshifted", "final", "order"):                   # the official-key table is the pipeline without the alias
+        assert np.array_equal(dump_off[k], dump_plain[k])
+    s_on, s_off = dump_on["source_shift"], dump_off["source_shift"]
+    assert s_off == plain.info and "fixed" not in s_off and s_on["fixed"] is True and est.info is s_on
+    assert {k: s_on[k] for k in RECORD} == {k: s_off[k] for k in RECORD}   # pi-hat and o_gen of the official-key arm, bit for bit
+    own, dump_own = estimator(), {}                                      # estimated on the alias table itself, pi-hat would move
+    score_lists(alias, dump_own, own)
+    assert own.info["pi_hat"] != s_off["pi_hat"]
+    src = candidate_source(f_on.pubchem.to_numpy(), f_on.generated.to_numpy())
+    batch = f_on.qidx.isin(queries.qidx[queries.s_star < 0.8]).to_numpy()
+    gen = (src == 2) & batch
+    assert gen.any() and np.array_equal(dump_on["final"][gen], dump_on["unshifted"][gen] + s_off["o_gen"] * 0.51)
+    assert np.array_equal(dump_on["final"][~gen], dump_on["unshifted"][~gen])
+    row_raised = raised[f_on.pool_id.to_numpy()]                         # candidates' pool_id is their row here
+    touched = f_on.qidx.isin(set(f_on.qidx[row_raised])).to_numpy()
+    pop = [c for c in f_on.columns if c.startswith("pop_")]
+    pd.testing.assert_frame_equal(f_on.drop(columns=pop), f_plain.drop(columns=pop), check_exact=True)   # the same table but these
+    own_cols = ["pop_sid", "pop_syn", "pop_pmid"]                        # per-row columns: different on the raised rows only
+    assert np.array_equal((f_on[own_cols].to_numpy() != f_plain[own_cols].to_numpy()).any(axis=1), row_raised)
+    rel = ["pop_gap", "pop_rank", "pop_rank_src"]                        # within-query columns: inside the touched queries only
+    assert not ((f_on[rel].to_numpy() != f_plain[rel].to_numpy()).any(axis=1) & ~touched).any()
+    for (_, _, a), (_, _, b) in zip(dump_on["raw"], dump_off["raw"]):     # the other queries' scores bit for bit
+        assert np.array_equal(a[~touched], b[~touched])
+    for k in ("fused", "unshifted", "final"):
+        assert np.array_equal(dump_on[k][~touched], dump_off[k][~touched]) and not np.array_equal(dump_on[k], dump_off[k])
+    for q, a, b in zip(queries.qidx, lists_on, lists_plain):
+        if q not in set(f_on.qidx[touched]):
+            assert np.array_equal(a, b)
+    est2, dump2 = estimator(), {}                                        # deployment (no arms) takes the same estimation path
+    lists2, _, arm2 = alias_scoring(score_lists, alias, official, est2, dump2, False)
+    assert arm2 is None and all(np.array_equal(a, b) for a, b in zip(lists2, lists_on)) and np.array_equal(dump2["final"], dump_on["final"])
+    assert {k: est2.info[k] for k in RECORD} == {k: s_off[k] for k in RECORD}
+
+
+def test_an_error_in_the_two_table_pass_falls_back_to_the_official_key_counts_in_one_pass(capsys):
+    from casmi.submission.v3 import alias_scoring
+    queries, candidates, official, alias, raised, estimator, score_lists = _alias_case(seed=33)
+
+    def failing(popularity, dump, shift, popularity_official=None, dump_official=None):
+        if popularity_official is not None:
+            dump["partial"] = True                                       # a pass that broke half way
+            shift.fixed = {"queries": -1}
+            raise RuntimeError("two-table pass broke")
+        return score_lists(popularity, dump, shift)
+    est, dump, info = estimator(), {}, {}
+    lists, f, arm = alias_scoring(failing, alias, official, est, dump, False, info)
+    plain, dump_plain = estimator(), {}
+    lists_plain, f_plain = score_lists(official, dump_plain, plain)
+    assert arm is None and "two-table pass broke" in info["scoring_error"] and "falls back" in capsys.readouterr().out
+    assert "partial" not in dump and est.fixed is None and est.info == plain.info
+    assert all(np.array_equal(a, b) for a, b in zip(lists, lists_plain))
+    for k in ("fused", "unshifted", "final", "order"):
+        assert np.array_equal(dump[k], dump_plain[k])
+    with pytest.raises(RuntimeError):                                     # a smoke run raises it
+        alias_scoring(failing, alias, official, estimator(), {}, False, {}, strict=True)
+    with pytest.raises(RuntimeError):                                     # so do the research arms
+        alias_scoring(failing, alias, official, estimator(), {}, True, {})
+
+
+def test_a_bundle_without_a_source_shift_scores_once(monkeypatch):
+    import casmi.ranker.inference as inference
+    from casmi.submission.v3 import alias_scoring
+    queries, candidates, official, alias, raised, estimator, score_lists = _alias_case(seed=34)
+    calls = []
+    real = inference._m3_score
+
+    def counting(*args):
+        calls.append(1)
+        return real(*args)
+    monkeypatch.setattr(inference, "_m3_score", counting)
+    dump = {}
+    lists, f, arm = alias_scoring(score_lists, alias, official, None, dump, False)   # B's bundles: no source_shift block
+    assert len(calls) == 1 and arm is None
+    calls.clear()
+    alone = {}
+    lists_alone, _ = score_lists(alias, alone, None)
+    assert len(calls) == 1 and all(np.array_equal(a, b) for a, b in zip(lists, lists_alone))
+    for k in ("fused", "final", "order"):
+        assert np.array_equal(dump[k], alone[k])
+    calls.clear()                                                        # m3_orders itself: no shift, no official dump, one table
+    score_lists(alias, {}, None, official, None)
+    assert len(calls) == 1
+    calls.clear()                                                        # the research arms without a shift: the arm's own table
+    _, _, (f_arm, dump_arm) = alias_scoring(score_lists, alias, official, None, {}, True)
+    assert len(calls) == 2 and "source_shift" not in dump_arm

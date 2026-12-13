@@ -72,3 +72,20 @@ def test_fragment_candidate_scores_align_with_rows():
     cands = pd.DataFrame({"qidx": [0, 0], "pool_id": [0, 1]})
     expl, npk = fragment_candidate_scores(cands, [np.array([0])], curated, np.array(["[M+H]+"]), smiles)
     assert expl[0] == 1.0 and npk[0] == 1.0 and expl[1] < 0.5
+
+
+def test_alias_lookup_takes_the_elementwise_max_and_changes_nothing_without_aliases(tmp_path):
+    from casmi.chem.popularity import lookup_with_alias, standard_key14
+    keys = ["BSYNRYMUTXBXSQ", "RYYVLZVUVIJVGH", "AAAAAAAAAAAAAA"]
+    h = hash_keys(keys)
+    order = np.argsort(h)
+    np.save(tmp_path / "keys.npy", h[order])
+    np.save(tmp_path / "counts.npy", np.array([[120, 40, 9], [3, 50, 0], [7, 1, 1]], np.uint32)[order])
+    table = Popularity(tmp_path)
+    off = ["BSYNRYMUTXBXSQ", "ZZZZZZZZZZZZZZ", "RYYVLZVUVIJVGH", "AAAAAAAAAAAAAA"]
+    # no alias (empty, None, or the official key itself): exactly the official lookup
+    assert lookup_with_alias(table, off, ["", "", None, "AAAAAAAAAAAAAA"]).tolist() == table.lookup(off).tolist()
+    out = lookup_with_alias(table, off, ["RYYVLZVUVIJVGH", "AAAAAAAAAAAAAA", "", "ZZZZZZZZZZZZZZ"])
+    assert out.tolist() == [[120, 50, 9], [7, 1, 1], [3, 50, 0], [7, 1, 1]]     # element-wise max; a missing alias adds nothing
+    assert standard_key14("CC(=O)Oc1ccccc1C(=O)O") == "BSYNRYMUTXBXSQ"         # aspirin
+    assert standard_key14("not a smiles") == "" and standard_key14(None) == ""

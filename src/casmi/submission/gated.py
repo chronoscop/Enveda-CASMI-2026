@@ -128,6 +128,9 @@ def run_gated(high_bundle=None, low_bundle=None, data_dir=None, out_dir="/kaggle
         s_star = pd.read_csv(out / "s_star" / "s_star.csv", dtype={"molecule_id": str})
         if smoke:   # exercise both branches on the placeholder, whatever s*
             high_ids, low_ids = ids[:smoke // 2], ids[smoke // 2:smoke]
+            alias = common.get("popularity_alias")
+            if alias:   # POPKEY: a branch does not know it is a smoke run; each one asserts that the alias is active
+                common["popularity_alias"] = {**({"dir": str(alias)} if isinstance(alias, (str, Path)) else dict(alias)), "assert_active": True}
         else:
             high_set = set(s_star.molecule_id[s_star.s_star.astype(np.float64) >= threshold])   # NaN (no library hit) -> low, as in the CV
             high_ids, low_ids = [m for m in ids if m in high_set], [m for m in ids if m not in high_set]

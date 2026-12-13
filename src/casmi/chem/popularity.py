@@ -65,3 +65,80 @@ class Popularity:
         if self.split is not None:
             out[hit, 3:] = np.asarray(self.split[pos[hit]])
         return out
+
+
+def standard_key14(smiles):
+    """RDKit standard InChIKey14 of a SMILES as written ('' when it does not parse): the key PubChem files the structure under, which
+    differs from our official key (the canonical tautomer's) for tautomer-sensitive structures (POPKEY, 2026-11-28)."""
+    from rdkit import Chem, RDLogger
+    RDLogger.DisableLog("rdApp.*")
+    if not isinstance(smiles, str) or not smiles:
+        return ""
+    try:
+        mol = Chem.MolFromSmiles(smiles)
+        key = Chem.MolToInchiKey(mol) if mol is not None else ""
+    except (ValueError, RuntimeError, TypeError):
+        return ""
+    return key[:14] if key else ""
+
+
+def _init_standard_key_worker():
+    from rdkit import RDLogger
+    RDLogger.DisableLog("rdApp.*")
+
+
+def standard_keys(smiles, workers=1, chunksize=256):
+    """standard_key14 of many SMILES, in `workers` spawned processes (one thread each) when workers > 1 and there are enough."""
+    smiles = list(smiles)
+    if int(workers or 1) <= 1 or len(smiles) < 4 * chunksize:
+        return [standard_key14(s) for s in smiles]
+    import concurrent.futures
+    import multiprocessing
+    from .structures import limit_child_threads
+    limit_child_threads()
+    with concurrent.futures.ProcessPoolExecutor(max_workers=int(workers), mp_context=multiprocessing.get_context("spawn"),
+                                                initializer=_init_standard_key_worker) as pool:
+        return list(pool.map(standard_key14, smiles, chunksize=chunksize))
+
+
+ALIAS_FILE = "popularity_alias.parquet"
+ALIAS_RULE = ("pool structures: the standard InChIKey14 (RDKit, the form as written) of the structure's COCONUT form, the representative "
+              "build_pool would choose without the training-label rows (its row filter; shortest output_smiles, then lexicographic); "
+              "training-only structures have none. PubChem candidates: the standard InChIKey14 of their own SMILES at run time. "
+              "Generated candidates: none.")
+
+
+def coconut_alias_table(structures, pool_keys, mass_range=(100.0, 1500.0), workers=1):
+    """(official_key, alias_key) of the pool structures whose COCONUT form's standard InChIKey14 is not their official key, sorted by
+    official key. structures: a structure table (chem/structures.build_structure_table; columns source, status, output_smiles,
+    official_key, formal_charge, n_fragments, exact_mass, ecfp, maccs); pool_keys: the pool's official keys. Never a spectral-library
+    form: training-only structures have no alias (POPKEY, 2026-11-28)."""
+    import pandas as pd
+    st = structures
+    ok = st.status.eq("ok") & st.ecfp.notna() & st.maccs.notna()
+    neutral = pd.to_numeric(st.formal_charge, errors="coerce").eq(0) & pd.to_numeric(st.n_fragments, errors="coerce").eq(1)
+    mass = pd.to_numeric(st.exact_mass, errors="coerce")
+    keep = ok & neutral & mass.between(float(mass_range[0]), float(mass_range[1])) & st.source.eq("coconut")
+    co = st.loc[keep, ["official_key", "output_smiles"]].copy()
+    co["_length"] = co.output_smiles.str.len()
+    co = co.sort_values(["official_key", "_length", "output_smiles"], kind="stable").drop_duplicates("official_key")
+    co = co[co.official_key.isin(set(pool_keys))]
+    co["alias_key"] = standard_keys(co.output_smiles.tolist(), workers)
+    co = co[(co.alias_key != "") & (co.alias_key != co.official_key)]
+    return co[["official_key", "alias_key"]].sort_values("official_key").reset_index(drop=True)
+
+
+def lookup_with_alias(table, official_keys, alias_keys):
+    """Counts of each structure as the element-wise maximum of the table's counts under its official key and under its alias key
+    (one alias per structure; '' or None or the official key itself = none). Off by default everywhere (train_m3.py
+    --popularity-alias): Popularity.lookup alone is the stored behaviour."""
+    official_keys = np.asarray(official_keys, dtype=object)
+    alias_keys = np.asarray(alias_keys, dtype=object)
+    if len(alias_keys) != len(official_keys):
+        raise ValueError("one alias key per official key")
+    out = table.lookup(official_keys)
+    has = np.array([isinstance(a, str) and a != "" for a in alias_keys], bool) if len(alias_keys) else np.zeros(0, bool)
+    has &= alias_keys != official_keys
+    if has.any():
+        out[has] = np.maximum(out[has], table.lookup(alias_keys[has]))
+    return out

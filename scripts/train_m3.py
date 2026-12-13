@@ -276,6 +276,23 @@ def gate_ranks(features, queries, used, weights_by_q, oof, has_answer, rounds, o
     return ranks
 
 
+def popularity_alias_keys(directory, pool, structures, gen_structures):
+    """POPKEY: one alias key per extended pool id (pool, then PubChem, then generated structures, ext_keys' order): alias_pool.parquet's
+    coco_key by pool_id and alias_pc.parquet's alias_key by pc_id, each checked against the run's official keys; generated rows ''."""
+    ap = pd.read_parquet(directory / "alias_pool.parquet", columns=["pool_id", "official_key", "coco_key"]).sort_values("pool_id")
+    if len(ap) != len(pool) or not np.array_equal(ap.official_key.to_numpy(dtype=object), pool.official_key.to_numpy(dtype=object)):
+        raise SystemExit(f"--popularity-alias: {directory}/alias_pool.parquet is not this run's pool")
+    parts = [ap.coco_key.fillna("").to_numpy(dtype=object)]
+    if structures is not None:
+        pc = pd.read_parquet(directory / "alias_pc.parquet", columns=["pc_id", "official_key", "alias_key"]).sort_values("pc_id")
+        if len(pc) != len(structures) or not np.array_equal(pc.official_key.to_numpy(dtype=object), structures.official_key.to_numpy(dtype=object)):
+            raise SystemExit(f"--popularity-alias: {directory}/alias_pc.parquet is not this run's PubChem structures")
+        parts.append(pc.alias_key.fillna("").to_numpy(dtype=object))
+    if gen_structures is not None:
+        parts.append(np.full(len(gen_structures), "", dtype=object))
+    return np.concatenate(parts)
+
+
 def family_features_from_run(features, queries, fam_run, gen_run, pool_key, pc_key, gen_key, log):
     """FAMILY_FEATURES from a generation run made with --count-known (same arguments as the --generated run): per row, the
     distinct parents of its base query's generator that yield its official key (generated rows: candidates.parquet,
@@ -358,6 +375,11 @@ def main():
     parser.add_argument("--popularity", help="PubChem popularity artifact (scripts/build_popularity.py): adds POPULARITY_FEATURES")
     parser.add_argument("--popularity-split", help="split table on the same keys (scripts/build_popularity_split.py): pop_sid gives "
                         "way to POPULARITY_SPLIT_FEATURES (distinct depositing sources by kind, spectral sources excluded)")
+    parser.add_argument("--popularity-alias", help="POPKEY (off by default): a directory with alias_pool.parquet and alias_pc.parquet "
+                        "(scripts/probes/popkey/alias_keys.py): each candidate's counts become the element-wise max of its official key's "
+                        "and its alias key's (the table is keyed by PubChem's standard InChIKey14, the official key is the canonical "
+                        "tautomer's): pool rows the COCONUT form's standard key (training-only structures none), PubChem rows the record's "
+                        "own key, generated rows none. Needs this checkout's src on the path (casmi.chem.popularity.lookup_with_alias)")
     parser.add_argument("--fragments", help="substructure explainability run (scripts/fragment_cv.py): adds FRAGMENT_FEATURES")
     parser.add_argument("--source-features", action="store_true", help="adds SOURCE_FEATURES: forward / fragment scores relative to the "
                         "best known (pool, PubChem) candidate and among candidates without library spectra, sibling products "
@@ -452,6 +474,8 @@ def main():
     used += [f for f in all_forward if f not in dropped]
     if args.popularity_split and not args.popularity:
         raise SystemExit("--popularity-split needs --popularity")
+    if args.popularity_alias and not args.popularity:
+        raise SystemExit("--popularity-alias needs --popularity")
     if args.popularity:
         names = POPULARITY_FEATURES if not args.popularity_split else \
             [f for f in POPULARITY_FEATURES if f != "pop_sid"] + POPULARITY_SPLIT_FEATURES
@@ -712,7 +736,15 @@ def main():
                                   + ([structures.official_key.to_numpy(dtype=object)] if pc_run is not None else [])
                                   + ([gen_structures.official_key.to_numpy(dtype=object)] if gen_run is not None else []))
         ids, inverse = np.unique(features.pool_id.to_numpy(np.int64), return_inverse=True)
-        counts = Popularity(args.popularity, args.popularity_split).lookup(ext_keys[ids])[inverse]
+        if not args.popularity_alias:
+            counts = Popularity(args.popularity, args.popularity_split).lookup(ext_keys[ids])[inverse]
+        else:   # POPKEY (2026-11-28): the element-wise max of the official key's and the alias key's counts
+            from casmi.chem.popularity import lookup_with_alias
+            alias = popularity_alias_keys(Path(args.popularity_alias), pool, structures if pc_run is not None else None,
+                                          gen_structures if gen_run is not None else None)
+            counts = lookup_with_alias(Popularity(args.popularity, args.popularity_split), ext_keys[ids], alias[ids])[inverse]
+            log(f"Popularity alias ({Path(args.popularity_alias).name}): structures with an alias key {(alias != '').mean():.4f}")
+            alias = None
         if gen_run is not None:
             # A C_gen twin stands for a class-3 molecule, which is not in PubChem: in the twin, the structures of the answer's
             # component must not carry PubChem counts. Before 2026-10-12 they did, and the answer was often the only popular
@@ -1093,6 +1125,7 @@ def main():
                                                          **({"run4": forward_runs[3]} if len(forward_runs) > 3 else {})}
                                                         if forward_runs else None),
                                             "popularity": args.popularity, "popularity_split": args.popularity_split,
+                                            **({"popularity_alias": args.popularity_alias} if args.popularity_alias else {}),
                                             "ion_prior": args.ion_prior, "ion_adducts": bool(args.ion_adducts),
                                             "fragments": args.fragments, "reference": args.reference,
                                             "reference_predict": args.reference_predict, "match_features": bool(args.match_features), "x3": bool(args.x3), "ref_mismatch": args.ref_mismatch, "seed": args.seed,

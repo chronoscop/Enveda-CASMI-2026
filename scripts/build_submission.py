@@ -50,6 +50,11 @@ def main():
     parser.add_argument("--popularity-dataset", help="Kaggle dataset with the PubChem popularity table (bundles with a popularity block)")
     parser.add_argument("--popularity-split-dataset", help="Kaggle dataset with the popularity split table (bundles with a "
                         "popularity_split block; export_popularity_dataset.py --split-table)")
+    parser.add_argument("--popularity-alias-dataset", help="POPKEY (off by default): Kaggle dataset with the popularity alias table "
+                        "(scripts/export_popularity_alias.py); the run then takes the max of each candidate's official-key and alias-key "
+                        "counts (casmi.submission.v3.run(popularity_alias=...)). Needs --popularity-alias-dir")
+    parser.add_argument("--popularity-alias-dir", help="the local folder of that dataset: its manifest key and the table's SHA256 go into "
+                        "the notebook, which checks them")
     parser.add_argument("--accelerator", default="none", choices=["none", "NvidiaTeslaT4"],
                         help="Kaggle machine shape; T4 runs M2 and the forward models on the GPU")
     parser.add_argument("--probe", help="leaderboard probe (an experiment, never a final submission; "
@@ -64,6 +69,15 @@ def main():
     args = parser.parse_args()
     if args.gated_low and args.probe:
         parser.error("--gated-low and --probe are separate notebooks")
+    alias = ""   # the run's extra argument (none without --popularity-alias-dataset: the notebook is the one built before POPKEY)
+    if bool(args.popularity_alias_dataset) != bool(args.popularity_alias_dir):
+        parser.error("--popularity-alias-dataset and --popularity-alias-dir go together")
+    if args.popularity_alias_dir:
+        manifest = json.loads((Path(args.popularity_alias_dir) / "manifest.json").read_text(encoding="utf-8"))
+        table = Path(args.popularity_alias_dir) / manifest["file"]
+        if manifest.get("kind") != "popularity_alias" or hashlib.sha256(table.read_bytes()).hexdigest() != manifest["sha256"]:
+            parser.error(f"{args.popularity_alias_dir} is not a finished popularity alias folder (kind / SHA256)")
+        alias = f", popularity_alias={{'key': {manifest['key']!r}, 'sha256': {manifest['sha256']!r}}}"
     package = ROOT / "src" / "casmi"
     sources = {str(p.relative_to(package)).replace("\\", "/"): p.read_text(encoding="utf-8")
                for p in sorted(package.rglob("*.py"))}
@@ -103,11 +117,11 @@ def main():
         """),
         code_cell(f"""
         from casmi.submission.gated import run_gated
-        SUMMARY = run_gated(high_slug={_slug(args.bundle)!r}, low_slug={_slug(args.gated_low)!r}, data_dir=DATA_DIR, threshold={args.gate!r})
+        SUMMARY = run_gated(high_slug={_slug(args.bundle)!r}, low_slug={_slug(args.gated_low)!r}, data_dir=DATA_DIR, threshold={args.gate!r}{alias})
         SUMMARY
         """) if args.gated_low else code_cell(f"""
         from casmi.submission.v3 import run
-        SUMMARY = run(BUNDLE_DIR, DATA_DIR{", probe=" + repr(json.loads(args.probe)) if args.probe else ""})
+        SUMMARY = run(BUNDLE_DIR, DATA_DIR{", probe=" + repr(json.loads(args.probe)) if args.probe else ""}{alias})
         SUMMARY
         """),
     ]
@@ -142,6 +156,8 @@ def main():
             if not args.popularity_split_dataset:
                 raise SystemExit("The bundle uses the popularity split table: pass --popularity-split-dataset <owner>/<slug>")
             datasets.append(args.popularity_split_dataset)
+        if args.popularity_alias_dataset:
+            datasets.append(args.popularity_alias_dataset)
         owner = bundle_id.split("/")[0]
         slug = "-".join(args.kernel_title.lower().split())
         metadata = {"id": f"{owner}/{slug}", "title": args.kernel_title, "code_file": out.name, "language": "python",

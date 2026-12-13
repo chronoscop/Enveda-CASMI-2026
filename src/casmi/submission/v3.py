@@ -45,6 +45,7 @@ from ..retrieval.entropy import SearchParams, search_view
 from ..retrieval.fusion import Dispatch, ScoreParams
 from ..retrieval.m1 import M1Ranker
 from ..retrieval.rank import Ranker, neutral_mass
+from .gl_arm import GATE_PREFIX, GL_BLOCK, GLArm, GLGate, apply_gl_arm, gl_switch
 
 BUNDLE_MARKER = "casmi_bundle.json"
 FALLBACK_SMILES = "C"
@@ -168,15 +169,185 @@ def find_popularity_split(split_config, popularity_directory):
     raise FileNotFoundError(f"No popularity split table with key {key} (looked in {[str(c) for c in candidates]})")
 
 
-def _popularity_counts(config, popularity_dir, candidates, keys):
+def _popularity_counts(config, popularity_dir, candidates, keys, alias=None, with_official=False):
     """[len(candidates), 3] PubChem counts of each candidate row's structure (keys: official key per extended pool id), with
-    the split table's counts appended ([len(candidates), 11]) when the bundle uses POPULARITY_SPLIT_FEATURES."""
+    the split table's counts appended ([len(candidates), 11]) when the bundle uses POPULARITY_SPLIT_FEATURES. alias (POPKEY, off
+    by default): one alias key per extended pool id (popularity_alias_keys); the counts are then the element-wise max of the
+    official key's and the alias key's (casmi.chem.popularity.lookup_with_alias; an alias '' or equal to the official key adds
+    nothing). with_official (with alias): also return the official-key counts, from the same table load: (counts, official)."""
     from ..chem.popularity import Popularity
     directory = find_popularity(config["popularity"], popularity_dir)
     split = find_popularity_split(config["popularity_split"], directory) if "popularity_split" in config else None
     table = Popularity(directory, split)
     ids, inverse = np.unique(candidates.pool_id.to_numpy(np.int64), return_inverse=True)
-    return table.lookup(np.asarray(keys, dtype=object)[ids])[inverse]
+    if alias is None:
+        return table.lookup(np.asarray(keys, dtype=object)[ids])[inverse]
+    from ..chem.popularity import lookup_with_alias
+    counts = lookup_with_alias(table, np.asarray(keys, dtype=object)[ids], np.asarray(alias, dtype=object)[ids])[inverse]
+    if not with_official:
+        return counts
+    return counts, table.lookup(np.asarray(keys, dtype=object)[ids])[inverse]
+
+
+POPULARITY_ALIAS_KIND = "popularity_alias"
+
+
+def find_popularity_alias(spec):
+    """The popularity alias table a run asks for (scripts/export_popularity_alias.py; POPKEY, 2026-11-28): spec = its folder, or
+    {"key": manifest key, "sha256": the table's SHA256, "dir": optional folder} (the notebook's record; without "dir" the attached
+    Kaggle dataset whose manifest has the key). The table's SHA256 must equal its manifest's and, when given, the spec's.
+    Returns (folder, manifest)."""
+    from ..chem.pubchem_blocks import file_sha256
+    from ..chem.popularity import ALIAS_FILE
+    spec = {"dir": str(spec)} if isinstance(spec, (str, Path)) else dict(spec)
+    if spec.get("dir"):
+        candidates = [Path(spec["dir"])]
+    else:
+        kaggle = Path("/kaggle/input")
+        candidates = sorted({p.parent for p in kaggle.rglob(ALIAS_FILE)}) if kaggle.is_dir() else []
+    for directory in candidates:
+        manifest_path = directory / "manifest.json"
+        if not manifest_path.is_file() or not (directory / ALIAS_FILE).is_file():
+            continue
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if manifest.get("kind") != POPULARITY_ALIAS_KIND or (spec.get("key") is not None and manifest.get("key") != spec["key"]):
+            continue
+        digest = file_sha256(directory / ALIAS_FILE)
+        if digest != manifest.get("sha256") or (spec.get("sha256") and digest != spec["sha256"]):
+            raise AssertionError(f"{directory / ALIAS_FILE}: SHA256 {digest} differs from the record "
+                                 f"(manifest {manifest.get('sha256')}, run {spec.get('sha256')})")
+        return directory, manifest
+    raise FileNotFoundError(f"No popularity alias table {spec} (looked in {[str(c) for c in candidates]})")
+
+
+def load_popularity_alias(alias_dir, manifest, pool):
+    """The pool part of the alias keys, checked at load time (hard assertions; a Kaggle smoke exposes them): the table has the
+    manifest's row count, unique official keys and no alias equal to its key; it is joined to the bundle's pool by official key (never
+    by pool id: final B's pool has 208 more rows, inserted in mass order) and every key of the table must be in this pool, so the hit
+    count equals the manifest's. Returns (alias key per pool row, '' = none; record)."""
+    from ..chem.popularity import ALIAS_FILE
+    table = pd.read_parquet(Path(alias_dir) / ALIAS_FILE, columns=["official_key", "alias_key"])
+    if len(table) != int(manifest["rows"]) or table.official_key.duplicated().any():
+        raise AssertionError(f"popularity alias table: {len(table):,} rows (manifest {manifest['rows']:,}) or duplicate keys")
+    if (table.alias_key.fillna("") == "").any() or (table.alias_key == table.official_key).any():
+        raise AssertionError("popularity alias table: empty aliases or aliases equal to their official key")
+    pool_keys = pool.official_key.to_numpy(dtype=object)
+    alias = table.set_index("official_key").alias_key.reindex(pool_keys).fillna("").to_numpy(dtype=object)
+    hits = int((alias != "").sum())
+    if hits != len(table):
+        raise AssertionError(f"popularity alias table: {len(table) - hits:,} of its {len(table):,} keys are not in the bundle's pool")
+    return alias, {"pool_aliases": hits}
+
+
+def popularity_alias_keys(pool_alias, pool, extra, candidates, workers=1):
+    """One alias key per extended pool id (the pool, then each table of extra: the PubChem structures, the generated structures):
+    pool structures from the loaded alias table (load_popularity_alias), the PubChem structures the RDKit standard InChIKey14 of their
+    output_smiles, computed here for the structures the candidate rows use (POPKEY: equal to PubChem's own InChIKey14 for 99.9995% of
+    the CV's PubChem structures; '' when RDKit fails = no alias), generated structures none. Returns (alias keys, record: the PubChem
+    structures and candidate rows whose alias differs from their official key)."""
+    from ..chem.popularity import standard_keys
+    parts = [np.asarray(pool_alias, dtype=object)]
+    record = {}
+    starts = np.cumsum([0, len(pool)] + [len(e) for e in extra])
+    rows = candidates.pool_id.to_numpy(np.int64)
+    ids = np.unique(rows)
+    for j, e in enumerate(extra):
+        alias = np.full(len(e), "", dtype=object)
+        if j == 0:   # the PubChem channel's structures (add_pubchem: extra = [PubChem structures, generated structures])
+            local = ids[(ids >= starts[1]) & (ids < starts[2])] - starts[1]
+            t = time.monotonic()
+            alias[local] = np.asarray(standard_keys(e.output_smiles.to_numpy(dtype=object)[local].tolist(), workers), dtype=object)
+            differs = (alias != "") & (alias != e.official_key.to_numpy(dtype=object))
+            in_pc = (rows >= starts[1]) & (rows < starts[2])
+            record.update(pubchem_structures=int(len(local)), pubchem_key_seconds=round(time.monotonic() - t, 1),
+                          pubchem_structures_alias_differs=int(differs[local].sum()),
+                          pubchem_rows_alias_differs=int(differs[rows[in_pc] - starts[1]].sum()))
+        parts.append(alias)
+    alias = np.concatenate(parts)
+    record["pool_rows_with_alias"] = int((alias[rows[rows < starts[1]]] != "").sum())
+    return alias, record
+
+
+ALIAS_ACTIVITY = ("pool_rows_with_alias", "pubchem_rows_alias_differs", "rows_raised")   # the smoke assertion (registration 6.8 M1)
+
+
+def feature_columns(n_columns):
+    """The count columns the popularity features read (casmi.ranker.features.add_popularity_features): with the split table n_syn, n_pmid
+    and the kept depositor kinds (SPLIT_KEPT), without it n_sid, n_syn, n_pmid."""
+    from ..chem.popularity import SPLIT_COLUMNS, SPLIT_KEPT
+    return [1, 2] + [3 + SPLIT_COLUMNS.index(k) for k in SPLIT_KEPT] if n_columns > 3 else [0, 1, 2]
+
+
+def _alias_counts(config, popularity_dir, candidates, ext_keys, pool_alias, pool, extra, workers, info, strict, with_rows):
+    """POPKEY's popularity stage: (counts with the alias, official-key counts, per-row columns for the candidate dump or None). The
+    batch part (the PubChem structures' RDKit keys and the lookups) falls back to the official-key counts on any error, printed and
+    recorded in info, so a scoring rerun never fails on it; with strict (a smoke run) the error is raised instead, and the three
+    activity numbers (ALIAS_ACTIVITY: the batch's pool candidate rows with an alias, its PubChem rows whose alias differs from their
+    official key, candidate rows whose counts the alias raised) must all be > 0 (pool_aliases, the table's hits in the pool, is printed)."""
+    try:
+        alias, record = popularity_alias_keys(pool_alias, pool, extra, candidates, workers)
+        counts, official = _popularity_counts(config, popularity_dir, candidates, ext_keys, alias=alias, with_official=True)
+        raised = (counts != official).any(axis=1)
+        raised_features = (counts[:, feature_columns(counts.shape[1])] != official[:, feature_columns(official.shape[1])]).any(axis=1)
+        ids = candidates.pool_id.to_numpy(np.int64)
+        starts = np.cumsum([0, len(pool)] + [len(e) for e in extra])
+        source = np.searchsorted(starts, ids, side="right") - 1     # 0 = pool, 1 = PubChem, 2 = generated
+        info.update(record, rows_raised=int(raised.sum()), rows_raised_features=int(raised_features.sum()),
+                    rows_raised_pool=int(raised[source == 0].sum()), rows_raised_pubchem=int(raised[source == 1].sum()), rows=int(len(candidates)))
+        print("Popularity alias: " + json.dumps({k: info.get(k) for k in ALIAS_ACTIVITY + (
+            "pool_aliases", "rows_raised_features", "rows_raised_pool", "rows_raised_pubchem", "pubchem_structures", "pubchem_key_seconds", "rows")}),
+            flush=True)
+        if strict:   # (a run without the PubChem channel has no PubChem rows to count)
+            zero = [k for k in ALIAS_ACTIVITY if not info.get(k) and (extra or k != "pubchem_rows_alias_differs")]
+            if zero:
+                raise AssertionError(f"smoke run: the popularity alias is not active ({zero} = 0)")
+        rows = None
+        if with_rows:
+            from ..chem.popularity import COLUMNS, SPLIT_COLUMNS
+            names = list(COLUMNS) + list(SPLIT_COLUMNS)
+            rows = {"alias_key": alias[candidates.pool_id.to_numpy(np.int64)]}
+            rows.update({f"popularity_{n}": counts[:, j] for j, n in enumerate(names[:counts.shape[1]])})
+            rows.update({f"official_{n}": official[:, j] for j, n in enumerate(names[:official.shape[1]])})
+        return counts, official, rows
+    except Exception as error:   # the batch part only: the load-time checks ran before (load_popularity_alias)
+        if strict:
+            raise
+        print(f"Popularity alias: {error!r}; this run falls back to the official-key counts", flush=True)
+        info["error"] = repr(error)
+        return _popularity_counts(config, popularity_dir, candidates, ext_keys), None, None
+
+
+def alias_scoring(score_lists, popularity, popularity_official, shift, dump, arms, info=None, strict=False):
+    """POPKEY scoring (registration 6.9 (b)). score_lists(popularity, dump, shift, popularity_official=None, dump_official=None)
+    -> (lists, feature table) is one m3_orders call over the batch's candidate rows. With the official-key counts
+    (popularity_official) and the bundle's source shift (or the research arms), that call scores one feature table twice, first with
+    its popularity columns from the official-key counts: the source shift's estimate (pi-hat, o_gen) reads that score alone and the
+    alias table gets the same offsets (m3_orders, SourceShift.fixed); the alias reaches the popularity features only. Deployment and
+    the research arms take this same path; the arms also keep the official-key table's dump. Without a source shift and without the
+    arms, or without the official-key counts (the option off, or the counts' own fallback), it is one pass, as before. Any error in
+    the two-table pass falls back to the official-key counts in one pass (the production path), printed and recorded in
+    info["scoring_error"]; with strict (a smoke run) or the arms (research) the error is raised.
+    Returns (lists, feature table, (feature table, dump) of the official-key table for the arms, or None)."""
+    if popularity_official is None or (shift is None and not arms):
+        lists, features = score_lists(popularity, dump, shift)
+        return lists, features, None
+    dump_official = {} if arms else None
+    try:
+        lists, features = score_lists(popularity, dump, shift, popularity_official, dump_official)
+    except Exception as error:
+        if strict or arms:
+            raise
+        print(f"Popularity alias: the two-table pass failed ({error!r}); this run falls back to the official-key counts in one pass",
+              flush=True)
+        if info is not None:
+            info["scoring_error"] = repr(error)
+        if shift is not None:
+            shift.fixed = shift.info = None
+        if dump is not None:
+            dump.clear()
+        lists, features = score_lists(popularity_official, dump, shift)
+        return lists, features, None
+    return lists, features, ((features, dump_official) if arms else None)
 
 
 def m2_logits(bundle, m2_config, test, curated):
@@ -328,6 +499,34 @@ def validate_submission(submission, test, top_k=25):
     return {"rows": int(len(submission)), "mean_guesses": round(float(counts.mean()), 2)}
 
 
+def batch_s_star(queries):
+    """s* of every molecule of a method-m3 batch in its order: the M1 library best similarity (m3_tables' s_star). The query-gated
+    submission's quantity (the pre-pass s_star.csv of gated.run_gated; the diagnostics' top1_library_sim) and the S_g gate's
+    (gl_arm.GLGate)."""
+    return queries.s_star.to_numpy(np.float64)
+
+
+def list_text(final, smiles, top_k):
+    """A molecule's submission cell: the SMILES of its first top_k candidates joined by ';' (FALLBACK_SMILES for an empty list)."""
+    top = np.asarray(final[:top_k], dtype=np.int64)
+    return ";".join(smiles[top]) if len(top) else FALLBACK_SMILES
+
+
+def write_gate_files(out_dir, submission, gate, smiles, top_k, prefix=GATE_PREFIX):
+    """A strict run's records of the S_g gate (gl_arm.GLGate, applied): out_dir/<prefix>.csv (molecule_id, s_star, arm) and each arm's
+    lists in the submission's format, <prefix>_arm_<arm>.csv: the submission's rows and order, each ranked molecule's cell from that
+    arm's list (list_text, as the submission's), the other rows (smoke fallbacks) as in the submission. Returns the file names."""
+    out_dir = Path(out_dir)
+    names = [f"{prefix}.csv"]
+    gate.frame().to_csv(out_dir / names[0], index=False)
+    for arm, lists in gate.arms.items():
+        cells = {m: list_text(final, smiles, top_k) for m, final in zip(gate.molecule_ids, lists)}
+        names.append(f"{prefix}_arm_{arm}.csv")
+        submission.assign(smiles=[cells.get(m, s) for m, s in zip(submission.molecule_id, submission.smiles)]) \
+            .to_csv(out_dir / names[-1], index=False)
+    return names
+
+
 def probe_value(probe, ranked, ranked_keys, config, popularity_dir=None, tbx_info=None):
     """The aggregate statistic of a leaderboard probe over the whole test (2026-10-17; an
     experiment, never a final submission): "class1_share" = share of molecules whose best library
@@ -369,7 +568,7 @@ def probe_value(probe, ranked, ranked_keys, config, popularity_dir=None, tbx_inf
 CANDIDATE_DUMP = "candidate_dump"   # out_dir subfolder of run(dump_candidates=True)
 
 
-def write_candidate_dump(folder, features, dump, keys, smiles, molecule_ids, queries, config, bundle, pc_diagnostics=None):
+def write_candidate_dump(folder, features, dump, keys, smiles, molecule_ids, queries, config, bundle, pc_diagnostics=None, extra_columns=None):
     """The candidate dump of a method-m3 run (run(dump_candidates=True); research only, the submission never reads it): folder/
     candidates.parquet, one row per candidate row the rankers scored (m3_orders' feature table: qidx = query position, pool_id =
     extended id), with molecule_id, source (0 = pool, 1 = PubChem, 2 = generated: the table's pubchem / generated flags), official_key
@@ -405,6 +604,8 @@ def write_candidate_dump(folder, features, dump, keys, smiles, molecule_ids, que
         frame["pre_tbx"] = np.asarray(dump["pre_tbx"], np.float64)
     frame["final"] = np.asarray(dump["final"], np.float64)
     frame["rank"] = rank
+    for name, values in (extra_columns or {}).items():   # POPKEY: each row's alias key and counts (aligned with the feature table)
+        frame[name] = np.asarray(values)
     frame.to_parquet(folder / "candidates.parquet", index=False)
     q = queries.sort_values("qidx").reset_index(drop=True)
     counts = pd.crosstab(pd.Series(qidx, name="qidx"), pd.Series(source, name="source")).reindex(index=q.qidx, columns=[0, 1, 2], fill_value=0)
@@ -455,7 +656,8 @@ def extra_library(bundle, config):
 
 def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tmp/casmi_work", top_k=25,
         threads=None, mask_test_structures=False, mask_test_pool=False, pubchem_dir=None, popularity_dir=None, probe=None, smoke=None,
-        molecules=None, s_star_only=False, dump_candidates=False, source_shift=True):
+        molecules=None, s_star_only=False, dump_candidates=False, source_shift=True, popularity_alias=None, popularity_arms=False,
+        gl_arms=False):
     """smoke: rank only the first N molecules (sorted ids), the others get FALLBACK_SMILES; None = SMOKE_MOLECULES when this is a
     Kaggle run on the placeholder test (sha256), else 0 (local dry runs always run in full unless asked). molecules: rank only
     these molecule ids (the query-gated submission's branches, casmi.submission.gated; overrides smoke). s_star_only: stop after
@@ -463,8 +665,43 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     only, off by default): method m3 also writes every candidate row's ranker scores to out_dir/candidate_dump (write_candidate_dump);
     the submission files are the same either way. source_shift: with a bundle that has a "source_shift" block (the adaptive offset of
     generated candidates, ranker/source_shift.py), apply it to the molecules this run ranks, all of them as one batch (in the gated
-    submission: the low branch's molecules); False ignores the block (checks only)."""
+    submission: the low branch's molecules); False ignores the block (checks only). popularity_alias (POPKEY, 2026-11-28; None, the
+    default, changes nothing): a popularity alias table (find_popularity_alias: its folder or the notebook's {"key", "sha256"} record;
+    "assert_active": true asks for the smoke assertion below in a run that does not know it is a smoke, a gated branch); every
+    candidate's PubChem counts become the element-wise max of its official key's and its alias key's. Load-time checks are hard
+    (SHA256, rows, every key in the bundle's pool: load_popularity_alias); the batch's alias computation falls back to the official-key
+    counts on any error (printed), except in a smoke run, which also asserts that the pool rows with an alias, the batch's PubChem
+    rows whose alias differs from their official key and the candidate rows whose counts the alias raised are all > 0. With the
+    bundle's source shift, the batch's estimate (pi-hat, o_gen) comes from the official-key counts (registration 6.9 (b),
+    alias_scoring): the same feature table is scored once more with its popularity columns from those counts for the estimate, and
+    the alias table gets the same offsets, so the alias reaches the popularity features only (an error there falls back to the
+    official-key counts in one pass, printed; a smoke run raises it). A bundle without a source shift scores once. With
+    dump_candidates the dump gets each row's alias key and counts. popularity_arms (research only, needs popularity_alias and
+    dump_candidates): the official-key table of the same candidate rows is written to out_dir/candidate_dump_alias_off; the
+    submission files are the alias run's.
+    GNN-long step 2, S_g (bundle block "gnnlong", casmi.submission.gl_arm; a bundle without the block, or with "enabled": false, runs
+    exactly as before): after the A path ranked the batch, the S arm scores every candidate row with the block's forward slot (the
+    GNN-long final), replaces the six gfwd_* columns of a copy of the A path's feature table with them and ranks with the four S ranker
+    groups (.25 x their within-query z-scores, model C's M2 family in the same groups, the same veto, prior and order); the source
+    shift's record of the A path is applied unchanged (SourceShift.fixed), never re-estimated. Then the class-1 gate (the block's key
+    gl_arm.GL_GATE_KEY = t, required): each molecule's whole list is the A' arm's (the A path's) when its s* >= t, else the S arm's (s*
+    missing included); s* = batch_s_star (the diagnostics' top1_library_sim). Any exception in the S arm or the gate keeps the A path's
+    lists for the whole batch (printed, recorded in the manifest's "gnnlong"), except in a strict run (a smoke run, gl_arms), which
+    raises. A strict run also asserts the S arm active (it is computed even when every molecule is gated) and writes out_dir/gl_gate.csv
+    (molecule_id, s_star, arm) and each arm's lists in the submission's format (gl_gate_arm_a_prime.csv, gl_gate_arm_s.csv). gl_arms
+    (research only, needs the switched-on block and dump_candidates): candidate_dump is the S arm's dump (each row's GNN-long ll and
+    cosine in gfwdl_ll / gfwdl_cos), candidate_dump_gl_off the A path's dump of the same candidate rows; the submission files are the
+    gated lists.
+    S_g5 / S_g6 (2026-12-07, runs/probes/deploy5/design.md): the block's "forwards" list holds several forward slots (each replaces or
+    adds one forward-feature block; gl_arm.forward_slots), scored one after the other on the same candidate rows and checked against
+    the A path's scores of their reference family (forward / forward2 / forward3); the dump's raw columns are gfwdl_ll / gfwdl_cos for
+    the gfwd slot and <prefix>l_ll / <prefix>l_cos for the others. With gl_arms and a research "ref" block, the reference groups rank
+    the same S table: gl_gate_arm_ref.csv and candidate_dump_gl_ref."""
     import numba
+    if popularity_arms and not (popularity_alias and dump_candidates):
+        raise ValueError("popularity_arms needs popularity_alias and dump_candidates")
+    if gl_arms and not dump_candidates:
+        raise ValueError("gl_arms needs dump_candidates")
     timings, started = {}, time.monotonic()
     out_dir, work = Path(out_dir), Path(work_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -479,6 +716,16 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
         raise ValueError(f"Unknown method {method}")
     params = SearchParams(**config["search_params"])
     print(f"Bundle {bundle} ({method}); data {data}; numba threads {numba.get_num_threads()}", flush=True)
+    alias_dir = alias_info = pool_alias = None
+    alias_assert = False
+    if popularity_alias:   # POPKEY: found and checked before anything heavy runs
+        if "popularity" not in config:
+            raise ValueError("popularity_alias needs a bundle with PubChem popularity features")
+        alias_dir, alias_manifest = find_popularity_alias(popularity_alias)
+        alias_assert = isinstance(popularity_alias, dict) and bool(popularity_alias.get("assert_active"))
+        alias_info = {"key": alias_manifest.get("key"), "sha256": alias_manifest.get("sha256"), "dir": str(alias_dir),
+                      "arms": bool(popularity_arms)}
+        print(f"Popularity alias table {alias_dir} (key {alias_info['key']}, sha256 {str(alias_info['sha256'])[:12]}...)", flush=True)
 
     t = time.monotonic()
     labels = pd.read_parquet(bundle / "label_keys.parquet")
@@ -492,6 +739,10 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
 
     t = time.monotonic()
     pool = pd.read_parquet(bundle / "pool.parquet")
+    if alias_dir is not None:   # POPKEY load-time checks (hard): the table's rows and keys, every key in this bundle's pool
+        pool_alias, record = load_popularity_alias(alias_dir, alias_manifest, pool)
+        alias_info.update(record)
+        print(f"Popularity alias: {record['pool_aliases']:,} pool structures with an alias (joined by official key)", flush=True)
     ranker = Ranker(pool, library, view, params.tolerance_da, window_ppm=float(config["window_ppm"]))
     test = pd.read_parquet(data / "test.parquet")
     all_ids = sorted(set(test.molecule_id.astype(str)))
@@ -506,6 +757,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
         test = test[test.molecule_id.astype(str).isin(set(all_ids[:smoke]))].reset_index(drop=True)
         print(f"Smoke run: {test.molecule_id.nunique()} of {len(all_ids)} molecules through every stage, the others get the fallback",
               flush=True)
+    alias_assert = alias_assert or bool(smoke)   # POPKEY: a smoke run asserts that the alias is active (see the popularity stage)
     spectra, hashes, removed, curated = _test_bundles(test, params)
     keep, masked, hidden = None, 0, set()
     if mask_test_structures or mask_test_pool:  # dry runs only: hide the placeholder's own structures
@@ -547,6 +799,8 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     c_info = None   # model C's summary (m2c bundles)
     shift_info = None   # the source shift's record of the batch (bundles with a source_shift block)
     tbx_info = None     # the TBx step's record of the batch (bundles with a tbx_em block)
+    gl_info = None      # the S arm's record (m3 bundles; set in the m3 block)
+    gl_gate = None      # the S_g class-1 gate of the batch (a switched-on gnnlong block)
     if method == "m3":
         import lightgbm as lgb
         from ..ranker.inference import (add_pubchem, bundle_spectra, forward_candidate_scores, m3_orders, m3_tables, pubchem_inputs,
@@ -577,6 +831,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
             c_info = {"groups": list(c_config["groups"]), "precision": c_precision}
             timings["c_logits_seconds"] = round(time.monotonic() - t_c, 1)
         dump = {} if dump_candidates else None   # the candidate dump (write_candidate_dump): m3_orders fills it
+        arm_off = None   # popularity_arms: (feature table, dump) of the official-key arm
         shift, shift_block = None, config.get("source_shift")
         if shift_block and shift_block.get("formula") == "none":
             print("Source shift: the bundle's formula is none (no offset)", flush=True)
@@ -629,6 +884,26 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                 alt_groups = tuple(alt_groups) + c_nets
             print(f"Ranker groups: {len(trees)} tree + {len(nets['groups'])} network, weights {booster['weights']}"
                   + (f", model C's M2 family in groups {list(alt_groups)}" if c_config is not None else ""), flush=True)
+        gl_arm, gl_strict, gl_dump_spec = None, bool(smoke) or gl_arms, None
+        if gl_switch(config):   # GNN-long step 2, S_g (casmi.submission.gl_arm): loaded and checked before the heavy stages
+            gl_info = {"enabled": True, "active": False, "strict": gl_strict, "arms": bool(gl_arms)}
+            try:
+                t_gl = time.monotonic()
+                gl_arm = GLArm(bundle, config, compute_device(), alt_groups if c_config is not None else (), load_ref=bool(gl_arms))
+                timings["gl_load_seconds"] = round(time.monotonic() - t_gl, 1)
+                gl_info.update(gl_arm.summary())
+                print("gnnlong S arm: " + json.dumps(gl_arm.summary()), flush=True)
+            except Exception as error:
+                if gl_strict:
+                    raise
+                print(f"gnnlong S arm: loading failed ({error!r}); this run keeps the A path (A')", flush=True)
+                gl_info["fallback"] = repr(error)
+                gl_arm = None
+        elif gl_arms:
+            raise ValueError("gl_arms needs a bundle whose gnnlong block is switched on")
+        elif config.get(GL_BLOCK) is not None:
+            print("gnnlong S arm: the bundle's block is switched off; the A path", flush=True)
+            gl_info = {"enabled": False}
         if "pubchem" in config:
             from ..retrieval.pubchem_channel import run_bundles
             t_pc = time.monotonic()
@@ -734,11 +1009,18 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                 # several FragForward seeds: the mean (ll, matched) per candidate, as scripts/average_forward_scores.py for the CV
                 forward3 = outs[0] if len(outs) == 1 else tuple(np.mean([o[k] for o in outs], axis=0).astype(np.float32) for k in range(2))
                 timings["forward3_seconds"] = round(time.monotonic() - t_fwd, 1)
-            popularity = None
+            popularity = popularity_off = None
+            alias_rows = None   # POPKEY with a candidate dump: each row's alias key and counts
             if "popularity" in config:   # PubChem popularity of every candidate (POPULARITY_FEATURES)
                 t_pop = time.monotonic()
-                popularity = _popularity_counts(config, popularity_dir, merged, np.concatenate(
-                    [pool.official_key.to_numpy(dtype=object)] + [e.official_key.to_numpy(dtype=object) for e in extra]))
+                ext_keys = np.concatenate([pool.official_key.to_numpy(dtype=object)] + [e.official_key.to_numpy(dtype=object) for e in extra])
+                if alias_dir is None:
+                    popularity = _popularity_counts(config, popularity_dir, merged, ext_keys)
+                else:   # POPKEY: the max of the official key's and the alias key's counts (and the official-key counts alone)
+                    popularity, popularity_off, alias_rows = _alias_counts(config, popularity_dir, merged, ext_keys, pool_alias, pool, extra,
+                                                                           threads or available_cpus(), alias_info, alias_assert, dump is not None)
+                    if not (popularity_arms or shift is not None):   # kept for the research arm and for the batch's source shift (6.9 (b))
+                        popularity_off = None
                 timings["popularity_seconds"] = round(time.monotonic() - t_pop, 1)
             fragments = None
             if any(f.startswith("msf_") for f in config["m3"]["features"]):   # substructure explainability (FRAGMENT_FEATURES)
@@ -784,16 +1066,27 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                 timings["c_scores_seconds"] = round(time.monotonic() - t_c, 1)
             if tbx is not None:   # TBx flag of every extended id (pool, PubChem, generated), from the bundle's key table
                 tbx.set_keys(np.concatenate([pool.official_key.to_numpy(dtype=object)] + [e.official_key.to_numpy(dtype=object) for e in extra]))
-            orders, m3_features = m3_orders(booster, config["m3"]["features"], queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp,
-                                            forward, forward2, popularity, fragments,
-                                            reference_candidate_evidence(tables[1], merged) if use_reference else None,
-                                            x3=config["m3"].get("x3", False), forward3=forward3, family=family,
-                                            structure_prior=structure_prior, workers=threads or available_cpus(),
-                                            ref_mismatch=config["m3"].get("ref_mismatch", 0.0),
-                                            veto=config["m3"].get("posthoc_veto", 0.0), prior=prior, analyticon=analyticon, dump=dump,
-                                            **({"m2_alt": c_scores, "alt_groups": alt_groups} if c_scores is not None else {}),
-                                            **({"source_shift": shift} if shift is not None else {}),
-                                            **({"tbx_em": tbx} if tbx is not None else {}))
+            reference = reference_candidate_evidence(tables[1], merged) if use_reference else None
+
+            def score_lists(popularity_, dump_, shift_, popularity_official=None, dump_official=None):
+                return m3_orders(booster, config["m3"]["features"], queries_t, merged, analogs_t, m2_t, ext_pool, ext_ecfp,
+                                 forward, forward2, popularity_, fragments, reference,
+                                 x3=config["m3"].get("x3", False), forward3=forward3, family=family,
+                                 structure_prior=structure_prior, workers=threads or available_cpus(),
+                                 ref_mismatch=config["m3"].get("ref_mismatch", 0.0),
+                                 veto=config["m3"].get("posthoc_veto", 0.0), prior=prior, analyticon=analyticon, dump=dump_,
+                                 **({"m2_alt": c_scores, "alt_groups": alt_groups} if c_scores is not None else {}),
+                                 **({"source_shift": shift_} if shift_ is not None else {}),
+                                 **({"tbx_em": tbx} if tbx is not None else {}),
+                                 **({"popularity_official": popularity_official, "dump_official": dump_official}
+                                    if popularity_official is not None else {}))
+            if popularity_off is not None and popularity_arms and tbx is not None:
+                raise ValueError("popularity_arms with a TBx-EM bundle is not supported")
+            # POPKEY (6.9 (b)): with the alias and the bundle's source shift (or the research arms) the source shift is estimated on the
+            # official-key counts of the same feature table and added to the alias table's scores; otherwise one pass, as before
+            orders, m3_features, arm_off = alias_scoring(score_lists, popularity, popularity_off, shift, dump, popularity_arms,
+                                                         alias_info, alias_assert)
+            popularity_off = None
             if tbx is not None:   # the batch's TBx estimate (the run output and the manifest record it)
                 tbx_info = tbx.info
                 print("TBx-EM: " + json.dumps({k: (round(v, 6) if isinstance(v, float) else v) for k, v in tbx_info.items()}), flush=True)
@@ -805,9 +1098,36 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                                                      **({"o_pc": shift_info["o_pc"], "r_pc": shift_info.get("r_pc")} if "o_pc" in shift_info else {}),
                                                      "formula": shift_info["formula"], "lambda": shift_info["lambda"],
                                                      "em_steps": shift_info.get("em_steps"),
+                                                     **({"estimated_on": "official-key counts (popularity alias)"} if shift_info.get("fixed") else {}),
                                                      **({"batch_s_star_below": shift_info["batch_s_star_below"],
                                                          "queries_left_out": shift_info["queries_left_out"]}
                                                         if "batch_s_star_below" in shift_info else {})}), flush=True)
+            if gl_arm is not None:   # S_g: the S arm on the A path's table, with the A path's source-shift record fixed, then the gate
+                a_table, a_dump = m3_features, dump
+                gl_gate = GLGate(gl_arm.gate_threshold, batch_s_star(tables[0]), list(rows_by_molecule.keys()))
+                gl_ref_out = {}   # research (gl_arms with a reference block): the reference arm's lists and dump
+                orders, m3_features, dump, gl_scores = apply_gl_arm(
+                    gl_arm, gl_strict, orders, m3_features, dump, shift, queries_t, reference, prior, c_scores,
+                    lambda slot: forward_candidate_scores(_forward_scorer(bundle, slot), merged, molecule_rows, curated,
+                                                          *_forward_inputs(test), pool, extra, fingerprints,
+                                                          workers=threads or available_cpus()),
+                    {"forward": forward, "forward2": forward2, "forward3": forward3}, gl_info, timings, gl_gate, ref_out=gl_ref_out)
+                if gl_scores is None:
+                    gl_gate = None
+                if gl_strict and not (gl_info.get("active") and gl_scores is not None):   # computed even when every molecule is gated
+                    raise AssertionError("strict run: the gnnlong S arm is not active")
+                if gl_scores is not None:   # the candidate dump: the S arm's (with each row's slot scores), and with gl_arms the A path's
+                    slot_raw = {}       # each slot's raw (ll, cos): gfwdl_ll / gfwdl_cos for gfwd (S_g's names), <prefix>l_ll / _cos
+                    for slot, pair in zip(gl_arm.slots, gl_scores):
+                        name = "gfwdl" if slot["prefix"] == "gfwd" else f"{slot['prefix']}l"
+                        slot_raw[f"{name}_ll"] = np.asarray(pair[0], np.float64)
+                        slot_raw[f"{name}_cos"] = np.asarray(pair[1], np.float64)
+                    gl_dump_spec = {"config": {**config, "m3": gl_arm.m3_for_dump},
+                                    "extra": {**(alias_rows or {}), **slot_raw},
+                                    "off": (a_table, a_dump) if gl_arms else None,
+                                    "ref": ((m3_features, gl_ref_out["dump"], {**config, "m3": gl_arm.ref["m3_for_dump"]})
+                                            if gl_arms and gl_ref_out.get("dump") is not None else None)}
+                del a_table, a_dump, gl_ref_out
             gen_count = len(generated) if generated is not None else None
             smiles = np.concatenate([smiles] + [e.output_smiles.to_numpy() for e in extra])
             keys = np.concatenate([keys] + [e.official_key.to_numpy() for e in extra])
@@ -820,8 +1140,14 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                 forward = forward_candidate_scores(_forward_scorer(bundle, config["forward"]), tables[1], molecule_rows, curated,
                                                    *_forward_inputs(test), pool, [], fingerprints)
                 timings["forward_seconds"] = round(time.monotonic() - t_fwd, 1)
+            if popularity_arms:
+                raise ValueError("popularity_arms is defined on the PubChem / generation path only")
             popularity = (_popularity_counts(config, popularity_dir, tables[1], pool.official_key.to_numpy(dtype=object))
-                          if "popularity" in config else None)
+                          if "popularity" in config and alias_dir is None else None)
+            alias_rows = None
+            if "popularity" in config and alias_dir is not None:   # POPKEY: pool rows only on this path
+                popularity, _, alias_rows = _alias_counts(config, popularity_dir, tables[1], pool.official_key.to_numpy(dtype=object), pool_alias,
+                                                          pool, [], threads or available_cpus(), alias_info, alias_assert, dump is not None)
             c_scores = None
             if c_logits is not None:
                 from ..ranker.inference import c_candidate_scores
@@ -841,9 +1167,31 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
         if dump is not None:   # research only: every candidate row's ranker scores (write_candidate_dump)
             t_dump = time.monotonic()
             dump_info = write_candidate_dump(out_dir / CANDIDATE_DUMP, m3_features, dump, keys, smiles, list(rows_by_molecule.keys()),
-                                             tables[0], config, bundle, pc_diagnostics)
+                                             tables[0], config if gl_dump_spec is None else gl_dump_spec["config"], bundle, pc_diagnostics,
+                                             extra_columns=alias_rows if gl_dump_spec is None else gl_dump_spec["extra"])
             timings["candidate_dump_seconds"] = round(time.monotonic() - t_dump, 1)
             print(f"candidate dump: {dump_info['rows']:,} rows of {dump_info['molecules']} molecules -> {out_dir / CANDIDATE_DUMP}", flush=True)
+            if gl_dump_spec is not None and gl_dump_spec["off"] is not None:   # gl_arms: the A path's dump of the same candidate rows
+                folder = out_dir / f"{CANDIDATE_DUMP}_gl_off"
+                info_gl_off = write_candidate_dump(folder, gl_dump_spec["off"][0], gl_dump_spec["off"][1], keys, smiles,
+                                                   list(rows_by_molecule.keys()), tables[0], config, bundle, pc_diagnostics,
+                                                   extra_columns=alias_rows)
+                print(f"candidate dump (gnnlong off, the A path): {info_gl_off['rows']:,} rows -> {folder}", flush=True)
+            if gl_dump_spec is not None and gl_dump_spec.get("ref") is not None:   # gl_arms + a reference block: its dump
+                folder = out_dir / f"{CANDIDATE_DUMP}_gl_ref"
+                ref_table, ref_dump, ref_config = gl_dump_spec["ref"]
+                info_gl_ref = write_candidate_dump(folder, ref_table, ref_dump, keys, smiles, list(rows_by_molecule.keys()), tables[0],
+                                                   ref_config, bundle, pc_diagnostics, extra_columns=alias_rows)
+                print(f"candidate dump (gnnlong reference arm): {info_gl_ref['rows']:,} rows -> {folder}", flush=True)
+            gl_dump_spec = None
+            if arm_off is not None:   # popularity_arms: the official-key arm's dump next to it
+                folder = out_dir / f"{CANDIDATE_DUMP}_alias_off"
+                off_rows = None if alias_rows is None else {k: (alias_rows[k.replace("popularity_", "official_", 1)] if k.startswith("popularity_") else v)
+                                                            for k, v in alias_rows.items()}
+                info_off = write_candidate_dump(folder, arm_off[0], arm_off[1], keys, smiles, list(rows_by_molecule.keys()), tables[0], config,
+                                                bundle, pc_diagnostics, extra_columns=off_rows)
+                print(f"candidate dump (alias off): {info_off['rows']:,} rows -> {folder}", flush=True)
+                arm_off = None
         timings["m3_seconds"] = round(time.monotonic() - t_m3, 1)
     for molecule_id, rows in rows_by_molecule.items():
         bundle_spectra = [spectra[i] for i in rows]
@@ -862,7 +1210,7 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
             route = "library"
         top = np.asarray(final[:top_k], dtype=np.int64)
         ranked_keys[molecule_id] = keys[top].tolist()
-        record = {"molecule_id": molecule_id, "smiles": ";".join(smiles[top]) if len(top) else FALLBACK_SMILES,
+        record = {"molecule_id": molecule_id, "smiles": list_text(final, smiles, top_k),
                   "n_spectra": int(len(rows)), "n_candidates": n_candidates, "window": window,
                   "top1_library_sim": s_star, "route": route}
         if pc_diagnostics is not None:
@@ -892,6 +1240,8 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
     report = validate_submission(submission, pd.DataFrame({"molecule_id": all_ids}), top_k)
     submission.to_csv(out_dir / "submission.csv", index=False)
     ranked.drop(columns=["smiles"]).to_csv(out_dir / "submission_diagnostics.csv", index=False)
+    if gl_gate is not None and gl_gate.take_a is not None and gl_info.get("strict"):   # S_g records (strict runs): s*, arm, both arms' lists
+        gl_info["gate_files"] = write_gate_files(out_dir, submission, gl_gate, smiles, top_k)
     summary = {"method": method, "bundle": config, "rdkit": rdkit, "validation": report, "smoke": int(smoke),
                "test_spectra": int(len(test)), "test_molecules": int(len(rows_by_molecule)),
                "test_peaks_removed_above_precursor_plus_2da": removed,
@@ -909,6 +1259,8 @@ def run(bundle_dir=None, data_dir=None, out_dir="/kaggle/working", work_dir="/tm
                **({"m2c": c_info} if c_info is not None else {}),
                **({"source_shift": shift_info} if shift_info is not None else {}),
                **({"tbx_em": tbx_info} if tbx_info is not None else {}),
+               **({"popularity_alias": alias_info} if alias_info is not None else {}),
+               **({"gnnlong": gl_info} if gl_info is not None else {}),
                "placeholder_check": placeholder_check(test, hashes, library, ranked_keys),
                "device": _device_summary(),
                "timings": {**timings, "total_seconds": round(time.monotonic() - started, 1)}}
