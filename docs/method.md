@@ -1,5 +1,13 @@
 # Method
 
+> **Status, 2026-12-13.** This page describes the base pipeline as it stood when the final pair was kernel version 34 (A) and
+> kernel version 36 (B), in late November 2026. "Final A" and "final B" below name the submissions of that time. The final
+> submissions are now kernel version 55 (A, S_g5, public 0.438) and kernel version 62 (B, public 0.443). Both build on this
+> pipeline. S_g5 adds a second ranking arm with three more forward models. Final B adds a fourth one (ML48), the peak-level
+> re-ranker XENC-M and the CASMI 2022 library, removes the class-1 gate and extends the source shift, downward only, to the
+> molecules with s* ≥ 0.8. See the [README](../README.md) and
+> [reproduce.md sections 12–14](reproduce.md#12-forward-families-gnn-long-l768-and-ff-l24-and-the-s-arm-of-s_g--s_g5).
+
 ## Task
 
 Each test molecule comes with 1–16 MS/MS spectra (precursor m/z, adduct, ionisation mode, instrument, collision energy) and
@@ -88,7 +96,8 @@ class-1-oriented input set. Every other molecule goes to a "low" bundle with the
 rankers.
 
 Since 2026-11-19 submission A does not route by s* any more: every molecule goes through its low bundle and its high bundle is not
-run. (B was submitted that way too, but the final B is the earlier gated version, kept as the cold, public-validated pick.) The route
+run. (B was submitted that way too, but the B slot kept the earlier gated version, kernel version 27, from 2026-11-21 kernel
+version 36 with the CASMI 2022 library, as the cold, public-validated pick.) The route
 was added on 2026-10-19 to protect the natural-product class-1 examples; re-measured with the current low branches
 on the CV, sending every molecule through the low bundle changed the main cell by +0.0031 (95% interval +0.0012 to +0.0052) for A
 and +0.0046 (+0.0035 to +0.0057) for B, A_np by −0.0004 / −0.0014 and the timsTOF panel by +0.0051 / +0.0087. On the external set,
@@ -96,8 +105,8 @@ the 86 molecules the route sent to the high bundle gained +0.046 (+0.014 to +0.0
 through the low bundle.
 
 Whether the hidden test favours well-known molecules ("hot", popularity is informative) or obscure ones ("cold") is
-uncertain, and the public part of the leaderboard looked colder than the whole test. The two final submissions therefore
-lean to opposite sides:
+uncertain, and the public part of the leaderboard looked colder than the whole test. The two final submissions of late
+November 2026 therefore leaned to opposite sides:
 
 | submission | high branch (s* ≥ 0.8) | low branch |
 |---|---|---|
@@ -170,7 +179,8 @@ Since A ranks by four groups (2026-11-19), its estimator still reads the two Lig
 T′ = 0.510 fitted the same way on the four groups' out-of-fold scores. On the CV the offset gained as much on the four-group lists as
 on the two-group ones (differences within ±0.0004 in the four reference worlds).
 
-An ungated submission B used the same method with its own estimator (the final B does not), trained the same way on its own low
+An ungated submission B used the same method with its own estimator (kernel version 36, the B slot until 2026-11-29, did not),
+trained the same way on its own low
 branch's out-of-fold scores
 (T = 0.562). With the first formula it missed one CV criterion by 0.0001; with the one above it passed them all, and on the external
 set it gained +0.0119 (+0.0077 to +0.0164). Judged as a pair over 60 class-share worlds against submission B without the offset,
@@ -198,7 +208,8 @@ scenarios with four weightings (raw, dm, dpm, density-matched classes). We adopt
 dpm averaged) improved with a positive lower bound, no cell fell below its margin and the natural-product class-1
 examples (A_np) did not drop by more than 0.01.
 
-CV MRR@25 of the two final constructions (gated, three seeds averaged; class-2/3 views exclude PubChem-only twins):
+CV MRR@25 of the two final constructions before the model C groups of 2026-11-07 / 11-18 (gated, three seeds averaged;
+class-2/3 views exclude PubChem-only twins):
 
 | construction | A_np | A_x | B dm | B dpm | B_pc dm | B_pc dpm | C_gen dm | C_gen dpm |
 |---|---|---|---|---|---|---|---|---|
@@ -230,8 +241,9 @@ class 3 is harder on the test.
 | final A | a second low-branch group: rankers of the tuned hot configuration on model C's features | 0.421 |
 | final A | the adaptive offset of generated candidates in the low branch | 0.416 |
 | final A, final B | no s* route (every molecule through the low bundle); B also with the offset | A 0.415, B 0.427 |
-| final A | two groups of listwise neural rankers (four-group blend) | pending |
+| final A (kernel version 34) | two groups of listwise neural rankers (four-group blend) | 0.422 |
 
+Later versions, up to the two finals (0.438 and 0.443), are in the [README](../README.md#what-moved-the-public-leaderboard).
 Differences below about 0.02 are within the noise of the public leaderboard (about 124 molecules).
 
 ## Tried and not used
