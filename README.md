@@ -254,7 +254,7 @@ The stages:
 | candidates | `pubchem_cv.py`, `probes/parent_rank.py`, `parent_lists.py`, `generation_cv.py`, `prune_generated.py` | PubChem lists, learned parents, generated candidates |
 | candidate evidence | `forward_cv.py`, `fragment_cv.py`, `reference_cv.py`, `class1_twins.py` | cross-fitted scores of every candidate |
 | rankers | `train_m3.py`, `train_c_rankers.py`, `train_nn_rankers.py`, `train_source_shift.py`, `fit_target_temperature.py` | out-of-fold ranks, final rankers (3 seeds per group), source-shift estimator |
-| S arm | `probes/gnnlong_train/`, `probes/gnnlong5f/`, `probes/gnnlong_step2/`, `probes/gnn768/`, `probes/gnn768add/`, `probes/ffadd/`, `probes/tune1206/`, `probes/sg6/`, `probes/deploy5/` | S-arm forward runs, input tables and ranker finals |
+| S arm | `probes/gnnlong_train/`, `probes/gnnlong5f/`, `probes/upstream_f0/`, `probes/gnnlong_step2/`, `probes/gnn768/`, `probes/gnn768add/`, `probes/train_audit2/`, `probes/ffadd/`, `probes/tune1206/`, `probes/regaudit/`, `probes/sg6/`, `probes/deploy5/` | S-arm forward runs, input tables and ranker finals |
 | XENC | `probes/xenc/` (research and training), `probes/xenc_deploy/` (overlay, code dataset) | 15 XENC-M matchers, the overlay |
 | bundles | `export_bundle.py`, `probes/deploy5/derive_g5_bundle.py`, `export_casmi22_bundle.py`, `probes/gateoff/make_go_bundle.py`, `probes/g1all/make_g1_bundle.py` | one Kaggle dataset with every model and table a final needs |
 | notebook | `build_submission.py` | the offline Kaggle notebook |
@@ -300,15 +300,17 @@ Both notebooks are built by `scripts/build_submission.py`; the commands are in r
 ├── data/README.md            where the data files go (data/ itself is not tracked)
 ├── data_contracts/           row-level ledgers (known conflicts, near-copies) bound to train.parquet's SHA256
 ├── docs/
+│   ├── README.md             index of the documents and their conventions
 │   ├── method.md             base pipeline: candidates, features, rankers, source shift, CV design, ablations
 │   ├── reproduce.md          every command, stage by stage, up to both finals
 │   ├── data_sources.md       data, model and software sources and licences (no NIST)
 │   └── lineage/              recorded configuration of every run behind the submitted bundles
 ├── scripts/                  pipeline entry points: assets, M1, M2, model C, forward models, candidates, rankers,
 │   │                         source shift, bundles, notebook, checks
-│   └── probes/               experiment and deployment code the finals depend on: the S arm (gnnlong*, gnn768*,
-│                             ffadd, sg6, deploy5), XENC (xenc, xenc_deploy), GATE-OFF (gateoff), G1-ALL (g1all),
-│                             the external exams (ext_v2, myco_exam) and analysis tools
+│   └── probes/               research, gating and deployment code, kept as it ran (scripts/probes/README.md): the
+│                             S arm (gnnlong*, gnn768*, ffadd, tune1206, sg6, deploy5), XENC (xenc, xenc_deploy),
+│                             GATE-OFF (gateoff), G1-ALL (g1all), the MycoMSBase exam (myco_exam), closed experiments
+│                             and analysis tools
 ├── src/casmi/                the package
 │   ├── chem/                 identities, adducts, edits, fragments, PubChem / COCONUT readers, priors
 │   ├── data/                 spectra, library, CASMI 2022 rows, splits, data contract
@@ -327,10 +329,12 @@ The scripts create `runs/`, `artifacts/` and `outputs/`, and git ignores them.
 
 ## Documentation
 
+- [docs/README.md](docs/README.md): index of the documents, reading order and conventions (registrations, paths, times)
 - [docs/method.md](docs/method.md): the base pipeline, features, rankers, source shift, CV and ablations
 - [docs/reproduce.md](docs/reproduce.md): environment, data, every pipeline command, bundles, notebooks, checks, the S arm and XENC
 - [docs/data_sources.md](docs/data_sources.md): provenance and licences of the data and models (no NIST)
 - [docs/lineage/](docs/lineage/README.md): configurations of the runs behind the submitted models
+- [scripts/probes/README.md](scripts/probes/README.md): which probe folders are behind the two finals, and what the others are
 
 ## License
 

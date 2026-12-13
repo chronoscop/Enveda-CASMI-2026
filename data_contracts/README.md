@@ -1,6 +1,6 @@
 # Data contracts
 
-These ledgers come from the 03 closure audit. They identify rows by original zero-based
+These ledgers come from our audit of `train.parquet` for conflicting and near-copy rows. They identify rows by original zero-based
 `train.parquet` position, so they are valid only for the reviewed file:
 SHA256 `9423f90ec08b941a9646b535bf0606183e86ff0c5a297978f5a70693d41bcd98`.
 

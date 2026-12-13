@@ -16,6 +16,17 @@ both `chronoscop/casmi-pubchem-index`, `chronoscop/casmi-pubchem-popularity`, `c
 `chronoscop/casmi-popularity-alias` (and the public `metric/rdkit-2026-3-3-wheel`). Other dataset slugs below name what earlier
 versions used; their contents are rebuilt by the commands given.
 
+Names. Sections 1–11 were written while the final pair was kernel version 34 (A, 2026-11-19) and kernel version 36 (B, 2026-11-21);
+there, "final A" and "final B" name those submissions and their bundles. The final submissions are kernel version 55 (final A, S_g5:
+section 12) and kernel version 62 (final B: section 14, last subsection). Both build on the products of sections 1–11: A′ (section 12)
+is section 10's `casmi-v3-s3t17c-nn` with the popularity alias (kernel version 52).
+
+Code. The public repository holds the branch `main` and two tags: `final-A` (2bd29c3, final A's code) and `final-B` (bd50a87, final
+B's code). Much of the work of sections 12–14 ran on feature branches. Every such branch named here was merged into `main` and is not
+published on its own, so "branch `<name>` `<commit>`" below names a commit made on that branch; every such commit is reachable from
+`main` (`git worktree add --detach <path> <commit>` in a clone). The exceptions are three commits of closed experiments that were never
+merged and are not published: b9cf63d (NMSTACK), 8832b9f (PAIRLAB) and d2d0cac (C_strict). Section 14 says what each of them supplied.
+
 Contents: [0 Environment](#0-environment) · [1 Data](#1-data) · [2 Assets](#2-assets) · [3 Library search (M1)](#3-library-search-m1)
 · [4 Spectrum-to-fingerprint model (M2)](#4-spectrum-to-fingerprint-model-m2) · [5 Forward models](#5-forward-models)
 · [6 Candidates](#6-candidates) · [7 Candidate evidence](#7-candidate-evidence) · [8 Rankers (M3)](#8-rankers-m3)
@@ -102,7 +113,8 @@ leaves its window candidates, the others are window candidates like any pool str
 
 ### CASMI 2022 reference spectra (final B)
 
-Used by final B (kernel version 36, submission 58668817; final A does not use it). It adds the CASMI 2022 organizers'
+Used by final B: kernel version 36 (submission 58668817), the B slot of late November, and again kernel versions 59–62 (final B =
+kernel version 62; section 14). Final A does not use it. It adds the CASMI 2022 organizers'
 Orbitrap reference spectra of the contest's 497 answer structures to the library and the answer structures to the candidate pool
 (sources and licences in [`data_sources.md`](data_sources.md)). The archive's SHA256 and its
 131 files' are checked; nothing is retrained.
@@ -515,12 +527,12 @@ the bundle's LightGBM groups or whose weights differ from `--group-weights`. The
 on 250,000 candidate rows: 0.4 s on an RTX 4090, 13 s on four CPU cores).
 
 Submission A is `casmi-v3-s3t17c-nn` alone (kernel version 34, 2026-11-19; before it `casmi-v3-s3t17c-ssf` alone, version 32).
-`casmi-v3-x17c-ssf` alone was submitted as B the same day (version 33). The final B is the gated `casmi-v3-v16sv-c22` / `casmi-v3-x17c-c22`
-without the offset (version 36, 2026-11-21, public 0.437): version 27 (`casmi-v3-v16sv` / `casmi-v3-x17c`, 0.436) plus the CASMI 2022
+`casmi-v3-x17c-ssf` alone was submitted as B the same day (version 33). Final B of that time (the B slot from 2026-11-21 to 11-29) is
+the gated `casmi-v3-v16sv-c22` / `casmi-v3-x17c-c22` without the offset (version 36, 2026-11-21, public 0.437): version 27 (`casmi-v3-v16sv` / `casmi-v3-x17c`, 0.436) plus the CASMI 2022
 reference spectra above. Before, both were gated: A
 `casmi-v3-v17v` / `casmi-v3-s3t17c-ss` (11-19), `casmi-v3-s3t17c` (11-18), `casmi-v3-s3t17` (until 11-18); B `casmi-v3-v16sv` /
-`casmi-v3-x17c` (`casmi-v3-x17` until 11-07). Submitted candidates with the catalog pool, not used as finals: B′ `casmi-v3-v16sv-ac` /
-`casmi-v3-x17c-ac`, A′ `casmi-v3-v17v-ac` / `casmi-v3-s3t17c-ac`.
+`casmi-v3-x17c` (`casmi-v3-x17` until 11-07). Submitted candidates with the catalog pool, not used as finals (called B′ and A′ at the time; not the A′ of sections 12–14):
+`casmi-v3-v16sv-ac` / `casmi-v3-x17c-ac` and `casmi-v3-v17v-ac` / `casmi-v3-s3t17c-ac`.
 
 ### TBx-EM: the exclusive-supplier prior shift on final A (2026-11-27; registration `runs/probes/tbx_em/decisions.md`)
 
@@ -539,8 +551,10 @@ python scripts/build_tbx_keys.py --meta data/external/pubchem_meta_20261125 --co
 # PubChem replaced both files on 2026-11-27 (download_pubchem.sh now fetches a later release, which build_tbx_keys.py refuses unless
 # --other-snapshot, under another key). The lines the table reads were kept off-machine once, on 2026-11-27:
 python scripts/extract_tbx_snapshot.py --meta data/external/pubchem_meta_20261125 --out outputs/pubchem_snapshot_20261125_tbx
-#   -> the private Kaggle dataset chronoscop/casmi-pubchem-snapshot-20261125-tbx (manifest.json: the originals' and the extracts' SHA256)
-# from a fresh clone: the dataset (Kaggle stores the two extracts unpacked; download the files one by one), then the same table
+#   -> the private Kaggle dataset chronoscop/casmi-pubchem-snapshot-20261125-tbx (manifest.json: the originals' and the extracts' SHA256),
+#   deleted on 2026-12-13 with every other private dataset that neither final mounts (TBx-EM is in neither final)
+# from a fresh clone, while the dataset existed: the dataset (Kaggle stores the two extracts unpacked; download the files one by
+# one), then the same table
 D=data/external/pubchem_snapshot_20261125_tbx
 for f in SID-Map.vend_bio CID-InChI-Key.vend_bio manifest.json; do
   .venv-kaggle-tools/bin/kaggle datasets download chronoscop/casmi-pubchem-snapshot-20261125-tbx -f $f -p $D
@@ -578,8 +592,8 @@ same block in a full export.
 
 What a fresh clone can and cannot redo. The key table, the bundle and the notebooks need only the extract dataset, final A's bundle
 (section 10) and the products of sections 6-10. The constants, the registered readings and R1 (`constants`, `tb-cids`, `r2`, `cv`, `ext`,
-`report`, `r1-run`, `r1-compare`) also read local probe products that no command of this file makes, kept on this machine and in its
-backups (the readings above are this machine's):
+`report`, `r1-run`, `r1-compare`) also read local probe products that no command of this file makes, kept on our machine and in its
+backups (the readings above are our machine's):
 
 | reading | local input |
 |---|---|
@@ -787,8 +801,8 @@ The A slot submissions S_g (bundle `casmi-v3-s3t17c-nn-gl`, Kaggle submission 59
 `runs/probes/gnnlong/registration_5fold.md` and its appendices A–D) and S_g5 (`casmi-v3-s3t17c-nn-g5`, submission 59534261, kernel
 version 55, 2026-12-08; registrations `runs/probes/ffadd/registration.md`, `runs/probes/gnn768/5fold/registration.md` and
 `runs/probes/gnnlong/registration_5fold.md`) are
-A′ (final A's bundle `casmi-v3-s3t17c-nn` of section 10 with the popularity alias, kernel version 52; every file a hard link) plus one
-block `gnnlong`: molecules with s* ≥ 0.8 keep A′'s list; the others are ranked by the S arm, final A's four ranker groups (trees H /
+A′ (the late-November final A's bundle `casmi-v3-s3t17c-nn` of section 10 with the popularity alias, kernel version 52; every file a hard link) plus one
+block `gnnlong`: molecules with s* ≥ 0.8 keep A′'s list; the others are ranked by the S arm, A′'s four ranker groups (trees H /
 HC = `hot_base` / `hot_C`, networks NM / NC = `M2` / `C`, seeds 0-2, 0.25 each by query z) retrained on the A′ features with extra
 forward-model columns and scored at test time with the matching forward finals. S_g's columns come from a longer-trained GNN forward
 model ("GNN-long": the GNN of section 5 trained for 24 epochs instead of 8, seed 1234, best epoch by nested dev NLL): its six
@@ -807,7 +821,7 @@ Everything else (M1, M2, model C, the other forward models, PubChem, generation,
 | five-fold FF-L24 CV scores | `runs/probes/ffadd/s2/ffl24_cv` | `ffadd` `ff_score_fold.py` per fold, then `s2_ffl_cv.py --stage assemble` |
 | S_g's S ranker inputs | `runs/probes/gnnlong/5fold/s2/inputs/base_f<k>/inputs.parquet`: the production inputs `runs/repro_x17c/base_f<k>` with the six `gfwd_*` columns derived from the five-fold GNN-long scores (SHA256 `e5079c8c…`, `7c8c1685…`, `489ca1ce…`, `949f7908…`, `682248ef…`; in `.../s2/gates/b_f<k>.json`; deleted after use) | `scripts/probes/gnnlong5f/s2_swap_inputs.py` (pinned by the B′_GL registration; `s2_swap_run.py` runs it unchanged from any checkout) |
 | S_g5's S ranker inputs | five tables in RAM: S_g's plus `gfwd768_*` from `l768_cv` and `ffwdl_*` from `ffl24_cv` (SHA256 `ed7be6f9…`, `c96e8948…`, `799771d4…`, `c04b1cae…`, `cd6ad9d9…`, folds 0–4; in `runs/probes/ffadd/s2/gates/inputs5_f<k>.json`) | `ffadd` `scripts/probes/ffadd/s2_inputs5.py` (S_g's table by `gnnlong5f` `s2_swap_inputs.py`, `gfwd768_*` by `gnn768add` `s2_inputs.py`; gates E0 / F1–F3); for the finals regenerated by `deploy5` `regen_inputs5.py` |
-| S finals: trees HS / HCS, networks NMS / NCS, seeds 0–2 | S_g: `runs/probes/gnnlong/step2/finals/{trees/hot_base_s<k>, trees/hot_C_s<k>, nets/M2_s<k>, nets/C_s<k>}`; S_g5: `runs/probes/deploy5/finals5/{trees,nets}/…` (the same names) | `scripts/train_c_rankers.py` (27 threads), `scripts/train_nn_rankers.py` (24 epochs), final A's configurations; drivers `scripts/probes/gnnlong_step2/finals.sh` (S_g) and `scripts/probes/deploy5/finals5.sh` (S_g5, on the hot runs' 85-feature views `runs/probes/ffadd/s2/hot85/m3_<UTC>`) |
+| S finals: trees HS / HCS, networks NMS / NCS, seeds 0–2 | S_g: `runs/probes/gnnlong/step2/finals/{trees/hot_base_s<k>, trees/hot_C_s<k>, nets/M2_s<k>, nets/C_s<k>}`; S_g5: `runs/probes/deploy5/finals5/{trees,nets}/…` (the same names) | `scripts/train_c_rankers.py` (27 threads), `scripts/train_nn_rankers.py` (24 epochs), A′'s configurations; drivers `scripts/probes/gnnlong_step2/finals.sh` (S_g) and `scripts/probes/deploy5/finals5.sh` (S_g5, on the hot runs' 85-feature views `runs/probes/ffadd/s2/hot85/m3_<UTC>`) |
 | bundles | `outputs/bundles/casmi-v3-s3t17c-nn-gl` (`casmi_bundle.json` SHA256 `879729f0…`), `outputs/bundles/casmi-v3-s3t17c-nn-g5` (`18fed547…`) | `scripts/probes/gnnlong_step2/derive_gl_bundle.py`, `scripts/probes/deploy5/derive_g5_bundle.py` |
 | notebooks | `build_gnnlong_gl/` (`kaggle_submission.ipynb` `46d9c519…`, `kernel-metadata.json` `64ba4f83…`), `build_g5/` (`91db9166…`, `cce896be…`) | `scripts/build_submission.py` |
 
@@ -816,12 +830,14 @@ Checkouts. The training steps ran on main 5b45970's code (`train_forward.py`, `t
 GNN runs go through `scripts/probes/gnnlong_train/train_wrap.py` (branch `gnnlong5f`), which caps GPU memory and optionally checkpoints
 activations and then runs `train_forward.py` unchanged (no number changes). The S_g deployment ran on branch `gnnlong-step2` (src =
 popkey f67691d + `casmi.submission.gl_arm` and the changed `submission/v3.py`, `ranker/inference.py`, aa69cbf), S_g5's on branch
-`deploy5`. The probe code is on pushed branches (`git show <branch>:<path>`): `gnnlong5f` (main 5b45970 plus the GNN-long probe
-scripts), `gnnlong-step2` (holds `gnnlong5f` merged), `gnn768`, `gnn768add`, `ffadd`, `deploy5` and `train-audit2`; the L768 fold 1–4
+`deploy5`. The probe code was written on the branches `gnnlong5f` (head c03dc0c: main 5b45970 plus the GNN-long probe scripts),
+`gnnlong-step2` (73e504c; holds `gnnlong5f` merged), `gnn768` (3de3c79), `gnn768add` (f8dd073), `ffadd` (087f547), `deploy5` (69ebab6)
+and `train-audit2` (d2704d7), all merged into `main`, whose `scripts/probes/` holds every file of their probe folders
+(`git show <commit>:<path>` gives a file as it was at a commit); the L768 fold 1–4
 and final drivers `scripts/probes/gnn768/train_folds.sh` / `train_final.sh` and the GNN-long fold-0 scorer
 `scripts/probes/upstream_f0/fwd_score_f0.py` / `uf0_common.py` are kept verbatim since 2026-12-09 (the gnn768 drivers name
 `/root/Enveda-CASMI-2026`). `finals.sh` refuses training scripts other than main 5b45970's (SHA256 pins), so the training steps run from
-a `gnnlong5f` checkout (popkey's `train_m3.py` differs from it only by the opt-in `--popularity-alias`); `finals5.sh` likewise, from a
+a checkout of `gnnlong5f` c03dc0c (popkey's `train_m3.py` differs from it only by the opt-in `--popularity-alias`); `finals5.sh` likewise, from a
 checkout given by `CASMI_REPO`. Every `gnnlong5f` / `gnnlong-step2` script finds its checkout itself (`CASMI_REPO` overrides), `CASMI_PY`
 names the interpreter and `CASMI_GPU_LOCK` the GPU lock file; the defaults are the layout of our runs. Records and inputs:
 `lineage/README.md` (the `probes/...` rows and the S_g / S_g5 note).
@@ -892,7 +908,7 @@ path and SHA256 (`derived_from.sources`, `block_sha256`, `hard_linked_files_sha2
 S_g from clean clones (the form we rebuilt on 2026-12-04; steps 1–5 of the training side):
 
 ```bash
-git clone -b gnnlong5f <repository> sg-train && cd sg-train
+git clone <repository> sg-train && cd sg-train && git checkout --detach c03dc0c   # the head of branch gnnlong5f (merged into main)
 # inputs (sections 2-10; links are fine): runs/annot_full_20261010T012540Z, runs/m1_20261008T190411Z, runs/m1_20261011T042236Z,
 # runs/m2_20261009T031250Z and the artifacts their records name; the production GNN fold models runs/fwd_20261011T101809Z ... T144037Z
 # (fwd_score_fold.py checks the vocabulary against them) and their CV scores runs/fwdcv_20261020T132042Z_2; runs/pcx_20261014T172314Z,
@@ -923,8 +939,8 @@ makes no weight of the submission; `s2_build.py` and `s2_read.py` still name `/r
 B′_GL registration), so they run in a checkout at that path.
 
 ```bash
-git clone -b gnnlong-step2 <repository> sg-deploy && cd sg-deploy
-# inputs: final A's bundle outputs/bundles/casmi-v3-s3t17c-nn (section 10); the popularity alias outputs/datasets/casmi-popularity-alias
+git clone <repository> sg-deploy && cd sg-deploy && git checkout --detach 73e504c   # the head of branch gnnlong-step2 (merged into main)
+# inputs: A′'s bundle outputs/bundles/casmi-v3-s3t17c-nn (section 10); the popularity alias outputs/datasets/casmi-popularity-alias
 # (python scripts/export_popularity_alias.py --out outputs/datasets/casmi-popularity-alias); the registration files
 # runs/probes/gnnlong/registration_5fold{,_appendix_A,_B,_C,_D}.md (their paths and SHA256 go into the block); steps 2 and 5
 python scripts/probes/gnnlong_step2/derive_gl_bundle.py --base outputs/bundles/casmi-v3-s3t17c-nn --out outputs/bundles/casmi-v3-s3t17c-nn-gl \
@@ -937,10 +953,11 @@ python scripts/build_submission.py --bundle outputs/bundles/casmi-v3-s3t17c-nn-g
   --out build_gnnlong_gl/kaggle_submission.ipynb
 ```
 
-The S_g bundle hard-links final A's 36 files and the GNN-long final's `best.pt` (as `forward2l_best.pt`) and copies the 14 other
+The S_g bundle hard-links A′'s 36 files and the GNN-long final's `best.pt` (as `forward2l_best.pt`) and copies the 14 other
 block files; the notebook embeds `src/casmi` of `gnnlong-step2` (87 modules, package SHA256 `1a10b7f5…`) and attaches the bundle by its
 dataset id. S_g5's notebook (`build_g5/`) is built by the same command with `--bundle outputs/bundles/casmi-v3-s3t17c-nn-g5` from
-`deploy5` and embeds its `src/casmi` (87 modules, package SHA256 `a9ca7e95…`; against version 54 only `submission/gl_arm.py` and
+`deploy5` (the tag `final-A`, 2bd29c3, is a commit of that branch with the same `src/casmi` and `scripts/build_submission.py`) and
+embeds its `src/casmi` (87 modules, package SHA256 `a9ca7e95…`; against version 54 only `submission/gl_arm.py` and
 `submission/v3.py` differ).
 
 S_g rebuilt from clean clones (2026-12-04, Arizona time; the venv of section 0; data, artifacts and the input runs linked read-only;
@@ -985,7 +1002,7 @@ were regenerated, above). Recorded gaps:
   gate, not for training;
 - the S arm's input tables were not kept (S_g's deleted, S_g5's in RAM); `lineage/declared.json` declares the score archives they were
   made from (marked * in `lineage/README.md`);
-- the registration files and every run record live under `runs/` (git-ignored; on this machine and its backups); the bundle records their
+- the registration files and every run record live under `runs/` (git-ignored; on our machine and its backups); the bundle records their
   SHA256.
 
 ## 13. S_g6′: ML48 in the S arm of S_g5
@@ -1008,7 +1025,8 @@ A′'s list, as in S_g and S_g5; everything else is S_g5's. New trained parts:
 | bundle | `outputs/bundles/casmi-v3-s3t17c-nn-g6p` (61 files) | `scripts/probes/deploy5/derive_g5_bundle.py` (SHA256 `f99e312a…`, S_g5's script) |
 | notebook | `build_g6p/` (`kaggle_submission.ipynb` `91db9166…`, byte-identical to S_g5's `build_g5/` notebook of kernel version 55: the same embedded package `a9ca7e95…`, 87 modules; `kernel-metadata.json` `a0ad3cc8…`, S_g5's but for the bundle dataset `chronoscop/casmi-v3-s3t17c-nn-g6p`) | `scripts/build_submission.py` of `deploy5` 69ebab6 |
 
-Four pushed branches hold the code. `tune1206w2` is main 5b45970 plus the trainer switches and the probe scripts of the regularisation
+The code was written on four branches, all merged into `main` (heads: `tune1206w2` 221496e, `tune1206folds` d92dbfc, `sg6` 6fe3b11,
+`deploy5` 69ebab6). `tune1206w2` is main 5b45970 plus the trainer switches and the probe scripts of the regularisation
 audit and the two tuning waves (`forward_cv_dev.py`, `tune_ckpt.py`, `tune_wave2.sh`): its `scripts/train_forward.py` (SHA256
 `c9952053…`) is main's with opt-in switches (`--weight-decay`, `--input-dropout`, `--wd-matrix-only`, `--ema-decay`, `--sched`,
 `--struct-cap`, `--struct-power`, `--pin-lib-shares`, `--encoder-dropout` / `--head-dropout`, `--all-structures`, `--check-setup`) whose
@@ -1018,7 +1036,8 @@ plus the S_g6 CV pipeline (`s6_train.sh`, `s6_assemble.py`, `s6_inputs.py`, `bui
 pinned scripts. `deploy5` is S_g5's deployment branch plus `s6p_step3.sh`, `regen_inputs6.py`, `finals_check_g6p.py`, `s6p_checks.py`
 and `kaggle_plan_g6p.py`. The `src/` of the first three is main 5b45970's; `deploy5`'s is S_g5's deployment tree. The ML48 recipe passes
 `--ema-decay 0.999` (it only writes a report-only `ema.pt`; the weights used are the raw last epoch) and the final `--all-structures`,
-which main's trainer does not have: train from a `tune1206folds` checkout. The ML48 records show git 5b45970 with `git_dirty` true
+which main 5b45970's trainer does not have: train from a checkout of `tune1206folds` d92dbfc (today's `main` carries the same
+`scripts/train_forward.py`, `c9952053…`). The ML48 records show git 5b45970 with `git_dirty` true
 because `run_cv.git_state` reads the checkout of the imported `casmi` package (the drivers put the main checkout's `src/`, equal to
 these branches', on `PYTHONPATH`), not the trainer's; the trainer's path and SHA256 are in the probe folders' `*.trainer` files and in
 `provenance_final.json`. The recipe names `runs/m1_20261011T042236Z` (the regularisation audit's commands) where the production MLP
@@ -1088,7 +1107,7 @@ again before every step; `derive_g5_bundle.py` is the same file from f6b2d2d to 
 `git_dirty` true, as S_g5's: the digest covers the main checkout's tracked changes and untracked files, and `finals5.sh` starts only
 when `src/` and the trainers have no tracked changes. `s6p_step3.sh` goes on to its step 6 only when the external-set lines for
 replacing S_g5 pass; step 6 (notebook, `nb_diff_g5.py` against version 54, local notebook smoke, upload check) ran on 2026-12-09 from a
-driver of that step alone (`scripts/probes/bslot/s6p_step6.sh`, branch `bslot`) with the same pinned scripts, the notebook embedding
+driver of that step alone (`scripts/probes/bslot/s6p_step6.sh`; branch `bslot`, head a03a754, merged into main) with the same pinned scripts, the notebook embedding
 `deploy5` 69ebab6.
 
 Checks (2026-12-08 / 12-09, on the runs above; nothing here was rebuilt from a clean clone):
@@ -1120,20 +1139,20 @@ own three, M_{k,0..2}, only (`x2_ranks.py`, `m_ranks.py`; each `runs/probes/xenc
 Only the movable rows exchange positions: rows whose official key is in K_train (the 274,195 official keys of the training library)
 keep their W position (XENC-U pins; in the CV also rows with reference spectra in the instance's library view and A_x-recovered
 answers, TUNE registration appendix R20 supplements 1, 7 and 8). Up to kernel version 60 the gate is unchanged (s* ≥ 0.8 takes
-A′'s list), so XENC only changes molecules on the S arm; kernel version 61 removes it (every molecule takes the S arm; last
-subsection). Two matchers were shipped, each as a separate Kaggle submission on the same W, and each held the B slot in turn; three
+A′'s list), so XENC only changes molecules on the S arm; kernel version 61 removes it (every molecule takes the S arm; second-last
+subsection). Two matchers were shipped, each as a separate Kaggle submission on the same W, and each held the B slot in turn; four
 later kernel versions run XENC-M's matchers again, version 59 with the CASMI 2022 library restored, version 60 also with KAPPA-TIMS,
-a smaller weight on the matchers' base term for timsTOF queries, and version 61 also with the class-1 gate off (the last three
-subsections). Sections 1–11 call kernel version 36 (submission 58668817), which held the B slot from 2026-11-21 to 11-29, "final B".
+a smaller weight on the matchers' base term for timsTOF queries, version 61 also with the class-1 gate off and version 62 also with
+G1-ALL (the last four subsections). Sections 1–11 call kernel version 36 (submission 58668817), which held the B slot from 2026-11-21 to 11-29, "final B".
 **Final B is kernel version 62, submission 59777081 (public 0.443): XENC-M with the CASMI 2022 library and KAPPA-TIMS, with the
 class-1 gate off and the source shift also on the gate-in molecules** (G1-ALL, TUNE registration appendix R52; last subsection).
 It is kernel version 61, submission 59769595 (public 0.443), with one more key in its bundle and one changed module
-(`ranker/source_shift.py`, branch g1all b287ae7); version 61 was chosen for the B slot on 2026-12-12 until version 62 replaced it the same day
+(`ranker/source_shift.py`, commit b287ae7 of branch g1all, merged into main); version 61 was chosen for the B slot on 2026-12-12 until version 62 replaced it the same day
 (R52 supplements 6–7). Kernel version 61 is kernel version 60 (version 59 with KAPPA-TIMS; the third-last subsection) with one change
 in its bundle: the class-1 gate's threshold is +inf instead of 0.8, so every molecule takes the S arm with XENC (TUNE registration
 appendix R50 with supplements 1–2; the second-last subsection). Its code, overlay and matchers are version 60's: its submission source is
 xenc-deploy 61f5842, the commit of version 60, and its bundle was derived by `scripts/probes/gateoff/make_go_bundle.py` of branch
-gateoff (69a713c). The user moved the B slot to it under the rule of R50 supplement 2 (version 61's Kaggle smoke gates, a public
+gateoff (69a713c, merged into main). The B slot moved to it under the rule of R50 supplement 2 (version 61's Kaggle smoke gates, a public
 score of at least .424 and above version 60's .443 − .008; version 60 as the fallback). XENC-M on the bundle without the library,
 without KAPPA-TIMS and with the gate (kernel version 58, submission 59668060, public 0.445; source xenc-deploy b99b0ba) held the B
 slot before it from 2026-12-10 (R22 supplement 15; kept by R32 supplement 1 and R36 supplement 1), and P2 (submission 59639216,
@@ -1150,7 +1169,7 @@ submission source is xenc-deploy 119c158.
 | overlay dataset | `chronoscop/casmi-xenc-g6p`: `xenc_spec.json` `d179d47d…`, `k_train.txt` `69ed5cb6…` | `chronoscop/casmi-xenc-m-g6p`: `xenc_spec.json` `7b2b47f6…`, `k_train.txt` `69ed5cb6…` (= P2's) | XENC-M's, unchanged | `chronoscop/casmi-xenc-m-g6p-k`: XENC-M's 15 matchers and `k_train.txt` byte for byte, `xenc_spec.json` `2286baa0…` (re-derived for 61f5842's `xenc.py`) | version 60's (`chronoscop/casmi-xenc-m-g6p-k`), unchanged | version 60's (`chronoscop/casmi-xenc-m-g6p-k`), unchanged |
 | code dataset | `chronoscop/casmi-src-xenc-g6p`: 88 modules = `src/casmi` of xenc-deploy 88827d6 (= 119c158), package SHA256 `de6af92d…` | `chronoscop/casmi-src-xenc-m`: 90 modules = `src/casmi` of xenc-deploy b99b0ba, package SHA256 `9dec2a90…`, `MANIFEST.json` `fb42f9ae…` | `chronoscop/casmi-src-xenc-m-c22`: 90 modules = `src/casmi` of xenc-deploy e8dd5f0, package SHA256 `72c12e65…`, `MANIFEST.json` `8b8c18c3…` | `chronoscop/casmi-src-xenc-m-c22k`: 90 modules = `src/casmi` of xenc-deploy 61f5842, package SHA256 `935f7e2f…`, `MANIFEST.json` `07855761…` | version 60's (`chronoscop/casmi-src-xenc-m-c22k`, xenc-deploy 61f5842), unchanged | `chronoscop/casmi-src-xenc-m-c22k-g1`: 90 modules = `src/casmi` of g1all b287ae7 (= main's after the 2026-12-13 merge), package SHA256 `5a5816f7…` |
 | notebook | `runs/probes/xenc/p2/deploy/build_xd`: `76b9e8ed…` / `kernel-metadata.json` `dbbb8a90…` | `runs/probes/xenc/m/deploy/build_xm`: `283fbaf7…` / `3f494c76…` | `runs/probes/c22restore/build_xm_c22`: `cb564871…` / `c1ae6c71…` | `runs/probes/v60/build_v60`: `000fd56e…` / `d4ce8a56…` | `runs/probes/gateoff/deploy/build_v61`: `000fd56e…` (= version 60's) / `db324615…` | `runs/probes/g1all/deploy/build_v62`: `4f86e1ce…` / `1d98d01a…` |
-| Kaggle | kernel version 57, submission 59639216 (public 0.434; B slot before XENC-M, not a final) | kernel version 58, submission 59668060 (public 0.445; B slot before version 61, not a final) | kernel version 59, submission 59715147 (public 0.443; not a final) | kernel version 60, submission 59725361 (public 0.443; not a final) | kernel version 61, submission 59769595 (public 0.443; final B) |
+| Kaggle | kernel version 57, submission 59639216 (public 0.434; B slot before XENC-M, not a final) | kernel version 58, submission 59668060 (public 0.445; B slot before version 61, not a final) | kernel version 59, submission 59715147 (public 0.443; not a final) | kernel version 60, submission 59725361 (public 0.443; not a final) | kernel version 61, submission 59769595 (public 0.443; B slot before version 62, not a final) | kernel version 62, submission 59777081 (public 0.443; final B) |
 
 The five evidence families (`runs/probes/xenc/assets_forward.json`): `mlp8` (the production MLP, 8 epochs), `l24` (GNN-long), `l768`
 (L768), `ffprod` (the production FragForward) and `ffl24` (FF-L24). The CV evidence comes from their fold models (fold k's lists
@@ -1159,17 +1178,18 @@ scored by the model trained without fold k), the external sets' and the notebook
 `xenc_spec.json`: `c8ef955d…`, `78758976…`, `2ebe3d6c…`, `7cd21877…`, `57427326…`). ML48 (S_g6′'s S-arm MLP) is not an XENC
 family. Every fold model and final is a run of sections 5 and 12 and has a row in `lineage/README.md`.
 
-Code. Research side on branch `xenc` (`scripts/probes/xenc/`: P1 `xc.py`, `xenc_base.py`, driver `xenc_p1.sh`, `xenc_export.py`,
-`xenc_feats.py`, `xenc_train.py`, `xenc_pins.py`; P2 `p2/`; XENC-M `m/`; the independent recomputes `p2/recompute/`, `m/recompute/`);
-submission side on branch `xenc-deploy` (`src/casmi/submission/xenc.py` with `arch` `s0r` / `xenc_m`, `xenc_m.py`, `xenc_m_feats.py` =
-the research `m/m_feats.py` byte for byte, the XENC wiring in `v3.py` and `gl_arm.py`, off by default (`run(xenc=None,
+Code (both sides merged into main). Research side on branch `xenc` (head 7a6e20d; `scripts/probes/xenc/`: P1 `xc.py`,
+`xenc_base.py`, driver `xenc_p1.sh`, `xenc_export.py`, `xenc_feats.py`, `xenc_train.py`, `xenc_pins.py`; P2 `p2/`; XENC-M `m/`; the
+independent recomputes `p2/recompute/`, `m/recompute/`); submission side on branch `xenc-deploy` (head 61f5842;
+`src/casmi/submission/xenc.py` with `arch` `s0r` / `xenc_m`, `xenc_m.py`, `xenc_m_feats.py` = the research `m/m_feats.py` byte for byte, the XENC wiring in `v3.py` and `gl_arm.py`, off by default (`run(xenc=None,
 smoke_gate_closed=False, xenc_allow_standin=False)`, `apply_gl_arm(xenc=None)`, the smoke-only `gate_threshold`; against W's package,
 kernel version 56's `a9ca7e95…` = `src/casmi` of deploy5 69ebab6 = 2bd29c3, P2 (88827d6 = 119c158) changes the two files by +62 −5 /
 +30 −3 lines and XENC-M (b99b0ba) by +63 −5 / +30 −3, the one more line being `xenc_run.s_star = gl_gate.s_star` in `v3.py`);
 `scripts/build_submission.py --xenc-dataset / --xenc-dir / --smoke-gate-closed / --code-dataset`; the overlay, code-dataset and gate
 tools in `scripts/probes/xenc_deploy/`; kernel version 59's commit e8dd5f0 changes `v3.py` once more, `training_library_keys`, and
-adds one test, kernel version 60's 61f5842 changes `xenc.py` (KAPPA-TIMS) and adds four tests, and kernel version 61 changes no code
-(its bundle derivation and gate checks are `scripts/probes/gateoff/` of branch gateoff 69a713c): the last three subsections).
+adds one test, kernel version 60's 61f5842 changes `xenc.py` (KAPPA-TIMS) and adds four tests, kernel version 61 changes no code
+(its bundle derivation and gate checks are `scripts/probes/gateoff/` of branch gateoff 69a713c) and kernel version 62 changes
+`ranker/source_shift.py` (g1all b287ae7): the last four subsections).
 The research scripts and several deploy tools name absolute paths, and the files that name them are
 pinned by SHA256: every P2 step (`x2_*.py` but `x2_summary.py`) and XENC-M's `mc.py` / `m_wrapc.py` first check P1's `xc.py`
 (`6e3bda93…`; it holds `ROOT`, `INPUT_DEV` and `TREE_RAM`) with `x2c.check_p1_files`; `build_x.py` loads `build_s6.py` / `g6c.py` /
@@ -1208,7 +1228,7 @@ folders `scripts/probes/{xenc,xenc_deploy,sg6,sg7,ffadd,gnn768add,deploy5,deploy
 - `xc.py`'s `TREE_RAM` (`/dev/shm/casmi_sg7/models/rankers`) is read by P1 only, which falls back to
   `runs/probes/sg8/cv/s3a/models/rankers`.
 
-Records and inputs outside git. As in section 12, everything under `runs/` is git-ignored and kept on this machine. Besides its own
+Records and inputs outside git. As in section 12, everything under `runs/` is git-ignored and kept on our machine. Besides its own
 outputs and the run folders of sections 1–13, this section reads the following files, none of them in git:
 - the TUNE registration `runs/probes/tune1206/registration.md` with `registration.sha256`: the readers and the P2 decision
   (`read_x.py`, `read_x_ext.py`, `decide_p2.py`, `m_read.py`, `m_read_ext.py`) refuse unless its first 5,289 bytes keep SHA256
@@ -1238,11 +1258,11 @@ outputs and the run folders of sections 1–13, this section reads the following
   (trees from `/dev/shm/casmi_sg7` or R16's disk copy `runs/probes/sg8/cv/s3a/models/rankers`, networks from
   `runs/probes/sg7/cv/s2_nets_disk/nets`, checked against `runs/probes/sg7/cv/s2/build`), which this page does not cover;
 - PAIRLAB's `runs/probes/pairlab/pairs.parquet` (SHA256 `7664bb0d…`, recorded in the placebo exports' `prep.json`), the donors of
-  14.2's placebo export (`--donor-rule pairlab`); its builder `scripts/probes/pairlab/build.py` is on branch `pairlab` (8832b9f),
-  not in main;
+  14.2's placebo export (`--donor-rule pairlab`); its builder `scripts/probes/pairlab/build.py` was committed only on branch `pairlab`
+  (8832b9f), a closed experiment that is not published;
 - the C_strict lists `runs/probes/c_strict/work/batch/res_low` (`x2c.RES_LOW`: `x2_lists.py`, `x2_export.py --part inc_res|sh_res`;
   the S-arm pipelines of sections 12–13 read it too) and `runs/probes/c_strict/work/batch/ranks.parquet` (the C_strict instances'
-  `s_star_new`, `mc.CS_SSTAR`: `m_data.py`), made by the C_strict pipeline of branch `c-strict` (d2d0cac), not in main;
+  `s_star_new`, `mc.CS_SSTAR`: `m_data.py`), made by the C_strict pipeline of branch `c-strict` (d2d0cac), a closed experiment that is not published;
 - untracked run-folder drivers: `runs/probes/xenc/p2/logs/ext_export.<UTC>.sh` (14.3's export as it ran, batch by batch, then
   `x2_ext_export.py katsum --strict`), `xenc_final_queue.sh` with `equiv.sh` and `local_timing.sh` in the same folder (P2's overlay,
   equivalence and local runs: 14.3b), `runs/probes/xenc/m/read_chain.sh` and `read_chain_cont.sh` (14.8), and
@@ -1251,11 +1271,11 @@ outputs and the run folders of sections 1–13, this section reads the following
 
 ```bash
 cd /root/Enveda-CASMI-2026; S=/root/wt-xenc/scripts/probes/xenc; PY=".venv/bin/python -I -B"
-# D = a CLEAN checkout of xenc-deploy b99b0ba (here git worktree add --detach /root/wt-b99b0ba b99b0ba: /root/wt-xenc-deploy has
-# been at e8dd5f0 since 2026-12-11): build_submission.py and make_code_ds.py hash every .py file under $D/src/casmi, so a checkout
-# with untracked .py files there gives another package SHA256 (the main checkout has one). main after the 2026-12-13 merge carries
-# 61f5842's src/casmi (kernel versions 60 and 61, the last two subsections; package 935f7e2f…), not b99b0ba's (9dec2a90…): it
-# rebuilds 60 and 61, not 58
+# D = a CLEAN checkout of xenc-deploy b99b0ba (here git worktree add --detach /root/wt-b99b0ba b99b0ba: our worktree of the branch,
+# /root/wt-xenc-deploy, has been at e8dd5f0 since 2026-12-11): build_submission.py and make_code_ds.py hash every .py file under $D/src/casmi, so a checkout
+# with untracked .py files there gives another package SHA256 (the main checkout has one). main carries b287ae7's src/casmi
+# (kernel version 62, the last subsection; package 5a5816f7…; the first 2026-12-13 merge, 5a791b9, carried 61f5842's, package
+# 935f7e2f…, kernel versions 60 and 61), not b99b0ba's (9dec2a90…): it rebuilds 62, not 58
 D=/root/wt-b99b0ba
 # 14.1 W: S_g6''s CV rank tables rebuilt with the popularity alias on (per-row fused scores on disk) and KAT-W
 bash $S/p2/w_build.sh                    # (ran as a stamped copy under p2/logs) build_x.py --stage build --fold k (k = 0..4), --stage summary
@@ -1266,15 +1286,19 @@ bash $S/p2/w_build.sh                    # (ran as a stamped copy under p2/logs)
 #   p2/export's 1,341,435 candidates (p2/inc 144,333, p2/inc_res 9,324; p2/export/f<k>/SCORED.json). Without P1, x2_lists.py stops with
 #   FileNotFoundError at p1/base/names_f0.parquet.
 #   P1's base W1 is S_g7's Aoff construction (alias off), rebuilt without inference from S_g7's CV records: runs/probes/sg7/cv/s2/build
-#   (build_f<k>.json, ranks_main_f<k>.parquet; build_s7.py of branch sg7, TUNE appendix R14), the network OOF arrays
+#   (build_f<k>.json, ranks_main_f<k>.parquet; build_s7.py of branch sg7 (merged into main), TUNE appendix R14), the network OOF arrays
 #   runs/probes/sg7/cv/s2_nets_disk/nets/{M2,C}_s<s>/oof_f<k>.npy and the tree OOF arrays hot_{base,C}_s<s>/oof_f<k>.npy, read from
 #   /dev/shm/casmi_sg7/models/rankers on 2026-12-09 and gone since: xenc_base.py then reads R16's byte copy
 #   runs/probes/sg8/cv/s3a/models/rankers (gates/trees_copy.json). On 2026-12-11 all 60 arrays equal the oof_sha256 of S_g7's build records.
-#   Fusion code: the snapshot runs/probes/nnrlong/5fold/code_b9cf63d = commit b9cf63d's scripts/ and src/ (277 files; branch nmstack,
-#   pushed, not merged into main); to recreate it: mkdir -p <it> && git archive b9cf63d scripts src | tar -x -C <it>.
-#   S_g7 has no section in this file; its arrays and rank tables exist on this machine only (git ignores runs/; the records backup of
-#   2026-12-11 02:27 AZ, chronoscop/casmi-records-backup, holds S_g7's text records under 2 MB (its build_f<k>.json) but no array and
-#   no rank table).
+#   Fusion code: the snapshot runs/probes/nnrlong/5fold/code_b9cf63d = commit b9cf63d's scripts/ and src/ (277 files). b9cf63d is a
+#   commit of the closed NMSTACK experiment (branch nmstack), never merged and not published: its scripts/ and src/ are popkey f67691d's
+#   (in main) plus scripts/probes/nmstack/ (21 files). xc.py, gnnlong5f/s2_build.py and s2_read.py, and through them the CV builders
+#   and readers of sections 12-14 (S_g to S_g7, W, P1, P2), read nmstack/nm_core.py (933acf08…) and nmstack/nm_build.py (8307941f…)
+#   from it, pinned by SHA256; those two files are in no published commit. We made the snapshot with:
+#   mkdir -p <it> && git archive b9cf63d scripts src | tar -x -C <it>.
+#   S_g7 has no section in this file; its arrays and rank tables exist on our machine only (git ignores runs/; the records backup of
+#   2026-12-11 02:27 AZ, the private Kaggle dataset chronoscop/casmi-records-backup, deleted on 2026-12-13, held S_g7's text records
+#   under 2 MB (its build_f<k>.json) but no array and no rank table).
 mkdir -p runs/probes/xenc/p1/logs
 $PY $S/xenc_base.py > runs/probes/xenc/p1/logs/base.log 2>&1   # defaults --folds 0,1,2,3,4 --out runs/probes/xenc/p1/base
 #   -> p1/base: names / inst / triples_f<k>, base_f<k>.json, base.json (KAT-1 93,348 / 93,348, KAT-2 pass; the 2026-12-09 base.json 072e0723…).
@@ -1290,9 +1314,9 @@ bash $S/xenc_p1.sh pins >> runs/probes/xenc/p1/logs/driver.out 2>&1     # = $PY 
 #   manifests: p1/outputs.sha256 1027dec4… (R20 supplement 2; base and export), p1/outputs_u.sha256 a10b4dce… (R20 supplement 3; pins)
 # 14.2 P2 lists, pins, exports, OOF matchers, placebo export, stand-ins and the two formal dry runs (R20 supplement 7): driver
 #      p2_chain7.sh (stages lists pins export merge kat3 shprep train_sh shmerge ranks readx, each skipping what is done), then the N1-U
-#      oracle by hand and p2_chain7b.sh's summary stage. As run on 2026-12-09/10 (stamped copies under p2/logs = the branch files):
+#      oracle by hand and p2_chain7b.sh's summary stage. As run on 2026-12-09/10 (stamped copies under p2/logs = the committed files):
 #      p2_chain.sh (R20 supplement 5; no placebo, placebo stand-in, dry-run or summary stage) failed at its first stage (lists,
-#      p2/CHAIN_FAIL) and is superseded; p2_chain7.sh ran lists .. train_sh (TRAIN_DONE) and was stopped by its owner while it waited
+#      p2/CHAIN_FAIL) and is superseded; p2_chain7.sh ran lists .. train_sh (TRAIN_DONE) and was stopped by hand while it waited
 #      on the fold-0 placebo scoring; readx_dry7.sh made the two formal dry runs; p2_chain7b.sh ran shscore, shmerge, ranks, summary
 setsid nohup bash $S/p2/p2_chain7.sh lists >> runs/probes/xenc/p2/logs/chain7.out 2>&1 < /dev/null &   # -> p2/CHAIN7_DONE
 #   lists:    $PY $S/p2/x2_lists.py (reads P1's p1/base/names_f<k>.parquet, p1/export/f<k>/cands.parquet: 14.1b) -> p2/base, p2/base_cs (first
@@ -1311,7 +1335,7 @@ setsid nohup bash $S/p2/p2_chain7.sh lists >> runs/probes/xenc/p2/logs/chain7.ou
 #             -> p2/dry/standin_zero_sh (KAT-e0 incl. the placebo column; ranks.json 7c143da5…), p2/dry/standin_random_sh (KAT-U; 17013e11…)
 #   readx:    $PY $S/p2/read_x.py --make-views --cand runs/probes/xenc/p2/dry/standin_zero_sh, then for s5 (--from s5) and sg (--from build)
 #             --make-dry p2/read_x/dry/<kind>/ranks and --dry --kind <kind> -> p2/read_x/dry/{s5,sg}/out/read.json. As run, readx_dry7.sh
-#             made them with --make-views --cand p2/dry/x_eq_w_archive (rehearsal tables X := W from S_g6''s archive; no branch script
+#             made them with --make-views --cand p2/dry/x_eq_w_archive (rehearsal tables X := W from S_g6''s archive; no committed script
 #             writes them; the dry tables do not read the candview's X columns): s5 edd66142…, sg 4c913b3b… (read_x.py 5fba6859…)
 # after CHAIN7_DONE: the N1-U oracle (report only; it reads p2/read_x/wview, which --make-views writes), then the summary
 $PY $S/p2/x2_oracle.py build && .venv/bin/python -I $S/p2/read_x.py --oracle-check runs/probes/xenc/p2/dry/oracle_u && $PY $S/p2/x2_oracle.py check
@@ -1338,7 +1362,7 @@ $PY $S/p2/x2_ext_export.py katsum --batch 0 --strict && date -u +%FT%TZ > runs/p
 #   per-batch --strict; batch 2's own rate tripped on one GPU tolerance-edge flip in 9,250 rows (L768, 10.8 / 100k); then without it:
 #   batch 2's kat again, batches 3, 4 (batch 3's own rate fails too: L24 and L768 one row each in 6,450), katsum. x2_ext_export.py per the
 #   batches' prep / SCORED / kat.json and the driver stamps: f2634ecd… (batches 0, 1; batch 2's prep and score), 9e55c864… (batch 2's
-#   kat), 5d306de9… = the branch's (xenc 34776f9; batches 3, 4, katsum); the first two are not in git and, per handback_deploy.md, differ
+#   kat), 5d306de9… = the committed one (xenc 34776f9; batches 3, 4, katsum); the first two are not in git and, per handback_deploy.md, differ
 #   from it only by the katsum stage and prep's record-rebuild process pool (--rec-workers 16, the same structure_record).
 # 14.3b P2's overlay and the submission side's offline replays on G6's external dumps (runs/probes/xenc/p2/handback_deploy.md 2.2, 4.6;
 #       R20 supplement 9: D8, D9), run 2026-12-10 00:06-00:36Z right after P2's TRAIN_DONE (00:05:54Z) by the run-folder drivers (not in
@@ -1349,7 +1373,7 @@ $PY $S/p2/x2_ext_export.py katsum --batch 0 --strict && date -u +%FT%TZ > runs/p
 #       m_read_ext.py take their W side from src_e2e). P = a CLEAN checkout of xenc-deploy 119c158 (src/casmi = 88827d6's, xenc.py
 #       c2ae0f89…): the overlay records that SHA256 and XencOverlay (the overlay loader of v3.run and replay_xenc.py) refuses an
 #       overlay whose record differs from its own xenc.py (119c158 src/casmi/submission/xenc.py:604-608, b99b0ba's :621-634), so $D
-#       (b99b0ba: xenc.py 1b533084…; main after the merge carries 61f5842's d4c4794a…) can neither derive nor replay it: an overlay
+#       (b99b0ba: xenc.py 1b533084…; main carries 61f5842's d4c4794a…) can neither derive nor replay it: an overlay
 #       derived there makes P2's smoke run raise XencError and its scoring rerun silently keep W's S lists (XENC off; verified with
 #       git archive trees, runs/probes/endgame/audit_1210/p2_overlay_src/load_overlays.log)
 P=/root/xenc-p2-119c158; mkdir -p $P && git archive 119c158 | tar -x -C $P     # or a clean worktree: git worktree add --detach $P 119c158
@@ -1386,7 +1410,7 @@ $PY $S/p2/read_x_ext.py --dry w; $PY $S/p2/read_x_ext.py --dry zero
 #   -> ext_read/dry/w/ext_read.json adc332fc…, ext_read/dry/zero/ext_read.json 074ff428…
 $PY $S/p2/read_x_ext.py 2>&1 | tee -a runs/probes/xenc/p2/ext_read/read.log   # read_x_ext.py a58f18f9…; ext_read/ext_read.json d526c83e…
 $PY $S/p2/decide_p2.py     # decide_p2.py 2f43c125…; ext_read/decide/decide_p2_2026-12-10T041357Z.json 0cc9b971…: NO_GO on one guard cell
-#   (B timsTOF NP raw −.00787 < −.005: P2-5 and P2-7 line 5; R20 supplement 13), the user's exception R20 supplement 14; independent
+#   (B timsTOF NP raw −.00787 < −.005: P2-5 and P2-7 line 5; R20 supplement 13), deployed under the recorded exception R20 supplement 14; independent
 #   recompute R20 supplement 16 (500 / 500 quantities identical)
 # 14.5 XENC-M data units (25 units: main_f<k>, cs_f<k>, sh_f<k>, shcs_f<k>, ext_b<b>; shared xp_<cv|sh|ext>_f<k>), on P2's lists and exports
 $PY $S/m/m_data.py build --units all      # -> runs/probes/xenc/m/data/<unit>/ (unit.json + .npy); the P2 exports are read, never written
@@ -1434,7 +1458,7 @@ $PY $S/m/m_gate.py --final-config --runs select                   # select/final
 setsid nohup bash $S/m/m_train.sh folds >> runs/probes/xenc/m/logs/train_driver.out 2>&1 < /dev/null &
 #   -> runs/probes/xenc/m/models: TRAIN_DONE, train_record.json d64b7aa0…, 15 model.pt (R22 supplement 9; f0_s0 17e6aa50… … f4_s2 38c32c88…)
 # 14.8 XENC-M readings as run on 2026-12-10 06:05-06:46 AZ (runs/probes/xenc/m/read_chain.sh, then read_chain_cont.sh, run-folder
-#   files on no branch: the external re-rank on the CPU after a GPU OOM); the formal readings refuse a second run and any run after
+#   files not in git: the external re-rank on the CPU after a GPU OOM); the formal readings refuse a second run and any run after
 #   2026-12-12T01:00:00Z (end of section)
 $PY $S/m/m_ranks.py --real --placebo runs/probes/xenc/p2/export_sh --device cuda
 XENC_THREADS=32 $PY $S/m/m_ext_rerank.py --final --device cpu --out runs/probes/xenc/m/ext
@@ -1503,7 +1527,7 @@ Checks (records under `runs/probes/xenc/m/deploy/` unless noted; R22 supplements
 | integration runs (notebook code path, strict, gate open, full): Myco 161 molecules, e180 486 | X positions 8,050 / 8,050 and 24,300 / 24,300 |
 | local notebook smoke (gate closed) and Kaggle version 58 smoke | `supp15_x.py` (`24046975…`, D-M1: drift-adjusted order line, guards) verdict pass; 9 run-side lines of `check_xenc_smoke.py`; extrapolated 4.248 h, 8.23 GB GPU; Kaggle's `_casmi_pkg` = the code dataset's MANIFEST file by file |
 | rebuilt on 2026-12-10 from the merged main (trial merge of 2026-12-10, tree `3d77f9f7…`, src tree = b99b0ba's `9cc072f9…`) | `scripts/build_submission.py` with the 14.11 arguments writes the notebook and `kernel-metadata.json` byte-identical to build_xm (`283fbaf7…`, `3f494c76…`); `src/casmi` = 90 modules, package SHA256 `9dec2a90…`, every file equal to the code dataset's MANIFEST; P2's build_xd rebuilt byte-identical from 119c158 (`76b9e8ed…`, `dbbb8a90…`, package `de6af92d…`) |
-| rebuilt on 2026-12-11 from `git archive` trees of b99b0ba and e8dd5f0 (the 2026-12-13 merge carries 61f5842's `src/casmi`, so versions 58 and 59 are rebuilt from b99b0ba and e8dd5f0; versions 60 and 61: the last two subsections) | version 58's notebook and `kernel-metadata.json` byte-identical to build_xm (`283fbaf7…`, `3f494c76…`), version 59's to build_xm_c22 (`cb564871…`, `c1ae6c71…`); version 59's code dataset, rebuilt from a clean checkout of e8dd5f0: `casmi/`, `MANIFEST.json` `8b8c18c3…`, `README.md` and `dataset-metadata.json` byte-identical (`runs/probes/endgame/rebuild_1211/`) |
+| rebuilt on 2026-12-11 from `git archive` trees of b99b0ba and e8dd5f0 (main carries a later `src/casmi`, so versions 58 and 59 are rebuilt from b99b0ba and e8dd5f0; versions 60–62: the last three subsections) | version 58's notebook and `kernel-metadata.json` byte-identical to build_xm (`283fbaf7…`, `3f494c76…`), version 59's to build_xm_c22 (`cb564871…`, `c1ae6c71…`); version 59's code dataset, rebuilt from a clean checkout of e8dd5f0: `casmi/`, `MANIFEST.json` `8b8c18c3…`, `README.md` and `dataset-metadata.json` byte-identical (`runs/probes/endgame/rebuild_1211/`) |
 
 Quirks, so that nobody mistakes them for errors:
 - GPU predictions of the XENC-M network are not bit for bit (same model, two passes, max |Δ| 7.6e-6); the training round trip is
@@ -1512,7 +1536,7 @@ Quirks, so that nobody mistakes them for errors:
   `m_ext_rerank.py`'s per-process memory cap (partial rows kept in `runs/probes/xenc/m/ext_gpu_partial/`, unused).
 - Two independent end-to-end runs differ by W's own drift (the S rankers' trees turn GPU noise into score steps; a max .0151–.0452 over
   21 run pairs); the smoke comparison subtracts it (D-M1), with the guards ᾱ difference ≤ .01, a drift ≤ .10, row sets equal ≥ 14 / 20.
-- P2 was deployed under the user's exception to one guard cell (R20 supplements 13–14); XENC-M passed every line against W and line
+- P2 was deployed under a recorded exception to one guard cell, decided after the reading (R20 supplements 13–14); XENC-M passed every line against W and line
   (ii) against P2 (lower bound +.0001, set by the registered σ floor; R22 supplements 10–11).
 - The external sets (e180, otherlight, othernp of external set v2; r2 = CASMI 2022; MycoMSBase) are evaluation only for the matchers:
   no shipped matcher saw them (R20 supplement 7, N7). The closed research lines R38 and R39 (TUNE registration, 2026-12-10/11) trained
@@ -1525,7 +1549,7 @@ Quirks, so that nobody mistakes them for errors:
   subsections), never as matcher training data; R2 can no longer measure constructions that carry them (R42 supplement 2).
 
 Not rerun: P1 except its fold-0 base (14.1b), the exports, the matcher training (GPU), the rank tables, the replays and equivalence
-gates of 14.3b, the readings, and the overlays and code datasets from clean clones; the reruns, all on this machine, are the notebook
+gates of 14.3b, the readings, and the overlays and code datasets from clean clones; the reruns, all on our machine, are the notebook
 and package rebuilds above, P1's fold-0 base, the overlay re-derivation check in 14.9, the code-dataset rebuilds of 14.10 (2026-12-11,
 into runs/probes/endgame/audit_1210/code_ds_claim) and the checks below.
 
@@ -1582,8 +1606,8 @@ passes on the training keys and fails on the old expression; no extra rows gives
 
 ```bash
 cd /root/Enveda-CASMI-2026; PY=".venv/bin/python -I -B"
-# D59 = a CLEAN checkout of e8dd5f0: git worktree add --detach /root/wt-e8dd5f0 e8dd5f0. Not /root/wt-xenc-deploy (it follows the
-# branch, at 61f5842 since 2026-12-11 17:35 AZ) and not main after the 2026-12-13 merge (its src/casmi is 61f5842's, kernel version 60).
+# D59 = a CLEAN checkout of e8dd5f0: git worktree add --detach /root/wt-e8dd5f0 e8dd5f0. Not our worktree /root/wt-xenc-deploy (it follows the
+# branch xenc-deploy, at 61f5842 since 2026-12-11 17:35 AZ) and not main (its src/casmi is b287ae7's, kernel version 62).
 # A code-dataset rebuild records the checkout's branch and head in MANIFEST.json and README.md: from this detached checkout they
 # differ from the uploaded ones (branch xenc-deploy, head e8dd5f0); casmi/, the package SHA256 and dataset-metadata.json are the same
 D59=/root/wt-e8dd5f0
@@ -1686,8 +1710,9 @@ pyflakes showed only the two known lines of `scripts/probes/m2_arms` (`runs/prob
 
 ```bash
 cd /root/Enveda-CASMI-2026; PY=".venv/bin/python -I -B"
-# D60 = a CLEAN checkout of 61f5842 (git worktree add --detach /root/wt-61f5842 61f5842), or main after the 2026-12-13 merge, whose
-# src/casmi and scripts/build_submission.py are 61f5842's. /root/wt-xenc-deploy was at 61f5842 on 2026-12-11 but follows the branch.
+# D60 = a CLEAN checkout of 61f5842 (git worktree add --detach /root/wt-61f5842 61f5842), or of main at 5a791b9 (the 2026-12-13 merge
+# of gateoff), whose src/casmi and scripts/build_submission.py are 61f5842's; today's main differs in ranker/source_shift.py (kernel
+# version 62), which changes the package SHA256. Our worktree /root/wt-xenc-deploy was at 61f5842 on 2026-12-11 but follows the branch.
 # A code-dataset rebuild records the checkout's branch and head in MANIFEST.json and README.md (the uploaded ones: xenc-deploy, 61f5842)
 D60=/root/wt-61f5842
 # 14.15 the overlay: version 58's derivation on 61f5842's xenc.py; the bundle -g6p-c22 is version 59's (14.12). As shipped,
@@ -1789,7 +1814,7 @@ An independent recompute from the raw columns, without the reading's code, repro
 estimates, both intervals, n, ups and downs) to the last digit (`runs/probes/gateoff/verify/verify.md` `e36e6f19…`; R50 supplement 2).
 
 Code. Nothing under `src/`: the gate is read from the bundle (`gl_arm.gl_gate_threshold`), so version 61 runs 61f5842 as it is. The
-bundle derivation and the gate checks are `scripts/probes/gateoff/` of branch gateoff (69a713c, based on main 5b45970):
+bundle derivation and the gate checks are `scripts/probes/gateoff/` of branch gateoff (69a713c, based on main 5b45970; merged into main):
 `make_go_bundle.py` (checks that version 60's `casmi_bundle.json` has SHA256 `1658f796…` and that it and `dataset-metadata.json`
 are exactly `json.dumps(…, indent=1)` / `json.dumps(…, indent=2)` of their content, so the rewrite changes one line; hard-links the
 other files; refuses an existing output folder), `g1_bundle_check.py` (G1), `local_full_go.py` with `g2_compare.py` (G2),
@@ -1798,7 +1823,7 @@ The reading's and the recompute's code are run-folder files (`runs/probes/gateof
 
 ```bash
 cd /root/Enveda-CASMI-2026; PY=".venv/bin/python -I -B"
-# D60 as in the last subsection (version 61 runs version 60's code). G = a checkout of main after the 2026-12-13 merge, or of
+# D60 as in the last subsection (version 61 runs version 60's code). G = a checkout of main (its scripts/probes/gateoff/ is 69a713c's), or of
 # gateoff 69a713c (git worktree add --detach /root/wt-gateoff-61 69a713c); make_go_bundle.py takes its paths from
 # ROOT = /root/Enveda-CASMI-2026 wherever it runs
 G=/root/wt-gateoff-61
@@ -1833,7 +1858,7 @@ Gates (TUNE R50 supplement 2; records under `runs/probes/gateoff/deploy/` unless
 | G3: version 61's notebook, local notebook smoke | the log names the -go bundle and "the gate is closed (threshold inf)"; seven run-side lines of `check_xenc_smoke.py`, extrapolated 4.043 h on a T4; `supp15_x.py` against version 60's G4k pass; `kappa_smoke_check.py` pass; `g5_go_check.py` nine lines pass; against G4k 18 / 20 submissions identical (two by W's drift), first places 20 / 20. R50 asked for this smoke to equal version 60's byte for byte, which no independent GPU rerun reaches (version 60's notebook rerun on the same bundle, G3c, matches G4k for 17 / 20); **ruled a pass by its intent after the run** (R50 supplement 2: the smoke closes the gate whatever the bundle says, so it computes what version 60's smoke computes, and the difference stays within rerun noise; as R42 supplement 2 (b)) (`g3_nb_smoke/check.json` `0c7511b0…`; its `xenc_rows.parquet` `040d0260…` is G5's reference) |
 | G5: Kaggle smoke of version 61 (pushed 2026-12-12 04:13 AZ) | the reading frozen before the push (R50 supplement 2): the log names the -go bundle, the 90 casmi modules of `casmi-src-xenc-m-c22k`, the 1,414 CASMI 2022 rows, the closed smoke gate (inf), "XENC-M kappa (TUNE R44)" (20 / 20 timsTOF) and a validated submission, with no "loading failed"; the landed package = the code dataset's MANIFEST; `g5_go_check.py` nine lines (the bundle configuration is the -go JSON, both gate fields "inf"); `check_xenc_smoke.py` seven run-side lines with the spec `2286baa0…`, at most 6 h on a T4 and 14 GB; `supp15_x.py` against G3 pass; `kappa_smoke_check.py` four lines; `check_gate_gl.py` (expect s, inf) and `smoke_compare.py` stops within version 58's / 60's five. Passed before the submission (the B-slot rule requires it) |
 
-The gate tools are in git on branch gateoff (69a713c; in main with this outcome), unlike versions 59's and 60's; the reading's and
+The gate tools are in git (branch gateoff 69a713c, merged into main), unlike versions 59's and 60's; the reading's and
 the recompute's code and every record are under `runs/probes/gateoff/` (git-ignored, as everywhere in this section). Lineage: no new
 weights, no new code and no new data source: the new bundle dataset carries version 60's files with one key of `casmi_bundle.json`
 changed; not NIST. Not rerun: the reading (one run by design: `read.started` is created with O_EXCL), the recompute, the GPU gates and
@@ -1844,8 +1869,8 @@ the trial merge's tree and the bundle derivation from its `make_go_bundle.py` in
 
 Kernel version 62 (submission 59777081, public 0.443) is **final B**: it replaced version 61 in the B slot on 2026-12-12 under
 the rule of TUNE registration appendix R52 supplement 6 (version 62's Kaggle smoke gates, a public score of at least .424 and
-above .435, strict; version 61 as the fallback); R52 supplement 7 records the score. The website's final ticks are 59534261 (final A) and
-59777081 (final B), exactly two (the user's screenshot, 2026-12-12 21:31 AZ).
+above .435, strict; version 61 as the fallback); R52 supplement 7 records the score. The two submissions selected as finals on the competition's website are 59534261
+(final A) and 59777081 (final B), and no other (checked 2026-12-12 21:31 AZ).
 
 It is version 61 with the source shift extended to the gate-in molecules. The source shift (bundle block `source_shift`) estimates by
 EM, per test batch, one offset o_gen for the generated candidates of the molecules whose s* is below `batch_s_star_below` = 0.8 and
@@ -1861,8 +1886,8 @@ machinery (`runs/probes/g1all/`): (a) S1 with κ_c3 = 1: dm −.00018, dpm −.0
 κ_c3 ≤ .4: +.00115 [+.00032, +.00232] (line ≥ +.0010 with the lower bound above 0); (c) the class-1 guard cells ≥ 0; (d) the timsTOF
 gate-in panel ≥ +.0008; (e) external veto, the 132 gate-in molecules of the five external batches: +.0106 [+.0031, +.0214]. All five
 lines passed, (b) by .00015. Mechanism: gate-in answers that are not generated rise, generated ones fall, so the net effect depends on
-the share of generated answers (nominal ≈ −.0002). The main session advised against deploying (expected +.0002..+.0008 on the whole
-test, world-dependent); the user chose to deploy (R52 supplement 3).
+the share of generated answers (nominal ≈ −.0002). The expected gain on the whole test was small and world-dependent (+.0002..+.0008), and
+deploying it was a judgment call made after the reading, recorded in R52 supplement 3.
 
 Code and data: `src/casmi/ranker/source_shift.py` of branch g1all (b287ae7, based on xenc-deploy 61f5842; merged into main on
 2026-12-13, whose `src` tree is b287ae7's); the code dataset `chronoscop/casmi-src-xenc-m-c22k-g1` (90 modules, package SHA256
@@ -1873,7 +1898,8 @@ other files and refuses an existing output folder); the overlay `chronoscop/casm
 
 ```bash
 cd /root/Enveda-CASMI-2026; PY=".venv/bin/python -I -B"
-# G1 = a checkout of main after the 2026-12-13 merge, or of g1all bd50a87 (git worktree add --detach /root/wt-g1all-62 bd50a87)
+# G1 = a checkout of main (its src/casmi, scripts/build_submission.py and scripts/probes/g1all/ are bd50a87's), or of the tag
+# final-B = g1all bd50a87 (git worktree add --detach /root/wt-g1all-62 bd50a87)
 G1=/root/wt-g1all-62
 # 14.20 the bundle: one key on version 61's (14.18); writes outputs/bundles/casmi-v3-s3t17c-nn-g6p-c22-go-g1
 $PY $G1/scripts/probes/g1all/make_g1_bundle.py       # -> casmi_bundle.json 81ec758b…, 60 hard links of the -go bundle's files
