@@ -13,7 +13,8 @@ Contents: [0 Environment](#0-environment) · [1 Data](#1-data) · [2 Assets](#2-
 · [4 Spectrum-to-fingerprint model (M2)](#4-spectrum-to-fingerprint-model-m2) · [5 Forward models](#5-forward-models)
 · [6 Candidates](#6-candidates) · [7 Candidate evidence](#7-candidate-evidence) · [8 Rankers (M3)](#8-rankers-m3)
 · [9 Model C](#9-model-c-the-c-feature-ranker-groups) · [10 Bundles and submission](#10-bundles-and-submission) · [11 Checks](#11-checks)
-· [12 S_g: GNN-long and the S rankers](#12-s_g-the-gnn-long-forward-model-and-the-s-rankers)
+· [12 GNN-long, L768, FF-L24 and the S arm](#12-forward-families-gnn-long-l768-and-ff-l24-and-the-s-arm-of-s_g--s_g5)
+· [13 S_g6′: ML48 in the S arm](#13-s_g6-ml48-in-the-s-arm-of-s_g5)
 
 ## 0. Environment
 
@@ -772,32 +773,115 @@ TBx-EM (registration `runs/probes/tbx_em/decisions.md`, sections 6, 11, 12; outp
 | R1 (`r1-run` × 3 under the GPU lock, 12 threads; `r1-compare`, registration section 13) | wiring, every run bit for bit against the module on its own dump (β̂, \|S\|, the moved rows, final scores, ranks; estimate-only: `pre_tbx` = `final`): R2 probe β̂ 2.5349 (reads normal), R2 apply β̂ 2.5354 with 762 rows moved in 277 molecules, othernp probe β̂ −1.131 with \|S\| 127 (reads reversed); archive layer, the probe-mode R2 run against the archived final A run: top-1 391 / 392, ΔMRR +0.0005 (lists identical 301 / 392: the GPU path's run-to-run noise and the thread count) |
 | Kaggle (2026-11-27; dataset `chronoscop/casmi-v3-s3t17c-nn-tbx`, kernel `chronoscop/casmi26-v3-submission`) | version 49 = the probe (`build_final_tbx_probe`): 20-molecule smoke on the placeholder validated (Tesla T4, 845 s), TBx-EM estimate-only with \|S\| 20 < 100 → β̂ 0, the probe reads reversed as expected; version 50 = A + TBx-EM (`build_final_tbx_apply`): smoke validated (935 s), β̂ 0 (\|S\| 20), nothing moved. The two Kaggle runs' smoke lists agree on the top candidate for 20 / 20 molecules and in full for 16 / 20 (run-to-run noise on Kaggle too) |
 
-## 12. S_g: the GNN-long forward model and the S rankers
+## 12. Forward families GNN-long, L768 and FF-L24, and the S arm of S_g / S_g5
 
-S_g (Kaggle submission 59357310, kernel version 54, 2026-12-04; registration `runs/probes/gnnlong/registration_5fold.md` and its
-appendices A–D) is A′ (final A's bundle `casmi-v3-s3t17c-nn` of section 10 with the popularity alias, kernel version 52) plus one block:
-molecules with s* ≥ 0.8 keep A′'s list; the others are ranked by S, final A's four ranker groups (H, HC, NM, NC) retrained on ranker
-inputs whose six `gfwd_*` columns come from a longer-trained GNN forward model ("GNN-long": the GNN of section 5 trained for 24 epochs
-instead of 8, seed 1234, best epoch by nested dev NLL), scored at test time with the GNN-long final in the `forward2` slot. Everything
-else (M1, M2, model C, the other forward models, PubChem, generation, the source shift record) is A′'s. New trained parts:
+The A slot submissions S_g (bundle `casmi-v3-s3t17c-nn-gl`, Kaggle submission 59357310, kernel version 54, 2026-12-04; registration
+`runs/probes/gnnlong/registration_5fold.md` and its appendices A–D) and S_g5 (`casmi-v3-s3t17c-nn-g5`, submission 59534261, kernel
+version 55, 2026-12-08; registrations `runs/probes/ffadd/registration.md`, `runs/probes/gnn768/5fold/registration.md` and
+`runs/probes/gnnlong/registration_5fold.md`) are
+A′ (final A's bundle `casmi-v3-s3t17c-nn` of section 10 with the popularity alias, kernel version 52; every file a hard link) plus one
+block `gnnlong`: molecules with s* ≥ 0.8 keep A′'s list; the others are ranked by the S arm, final A's four ranker groups (trees H /
+HC = `hot_base` / `hot_C`, networks NM / NC = `M2` / `C`, seeds 0-2, 0.25 each by query z) retrained on the A′ features with extra
+forward-model columns and scored at test time with the matching forward finals. S_g's columns come from a longer-trained GNN forward
+model ("GNN-long": the GNN of section 5 trained for 24 epochs instead of 8, seed 1234, best epoch by nested dev NLL): its six
+`gfwd_*` columns replace the production GNN's, and the GNN-long final sits in the `forward2` slot. S_g5 keeps S_g's slot and adds two
+families as extra columns: L768 (GNN-long 768 wide with 10 layers; `gfwd768_*`) and FF-L24 (FragForward for 24 epochs; `ffwdl_*`).
+Everything else (M1, M2, model C, the other forward models, PubChem, generation, the source shift record) is A′'s. New trained parts:
 
 | part | ours | made by |
 |---|---|---|
 | GNN-long fold models 0–4 | `runs/probes/gnnlong/assets/l24` (fold 0, trained as `fwd_20261202T022351Z` in the screening's work folder; best epoch 23, dev NLL 3.6028), `runs/fwd_20261203T030137Z`, `…T030336Z`, `…T081525Z`, `…T081915Z` (folds 1–4; best epochs 19 / 18 / 20 / 20, dev NLL 3.6180 / 3.6270 / 3.5712 / 3.6164) | `scripts/train_forward.py` through `scripts/probes/gnnlong_train/train_wrap.py`; drivers `pipeline.sh` (fold 0, arm l24) and `train_folds.sh` |
-| GNN-long final | `runs/fwd_20261203T182200Z` (best epoch 19 of 24, dev NLL 3.6686; `best.pt` SHA256 `78758976…` = the bundle's `forward2l_best.pt`) | the same; driver `scripts/probes/gnnlong5f/train_final.sh` |
-| five-fold GNN-long CV scores | `runs/fwdcv_gnnlong24_20261203/scores.parquet` (18,743,774 rows, SHA256 `44481359…`) | `scripts/probes/gnnlong5f/fwd_score_fold.py` (folds 1–4; fold 0 by the screening's `fwd_score_f0.py`, the same scorer for fold 0), `assemble.py` (coverage gate against the production scores) |
-| S ranker inputs | `runs/probes/gnnlong/5fold/s2/inputs/base_f<k>/inputs.parquet`: the production inputs `runs/repro_x17c/base_f<k>` with the six `gfwd_*` columns derived from the five-fold GNN-long scores (SHA256 `e5079c8c…`, `7c8c1685…`, `489ca1ce…`, `949f7908…`, `682248ef…`) | `scripts/probes/gnnlong5f/s2_swap_inputs.py` (pinned by the B′_GL registration; `s2_swap_run.py` runs it unchanged from any checkout) |
-| S finals: trees HS / HCS, networks NMS / NCS, seeds 0–2 | `runs/probes/gnnlong/step2/finals/{trees/hot_base_s<k>, trees/hot_C_s<k>, nets/M2_s<k>, nets/C_s<k>}` | `scripts/train_c_rankers.py` (27 threads), `scripts/train_nn_rankers.py` (24 epochs), final A's configurations; driver `scripts/probes/gnnlong_step2/finals.sh` |
-| bundle | `outputs/bundles/casmi-v3-s3t17c-nn-gl` (`casmi_bundle.json` SHA256 `879729f0…`) | `scripts/probes/gnnlong_step2/derive_gl_bundle.py` |
-| notebook | `build_gnnlong_gl/` (`kaggle_submission.ipynb` `46d9c519…`, `kernel-metadata.json` `64ba4f83…`) | `scripts/build_submission.py` |
+| GNN-long final | `runs/fwd_20261203T182200Z` (best epoch 19 of 24, dev NLL 3.6686; `best.pt` SHA256 `78758976…` = S_g's `forward2l_best.pt` = S_g5's `gl_gfwd_best.pt`) | the same; driver `scripts/probes/gnnlong5f/train_final.sh` |
+| five-fold GNN-long CV scores | `runs/fwdcv_gnnlong24_20261203/scores.parquet` (18,743,774 rows, SHA256 `44481359…`; its fold 0 = `runs/probes/upstream_f0/gnnlong/scores/l24`) | `scripts/probes/gnnlong5f/fwd_score_fold.py` (folds 1–4; fold 0 by the screening's `scripts/probes/upstream_f0/fwd_score_f0.py` with `uf0_common.py`, the same scorer for fold 0), `assemble.py` (coverage gate against the production scores) |
+| L768 fold models 0–4 and final | `runs/fwd_20261204T214905Z` (fold 0), `runs/fwd_20261205T035356Z`, `…T035556Z`, `…T134954Z`, `…T135409Z` (folds 1–4); final `runs/fwd_20261206T005228Z` (S_g5's `gl_gfwd768_*`) | the GNN-long command with `--dim 768 --gnn-layers 10`; drivers `gnn768` `chain.sh` (fold 0), `scripts/probes/gnn768/train_folds.sh` and `train_final.sh` |
+| five-fold L768 CV scores | `runs/probes/gnn768/5fold/s2/l768_cv` | `gnn768add` `chain_score.sh` (`gnnlong5f` `fwd_score_fold.py`) and `s2_assemble.py` |
+| FF-L24 fold models 0–4 and final | `runs/probes/train_audit2/fragforward/runs/ffwd_20261204T153657Z` (fold 0, FF-LEN), `runs/probes/ffadd/runs/ffwd_20261206T114903Z`, `…T141518Z`, `…T164031Z`, `…T190654Z` (folds 1–4); final `runs/probes/deploy5/ff_final/runs/ffwd_20261207T192901Z` (S_g5's `gl_ffwdl_*`) | `scripts/train_fragforward.py`; drivers `train-audit2` `ff_chain.sh`, `ffadd` `ffadd_chain.sh`, `deploy5` `ff_final.sh` |
+| five-fold FF-L24 CV scores | `runs/probes/ffadd/s2/ffl24_cv` | `ffadd` `ff_score_fold.py` per fold, then `s2_ffl_cv.py --stage assemble` |
+| S_g's S ranker inputs | `runs/probes/gnnlong/5fold/s2/inputs/base_f<k>/inputs.parquet`: the production inputs `runs/repro_x17c/base_f<k>` with the six `gfwd_*` columns derived from the five-fold GNN-long scores (SHA256 `e5079c8c…`, `7c8c1685…`, `489ca1ce…`, `949f7908…`, `682248ef…`; in `.../s2/gates/b_f<k>.json`; deleted after use) | `scripts/probes/gnnlong5f/s2_swap_inputs.py` (pinned by the B′_GL registration; `s2_swap_run.py` runs it unchanged from any checkout) |
+| S_g5's S ranker inputs | five tables in RAM: S_g's plus `gfwd768_*` from `l768_cv` and `ffwdl_*` from `ffl24_cv` (SHA256 `ed7be6f9…`, `c96e8948…`, `799771d4…`, `c04b1cae…`, `cd6ad9d9…`, folds 0–4; in `runs/probes/ffadd/s2/gates/inputs5_f<k>.json`) | `ffadd` `scripts/probes/ffadd/s2_inputs5.py` (S_g's table by `gnnlong5f` `s2_swap_inputs.py`, `gfwd768_*` by `gnn768add` `s2_inputs.py`; gates E0 / F1–F3); for the finals regenerated by `deploy5` `regen_inputs5.py` |
+| S finals: trees HS / HCS, networks NMS / NCS, seeds 0–2 | S_g: `runs/probes/gnnlong/step2/finals/{trees/hot_base_s<k>, trees/hot_C_s<k>, nets/M2_s<k>, nets/C_s<k>}`; S_g5: `runs/probes/deploy5/finals5/{trees,nets}/…` (the same names) | `scripts/train_c_rankers.py` (27 threads), `scripts/train_nn_rankers.py` (24 epochs), final A's configurations; drivers `scripts/probes/gnnlong_step2/finals.sh` (S_g) and `scripts/probes/deploy5/finals5.sh` (S_g5, on the hot runs' 85-feature views `runs/probes/ffadd/s2/hot85/m3_<UTC>`) |
+| bundles | `outputs/bundles/casmi-v3-s3t17c-nn-gl` (`casmi_bundle.json` SHA256 `879729f0…`), `outputs/bundles/casmi-v3-s3t17c-nn-g5` (`18fed547…`) | `scripts/probes/gnnlong_step2/derive_gl_bundle.py`, `scripts/probes/deploy5/derive_g5_bundle.py` |
+| notebooks | `build_gnnlong_gl/` (`kaggle_submission.ipynb` `46d9c519…`, `kernel-metadata.json` `64ba4f83…`), `build_g5/` (`91db9166…`, `cce896be…`) | `scripts/build_submission.py` |
 
-Two checkouts. The training steps ran on main 5b45970's code (`train_forward.py`, `train_c_rankers.py`, `train_nn_rankers.py`,
-`train_m3.py`, `src/`); the deployment on branch `gnnlong-step2` (src = popkey f67691d + `casmi.submission.gl_arm` and the changed
-`submission/v3.py`, `ranker/inference.py`, aa69cbf). Branch `gnnlong5f` is main 5b45970 plus the probe scripts of this section;
-`gnnlong-step2` holds `gnnlong5f` merged. `finals.sh` refuses training scripts other than main 5b45970's (SHA256 pins), so the training
-steps run from a `gnnlong5f` checkout (popkey's `train_m3.py` differs from it only by the opt-in `--popularity-alias`). Every script
-finds its checkout itself (`CASMI_REPO` overrides), `CASMI_PY` names the interpreter and `CASMI_GPU_LOCK` the GPU lock file; the
-defaults are the layout of our runs.
+Checkouts. The training steps ran on main 5b45970's code (`train_forward.py`, `train_fragforward.py`, `train_c_rankers.py`,
+`train_nn_rankers.py`, `train_m3.py`, `src/`; the drivers check their SHA256 and refuse a tree with tracked changes under `src/`); the
+GNN runs go through `scripts/probes/gnnlong_train/train_wrap.py` (branch `gnnlong5f`), which caps GPU memory and optionally checkpoints
+activations and then runs `train_forward.py` unchanged (no number changes). The S_g deployment ran on branch `gnnlong-step2` (src =
+popkey f67691d + `casmi.submission.gl_arm` and the changed `submission/v3.py`, `ranker/inference.py`, aa69cbf), S_g5's on branch
+`deploy5`. The probe code is on pushed branches (`git show <branch>:<path>`): `gnnlong5f` (main 5b45970 plus the GNN-long probe
+scripts), `gnnlong-step2` (holds `gnnlong5f` merged), `gnn768`, `gnn768add`, `ffadd`, `deploy5` and `train-audit2`; the L768 fold 1–4
+and final drivers `scripts/probes/gnn768/train_folds.sh` / `train_final.sh` and the GNN-long fold-0 scorer
+`scripts/probes/upstream_f0/fwd_score_f0.py` / `uf0_common.py` are kept verbatim since 2026-12-09 (the gnn768 drivers name
+`/root/Enveda-CASMI-2026`). `finals.sh` refuses training scripts other than main 5b45970's (SHA256 pins), so the training steps run from
+a `gnnlong5f` checkout (popkey's `train_m3.py` differs from it only by the opt-in `--popularity-alias`); `finals5.sh` likewise, from a
+checkout given by `CASMI_REPO`. Every `gnnlong5f` / `gnnlong-step2` script finds its checkout itself (`CASMI_REPO` overrides), `CASMI_PY`
+names the interpreter and `CASMI_GPU_LOCK` the GPU lock file; the defaults are the layout of our runs. Records and inputs:
+`lineage/README.md` (the `probes/...` rows and the S_g / S_g5 note).
+
+```bash
+# GNN-long (L24: the production GNN recipe, 24 epochs, seed 1234, best.pt by nested dev NLL; registration runs/probes/gnnlong/registration_5fold.md)
+#   fold 0: gnnlong5f scripts/probes/gnnlong_train/pipeline.sh, arm l24 (--fold 0)         -> probes/gnnlong/assets/l24
+#   folds 1-4: gnnlong5f scripts/probes/gnnlong_train/train_folds.sh, per fold
+python scripts/probes/gnnlong_train/train_wrap.py --annot runs/annot_full_20261010T012540Z --m1-run runs/m1_20261011T042236Z --fold $f \
+  --k 30000 --encoder gnn --dim 512 --gnn-layers 8 --hidden 2048 --layers 3 --dropout 0.1 --lr 0.001 --batch-size 1024 --epochs 24 \
+  --min-explained 0.5 --min-vocab-share 0.3 --dev-max 5000 --seed 1234            # -> fwd_20261203T030137Z, T030336Z, T081525Z, T081915Z
+#   five-fold CV scores: gnnlong5f scripts/probes/gnnlong5f/chain.sh (fwd_score_fold.py per fold, then assemble.py) -> fwdcv_gnnlong24_20261203;
+#          its fold 0 = probes/upstream_f0/gnnlong/scores/l24 by scripts/probes/upstream_f0/fwd_score_f0.py (the same scorer for fold 0;
+#          git-ignored then, kept as a record; chain.sh GL_SCORE_FOLD0=1 rescores fold 0 with fwd_score_fold.py)
+#   final: gnnlong5f scripts/probes/gnnlong5f/train_final.sh = the same command with --fold -1 --m1-run runs/m1_20261008T190411Z
+#          -> fwd_20261203T182200Z (S_g's forward2l_*, S_g5's gl_gfwd_*)
+# L768 (GNN 768 wide, 10 layers, otherwise GNN-long; registration runs/probes/gnn768/5fold/registration.md)
+#   fold 0: gnn768 scripts/probes/gnn768/chain.sh                                           -> fwd_20261204T214905Z
+#   folds 1-4: scripts/probes/gnn768/train_folds.sh (the GNN-long command with --dim 768 --gnn-layers 10) -> fwd_20261205T035356Z,
+#          T035556Z, T134954Z, T135409Z
+#   five-fold CV scores: gnn768add scripts/probes/gnn768add/chain_score.sh (gnnlong5f fwd_score_fold.py) and s2_assemble.py
+#          -> runs/probes/gnn768/5fold/s2/l768_cv
+#   final: scripts/probes/gnn768/train_final.sh (--fold -1 --m1-run runs/m1_20261008T190411Z) -> fwd_20261206T005228Z (S_g5's gl_gfwd768_*)
+# FF-L24 (FragForward, 24 epochs, seed 1234, best.pt by nested dev_mrr; registration runs/probes/ffadd/registration.md)
+python scripts/train_fragforward.py --annot runs/annot_full_20261010T012540Z --m1-run runs/m1_20261011T042236Z --fold $f \
+  --dim 512 --gnn-layers 8 --frag-dim 128 --hidden 512 --dropout 0.1 --null-prior 0.45 --null-tau 0.05 --lr 0.001 --batch-size 512 \
+  --epochs 24 --min-explained 0.5 --max-peaks 64 --dev-max 5000 --dev-decoys 49 --seed 1234 --workers 12
+#   fold 0: train-audit2 scripts/probes/train_audit2/ff_chain.sh (FF-LEN)                -> probes/train_audit2/fragforward/runs/ffwd_20261204T153657Z
+#   folds 1-4: ffadd scripts/probes/ffadd/ffadd_chain.sh                                  -> probes/ffadd/runs/ffwd_20261206T114903Z, T141518Z, T164031Z, T190654Z
+#   five-fold CV scores: ffadd ff_score_fold.py per fold, then s2_ffl_cv.py --stage assemble -> runs/probes/ffadd/s2/ffl24_cv
+#   final: deploy5 scripts/probes/deploy5/ff_final.sh = the command with --fold -1 (without --all-structures: nested dev kept, best.pt
+#          the dev-selected epoch 15; ff_final_check.py -> runs/probes/deploy5/ff_final/ff_final_check.json)
+#          -> probes/deploy5/ff_final/runs/ffwd_20261207T192901Z (S_g5's gl_ffwdl_*)
+
+# S_g's S arm (gnnlong5f, gnnlong-step2)
+python scripts/probes/gnnlong5f/s2_swap_inputs.py --fold $k   # repro_x17c/base_f<k> with gfwd_* from fwdcv_gnnlong24_20261203
+#   -> runs/probes/gnnlong/5fold/s2/inputs/base_f<k>/inputs.parquet (SHA256 in .../s2/gates/b_f<k>.json; deleted after use)
+bash scripts/probes/gnnlong_step2/finals.sh                    # trees: train_c_rankers.py --config hot --arm base|C --seed s --final
+#   --folds "" --threads 27 --hot-runs runs/m3_20261025T{063530Z,092355Z,130019Z} --m1-run runs/m1_20261011T042236Z --base-dumps <S tables>
+#   [--c-dumps runs/repro_x17c/C_f<k>]; nets: train_nn_rankers.py --table M2|C --seeds 0,1,2 --final --folds "" --epochs 24 (same inputs)
+#   -> runs/probes/gnnlong/step2/finals/{trees/hot_<arm>_s<k>,nets/<T>_s<k>}
+python scripts/probes/gnnlong_step2/derive_gl_bundle.py        # (SHA256 ef0749f9..., the version of gnnlong-step2 aa69cbf) -> casmi-v3-s3t17c-nn-gl
+# S_g5's S arm (ffadd, gnn768add, deploy5)
+python scripts/probes/ffadd/s2_inputs5.py --fold $k            # S_g's table (gnnlong5f s2_swap_inputs.py) + gfwd768_* from l768_cv
+#   (gnn768add s2_inputs.py) + ffwdl_* from ffl24_cv; gates E0 / F1-F3; table SHA256 in runs/probes/ffadd/s2/gates/inputs5_f<k>.json;
+#   once: the hot runs' 85-feature views runs/probes/ffadd/s2/hot85/m3_<UTC> (g5c.make_hot85; results.parquet a link to the original)
+bash scripts/probes/deploy5/finals5.sh                         # deploy5; inputs: regen_inputs5.py per fold (the tables, checked against
+#   inputs5_f<k>.json); trees and nets: the S_g commands with --hot-runs runs/probes/ffadd/s2/hot85/m3_<UTC> and S_g5's tables
+#   (nets also --check-weights runs/probes/hot_c/hot_C_s0/weights.parquet) -> runs/probes/deploy5/finals5/{trees,nets}
+#   (the trees ran 12-07 with GL5_PARTS="inputs trees", the nets from s5_step3.sh step 2 with GL5_PARTS="nets")
+F=runs/probes/deploy5/finals5; HOT=runs/probes/ffadd/s2/hot85/m3_20261025T063530Z/config.json
+python scripts/probes/deploy5/finals_check_g5.py --finals $F --t2-nets group-mean --out $F/finals_check.json   # structure, T1, T2
+python scripts/probes/deploy5/derive_g5_bundle.py --base outputs/bundles/casmi-v3-s3t17c-nn --out outputs/bundles/casmi-v3-s3t17c-nn-g5 \
+  --candidate S_g5 --finals $F --slot gfwd:replace:forward2:runs/fwd_20261203T182200Z --slot gfwd768:add:forward2:runs/fwd_20261206T005228Z \
+  --slot ffwdl:add:forward3:runs/probes/deploy5/ff_final/runs/ffwd_20261207T192901Z --features-from $HOT \
+  --registration runs/probes/ffadd/registration.md --registration runs/probes/gnn768/5fold/registration.md \
+  --registration runs/probes/gnnlong/registration_5fold.md --note "..."   # (SHA256 f99e312a..., deploy5 f6b2d2d); then bundle_check_g5.py
+#   (s5_step3.sh step 4: --expect-slot gfwd / gfwd768 = their SHA256, ffwdl = ff_final_check.json -> runs/probes/deploy5/bundle_check.json)
+```
+
+The five S_g5 tables (SHA256 `ed7be6f9…`, `c96e8948…`, `799771d4…`, `c04b1cae…`, `cd6ad9d9…`, folds 0-4) lived in RAM and the S_g tables
+were deleted; `regen_inputs5.py` / `s2_swap_inputs.py` rebuild them from the kept score archives and must reproduce the recorded SHA256
+(on 2026-12-08 the input build of section 13 regenerated S_g5's five tables with S_g5's pinned code from the kept archives: all five
+equal these records, gate E5 in `runs/probes/deploy5/finals6p/gates/sg6_s2/`). `s5_step3.sh` (deploy5) runs the S_g5 deployment from
+the networks on (finals check, bundle, local gates, external set, notebook); the bundle derivations record each shipped file's source
+path and SHA256 (`derived_from.sources`, `block_sha256`, `hard_linked_files_sha256`; copied in `lineage/bundles/`).
+
+S_g from clean clones (the form we rebuilt on 2026-12-04; steps 1–5 of the training side):
 
 ```bash
 git clone -b gnnlong5f <repository> sg-train && cd sg-train
@@ -845,11 +929,13 @@ python scripts/build_submission.py --bundle outputs/bundles/casmi-v3-s3t17c-nn-g
   --out build_gnnlong_gl/kaggle_submission.ipynb
 ```
 
-The bundle hard-links final A's 36 files and the GNN-long final's `best.pt` (as `forward2l_best.pt`) and copies the 14 other
+The S_g bundle hard-links final A's 36 files and the GNN-long final's `best.pt` (as `forward2l_best.pt`) and copies the 14 other
 block files; the notebook embeds `src/casmi` of `gnnlong-step2` (87 modules, package SHA256 `1a10b7f5…`) and attaches the bundle by its
-dataset id.
+dataset id. S_g5's notebook (`build_g5/`) is built by the same command with `--bundle outputs/bundles/casmi-v3-s3t17c-nn-g5` from
+`deploy5` and embeds its `src/casmi` (87 modules, package SHA256 `a9ca7e95…`; against version 54 only `submission/gl_arm.py` and
+`submission/v3.py` differ).
 
-Rebuilt from clean clones (2026-12-04, Arizona time; the venv of section 0; data, artifacts and the input runs linked read-only;
+S_g rebuilt from clean clones (2026-12-04, Arizona time; the venv of section 0; data, artifacts and the input runs linked read-only;
 `gnnlong5f` 229ae5c for step 2, 0041563 for step 3, c03dc0c for step 4, `gnnlong-step2` b3f521f for the deployment, whose `src/`, derivation
 and build scripts equal the branch head's; RTX 4090, the GPU lock held; records in `runs/probes/gnnlong/repro_sg/`):
 
@@ -865,15 +951,146 @@ and build scripts equal the branch head's; RTX 4090, the GPU lock held; records 
 
 Not rerun: the five GNN-long fold models (about 14 GPU hours) and their scoring (GPU); the S finals (the trees are byte-identical only
 with the same LightGBM thread count, 27, as the hot-C finals of section 11; the networks train on the GPU and are not bit for bit, section
-11). Recorded gaps:
+11); for S_g5, the L768 and FF-L24 fold models and finals, their scoring, the S_g5 finals and the derivation (S_g5's five input tables
+were regenerated, above). Recorded gaps:
 
-- the screening's fold-0 scorer (`scripts/probes/upstream_f0/fwd_score_f0.py`) is git-ignored and not in the repository; `fwd_score_fold.py`
-  is that scorer with the fold as an argument (its docstring), and a rebuild scores fold 0 with it (`GL_FOLD0_SCORES`); not compared bit
-  for bit with the screening's file;
+- the screening's fold-0 scorer (`scripts/probes/upstream_f0/fwd_score_f0.py` with `uf0_common.py`) was git-ignored when it ran and is
+  kept verbatim since 2026-12-09 (both files older than the run; their run record `probes/upstream_f0/gnnlong/scores/l24` has no git
+  commit); `fwd_score_fold.py` is that scorer with the fold as an argument (its docstring), and a rebuild scores fold 0 with it
+  (`GL_FOLD0_SCORES`); not compared bit for bit with the screening's file;
 - the GNN-long runs recorded a dirty main checkout (`git_dirty`; the digest covers tracked changes and the untracked files, and that
-  checkout held many untracked probe folders) with no untracked code under `scripts/` or `src/` loaded (`git_untracked_code` null); the wrapper itself ran from `runs/probes/gnnlong/code/train_wrap.py` (SHA256 `7e63ebb9…`), which the tracked
-  `scripts/probes/gnnlong_train/train_wrap.py` equals but for how it finds the repository;
-- the bundle's `derived_from.git_commit` is the main checkout's HEAD 5b45970, not the code snapshot's aa69cbf: the derivation ran from a
-  snapshot under `runs/probes/gnnlong/step2/code`, whose `COMMIT` file (written later) the script looks for one folder too high;
+  checkout held many untracked probe folders) with no untracked code under `scripts/` or `src/` loaded (`git_untracked_code` null); the
+  wrapper itself ran from `runs/probes/gnnlong/code/train_wrap.py` (SHA256 `7e63ebb9…`), which the tracked
+  `scripts/probes/gnnlong_train/train_wrap.py` equals but for how it finds the repository; the new forward runs and the S finals of
+  S_g5 record main 5b45970 with `git_dirty` true in the same way;
+- S_g's bundle's `derived_from.git_commit` is the main checkout's HEAD 5b45970, not the code snapshot's aa69cbf: the derivation ran from a
+  snapshot under `runs/probes/gnnlong/step2/code`, whose `COMMIT` file (written later) the script looks for one folder too high; the
+  derivation script's recorded SHA256 (`ef0749f9…`) is the aa69cbf version, not the branch head's (which finds its checkout); S_g5's
+  `derived_from.git_commit` is deploy5 f6b2d2d, where `derive_g5_bundle.py` (`f99e312a…`) is committed;
+- `runs/probes/gnn768/5fold/s2/l768_cv` records git 5b13ea0, clean, but its assembler `scripts/probes/gnn768add/s2_assemble.py` is not in
+  5b13ea0: it was first committed in 0f66682 (`gnn768add`, 2026-12-06 01:13 UTC), nine minutes after the run folder (01:04 UTC); the
+  git-ignored probe script was neither tracked nor counted as untracked, so the record shows a clean tree (the mechanism of section 9's
+  model C note);
+- the hot runs' 85-feature views (`runs/probes/ffadd/s2/hot85/m3_<UTC>`, made by `ffadd`'s `g5c.py`) keep the original runs' git commit;
+  the L768 drivers `train_folds.sh` / `train_final.sh` name `/root/Enveda-CASMI-2026` and run only in a checkout at that path; the inputs
+  of `runs/probes/ffadd/s2/ffl24_cv` include the production FragForward fold models (`production_fold_model`), used by its equivalence
+  gate, not for training;
+- the S arm's input tables were not kept (S_g's deleted, S_g5's in RAM); `lineage/declared.json` declares the score archives they were
+  made from (marked * in `lineage/README.md`);
 - the registration files and every run record live under `runs/` (git-ignored; on this machine and its backups); the bundle records their
   SHA256.
+
+## 13. S_g6′: ML48 in the S arm of S_g5
+
+S_g6′ (bundle `casmi-v3-s3t17c-nn-g6p`, `casmi_bundle.json` SHA256 `e198bcbe…`; registration `runs/probes/tune1206/registration.md`
+section 3 and its appendices) is S_g5 (section 12) with the S arm's MLP forward columns from ML48: the MLP forward model of section 5
+(the recipe of `fwd_20261010T040025Z`) trained for 48 epochs instead of 8, seed 1234, and used at its last epoch. The bundle is A′
+(every file a hard link) plus the block `gnnlong` with four forward slots, `fwd` (the ML48 final in replace mode on `forward`: the S
+arm's six `fwd_*` columns come from it instead of the production MLP), `gfwd`, `gfwd768` and `ffwdl` (S_g5's three files), and the S
+arm's four groups retrained on input tables whose `fwd_*` columns come from ML48's five-fold CV scores. Molecules with s* ≥ 0.8 keep
+A′'s list, as in S_g and S_g5; everything else is S_g5's. New trained parts:
+
+| part | ours | made by |
+|---|---|---|
+| ML48 fold models 0–4 | `runs/probes/tune1206/final/ML48` (fold 0; run `runs/probes/tune1206/runs/fwd_20261207T085659Z`), `runs/probes/tune1206/folds/ML48/w/f1` … `w/f4` (runs `runs/probes/tune1206/folds/ML48/runs/fwd_20261207T160615Z`, `…T160645Z`, `…T173806Z`, `…T174041Z`); epoch 47 of 0–47 each, weights SHA256 `977a1047…`, `39b9f291…`, `450e01ec…`, `dbecb851…`, `988a11f0…` | `scripts/train_forward.py` of `tune1206w2` / `tune1206folds` (SHA256 `c9952053…`); the last epoch taken by `scripts/probes/tune1206/tune_ckpt.py final` (`final.json`); drivers `tune_wave2.sh` (fold 0, `tune1206w2`) and `tune_folds.sh` (folds 1–4, `tune1206folds`) |
+| ML48 five-fold CV scores | per fold `runs/probes/tune1206/scores/ML48` (fold 0) and `runs/probes/tune1206/folds/ML48/f<k>` (`scores.parquet`, `config.json`, `provenance.json`); assembled `runs/probes/sg6/s2/cv/mlp_ML48/scores.parquet` (18,743,774 rows, the rows of the production MLP archive `runs/fwdcv_20261020T132042Z`; SHA256 `5cfa8012…`) | `scripts/probes/regaudit/forward_cv_dev.py` (SHA256 `2532b836…`; `tune1206w2` / `tune1206folds`), `scripts/probes/sg6/s6_assemble.py` (`sg6`; coverage gate against the production archive) |
+| ML48 final | `runs/probes/tune1206/finals/ML48/w/final` (run `runs/probes/tune1206/finals/ML48/runs/fwd_20261208T090105Z`; `--fold -1 --all-structures`: 1,858,164 spectra of 264,772 structures, no dev split; epoch 47; `best.pt` SHA256 `47361cef…` = the bundle's `gl_fwd_best.pt`; vocabulary `1c8bebcc…` = the production MLP final's) | the same trainer; driver `scripts/probes/tune1206/tune_final.sh --mlp ML48` (`tune1206folds`); run check `t3_check.py` (`runs/probes/tune1206/finals/ML48/logs/check_final.json`); record `provenance_final.json` |
+| S ranker inputs | five tables in RAM: S_g5's tables (section 12) with the six `fwd_*` columns re-derived from the assembled ML48 scores; SHA256 `52171f61…`, `b5aba305…`, `0064411c…`, `34b5cd8b…`, `5b3834c3…` (folds 0–4; records `runs/probes/sg6/s2/gates/inputs6_f<k>.json`) | `scripts/probes/sg6/s6_inputs.py` (S_g5's table by `ffadd`'s pinned `s2_inputs5.py`, then S_g's `s2_swap_inputs.derive` on the ML48 scores; gates E5 / H1 / H2 / H3); for the finals rebuilt by `scripts/probes/deploy5/regen_inputs6.py` (`deploy5`) |
+| S finals: trees H / HC, networks NM / NC, seeds 0–2 | `runs/probes/deploy5/finals6p/{trees/hot_base_s<k>, trees/hot_C_s<k>, nets/M2_s<k>, nets/C_s<k>}` | main 5b45970's `scripts/train_c_rankers.py` (27 threads) and `scripts/train_nn_rankers.py` (24 epochs), S_g5's commands; driver `scripts/probes/deploy5/finals5.sh` |
+| bundle | `outputs/bundles/casmi-v3-s3t17c-nn-g6p` (61 files) | `scripts/probes/deploy5/derive_g5_bundle.py` (SHA256 `f99e312a…`, S_g5's script) |
+| notebook | `build_g6p/` (`kaggle_submission.ipynb` `91db9166…`, byte-identical to S_g5's `build_g5/` notebook of kernel version 55: the same embedded package `a9ca7e95…`, 87 modules; `kernel-metadata.json` `a0ad3cc8…`, S_g5's but for the bundle dataset `chronoscop/casmi-v3-s3t17c-nn-g6p`) | `scripts/build_submission.py` of `deploy5` 69ebab6 |
+
+Four pushed branches hold the code. `tune1206w2` is main 5b45970 plus the trainer switches and the probe scripts of the regularisation
+audit and the two tuning waves (`forward_cv_dev.py`, `tune_ckpt.py`, `tune_wave2.sh`): its `scripts/train_forward.py` (SHA256
+`c9952053…`) is main's with opt-in switches (`--weight-decay`, `--input-dropout`, `--wd-matrix-only`, `--ema-decay`, `--sched`,
+`--struct-cap`, `--struct-power`, `--pin-lib-shares`, `--encoder-dropout` / `--head-dropout`, `--all-structures`, `--check-setup`) whose
+defaults leave main's training unchanged. `tune1206folds` is `tune1206w2` plus the fold and final drivers (`tune_folds.sh`,
+`tune_final.sh` on `t3lib.sh`), the run checks `t3_check.py` and the fresh-fold gate reader `stoploss_tune.py`. `sg6` is main 5b45970
+plus the S_g6 CV pipeline (`s6_train.sh`, `s6_assemble.py`, `s6_inputs.py`, `build_s6.py`, `read_s6.py`) and byte copies of S_g5's
+pinned scripts. `deploy5` is S_g5's deployment branch plus `s6p_step3.sh`, `regen_inputs6.py`, `finals_check_g6p.py`, `s6p_checks.py`
+and `kaggle_plan_g6p.py`. The `src/` of the first three is main 5b45970's; `deploy5`'s is S_g5's deployment tree. The ML48 recipe passes
+`--ema-decay 0.999` (it only writes a report-only `ema.pt`; the weights used are the raw last epoch) and the final `--all-structures`,
+which main's trainer does not have: train from a `tune1206folds` checkout. The ML48 records show git 5b45970 with `git_dirty` true
+because `run_cv.git_state` reads the checkout of the imported `casmi` package (the drivers put the main checkout's `src/`, equal to
+these branches', on `PYTHONPATH`), not the trainer's; the trainer's path and SHA256 are in the probe folders' `*.trainer` files and in
+`provenance_final.json`. The recipe names `runs/m1_20261011T042236Z` (the regularisation audit's commands) where the production MLP
+final and the GNN-long final name `runs/m1_20261008T190411Z`; with `--fold -1 --all-structures` both give the same training rows and
+vocabulary (`provenance_final.json`). The fold models trained on an RTX 4090 (fold 0 alone, folds 1–4 two at a time, about 95 minutes
+each; scoring 5–12 minutes and about 48 GB of RAM per fold), the final on an RTX 5090 (34 minutes). The probe drivers name their
+checkouts by absolute path: the main checkout `/root/Enveda-CASMI-2026`, which holds data, artifacts and runs (`t3lib.sh`'s `R`,
+`g6c.py`'s `ROOT`), and one worktree per branch (`t3lib.sh`'s `W3`, `s6_train.sh`'s `HERE`, `regen_inputs6.py`'s `SG6`, `s6p_step3.sh`'s
+`W`); a rebuild recreates that layout (`git worktree add`) or edits those constants. Two imports of the table builder sit outside `sg6`,
+both pinned by SHA256: S_g's `s2_swap_inputs.py` is read from the main checkout's `scripts/probes/gnnlong5f/` (a git-ignored copy there,
+`58590e3f…`, the file of `gnnlong5f`, `gnnlong-step2` and `deploy5`), and S_g5's `g5c.py` imports S_g4's `g4c.py` (`5f7bef10…`) from a
+`gnn768add` worktree. `finals5.sh` takes `CASMI_REPO`, `CASMI_PY` and `CASMI_GPU_LOCK`, and refuses training scripts other than main
+5b45970's (`train_m3.py` included), so its `CASMI_REPO` is a checkout of main 5b45970 or `sg6`, not `deploy5`.
+
+```bash
+# ML48 (tune1206folds; inputs as section 12's GNN-long: runs/annot_full_20261010T012540Z, runs/m1_20261011T042236Z and their assets)
+python scripts/train_forward.py --annot runs/annot_full_20261010T012540Z --m1-run runs/m1_20261011T042236Z --fold $f \
+  --k 30000 --encoder mlp --hidden 2048 --layers 3 --lr 0.001 --batch-size 1024 --min-explained 0.5 --min-vocab-share 0.3 \
+  --dev-max 5000 --epochs 48 --seed 1234 --dropout 0.1 --ema-decay 0.999     # f = 0..4; the final: --fold -1 and --all-structures
+python scripts/probes/tune1206/tune_ckpt.py final --run <run> --out <weights folder> --expect-epoch 47   # last epoch -> best.pt
+RA_DEVICE=cuda PYTHONPATH=scripts python scripts/probes/regaudit/forward_cv_dev.py --models $f=<weights folder> --folds $f \
+  --pubchem-run runs/pcx_20261014T172314Z --generated-run runs/gen_20261020T084817Z     # fold f's CV scores (not for the final)
+#   fold 0: tune1206w2 scripts/probes/tune1206/tune_wave2.sh (arm ML48) -> runs/probes/tune1206/runs/fwd_20261207T085659Z,
+#          weights runs/probes/tune1206/final/ML48, scores runs/probes/tune1206/scores/ML48
+#   folds 1-4: scripts/probes/tune1206/tune_folds.sh --mlp ML48 -> runs/probes/tune1206/folds/ML48/{runs/fwd_<UTC>, w/f<k>, f<k>};
+#          the fresh-fold gate stoploss_tune.py -> runs/probes/tune1206/stoploss_mlp.json (pass)
+#   final: scripts/probes/tune1206/tune_final.sh --mlp ML48 (refuses without that passing reading)
+#          -> runs/probes/tune1206/finals/ML48/{runs/fwd_20261208T090105Z, w/final} (t3_check.py, provenance_final.json)
+
+# S_g6''s S arm, CV part (sg6): the assembled scores and the input tables
+python -I scripts/probes/sg6/s6_assemble.py --tag s2 --mlp ML48 --gnn - --family mlp   # -> runs/probes/sg6/s2/cv/mlp_ML48
+python -I scripts/probes/sg6/s6_inputs.py --tag s2 --mlp ML48 --gnn - --fold $k        # -> /dev/shm/casmi_sg6/inputs/base_f<k>
+#   (driver scripts/probes/sg6/s6_train.sh --mlp ML48 --gnn -: also the CV fold rankers, the rank tables build_s6.py and the reading
+#    read_s6.py, the evidence behind S_g6; none of them is a weight of the bundle). s6_assemble.py checks the records the ML48 drivers
+#    write next to each fold's scores (provenance.json, probe.json, the folds' END marker), so the scores come from the drivers, not
+#    from the bare commands above
+# Deployment (deploy5; driver scripts/probes/deploy5/s6p_step3.sh, steps 1-3 and 6)
+python -I -B scripts/probes/deploy5/regen_inputs6.py --tag s2 --fold $k --gates runs/probes/deploy5/finals6p/gates
+#   -> /dev/shm/casmi_deploy5/inputs6/base_f<k> (s6_inputs.build imported unchanged; must equal inputs6_f<k>.json's SHA256)
+T6=$(python -I -B scripts/probes/deploy5/regen_inputs6.py --tag s2 --print-sha)
+GL5_PARTS=trees GL5_REGEN=0 GL5_INPUTS_DIR=/dev/shm/casmi_deploy5/inputs6 GL5_TABLE_SHA=$T6 GL5_OUT=runs/probes/deploy5/finals6p \
+  bash scripts/probes/deploy5/finals5.sh     # then GL5_PARTS=nets with the same variables (section 12's tree and network commands)
+F=runs/probes/deploy5/finals6p; HOT=runs/probes/ffadd/s2/hot85/m3_20261025T063530Z/config.json
+python scripts/probes/deploy5/finals_check_g6p.py --finals $F --fold-records runs/probes/sg6/s2/model_records --table-sha $T6 \
+  --out $F/finals_check.json   # finals_check_g5.py --t2-nets group-mean, plus every network final's dev delta vs S_g's >= -.006
+python scripts/probes/deploy5/derive_g5_bundle.py --base outputs/bundles/casmi-v3-s3t17c-nn --out outputs/bundles/casmi-v3-s3t17c-nn-g6p \
+  --candidate S_g6-mlp --finals $F --slot fwd:replace:forward:runs/probes/tune1206/finals/ML48/w/final \
+  --slot gfwd:replace:forward2:runs/fwd_20261203T182200Z --slot gfwd768:add:forward2:runs/fwd_20261206T005228Z \
+  --slot ffwdl:add:forward3:runs/probes/deploy5/ff_final/runs/ffwd_20261207T192901Z --features-from $HOT \
+  --registration runs/probes/tune1206/registration.md --registration runs/probes/ffadd/registration.md \
+  --registration runs/probes/gnn768/5fold/registration.md --registration runs/probes/gnnlong/registration_5fold.md --note "..."
+#   then bundle_check_g5.py (--expect-slot fwd = the ML48 final's best.pt SHA256, gfwd / gfwd768 = theirs, ffwdl = ff_final_check.json)
+#   -> runs/probes/deploy5/bundle_check6p.json, and s6p_checks.py bundle-vs-g5 (S_g5's bundle + the fwd slot + the new groups)
+python scripts/build_submission.py --bundle outputs/bundles/casmi-v3-s3t17c-nn-g6p --pubchem-dataset chronoscop/casmi-pubchem-index \
+  --popularity-dataset chronoscop/casmi-pubchem-popularity --popularity-split-dataset chronoscop/casmi-pubchem-popularity-split \
+  --popularity-alias-dataset chronoscop/casmi-popularity-alias --popularity-alias-dir outputs/datasets/casmi-popularity-alias \
+  --accelerator NvidiaTeslaT4 --docker-image gcr.io/kaggle-private-byod/python@sha256:2757e0c7d1e0a9cb43da657b97e223c321a98f5014bdf64f44f2f6b083ad2b2f \
+  --out build_g6p/kaggle_submission.ipynb    # version 54's (S_g's) arguments with --bundle changed
+```
+
+The bundle hard-links A′'s 36 files (the same files as S_g5's) and the four forward slots' `best.pt` and copies the 19 other block
+files; `derived_from.sources` / `block_sha256` record each block file's source and SHA256 (copied in `lineage/bundles/`).
+`derived_from.git_commit` is 69ebab6, the `deploy5` checkout's HEAD when the derivation ran (2026-12-08 14:46 UTC): the step-3 driver
+(`s6p_step3.sh`, SHA256 `e157f097…`) had started at aba2d94, and the three commits made on the branch meanwhile (ea32655, 8ea78e3,
+69ebab6: `g5x_run.sh`, `g5x_noise.py`, `r12_check.py` and its test) changed none of the 37 files it pins nor `src/`, which it checked
+again before every step; `derive_g5_bundle.py` is the same file from f6b2d2d to 69ebab6. The finals' records show main 5b45970 with
+`git_dirty` true, as S_g5's: the digest covers the main checkout's tracked changes and untracked files, and `finals5.sh` starts only
+when `src/` and the trainers have no tracked changes. `s6p_step3.sh` goes on to its step 6 only when the external-set lines for
+replacing S_g5 pass; step 6 (notebook, `nb_diff_g5.py` against version 54, local notebook smoke, upload check) ran on 2026-12-09 from a
+driver of that step alone (`scripts/probes/bslot/s6p_step6.sh`, branch `bslot`) with the same pinned scripts, the notebook embedding
+`deploy5` 69ebab6.
+
+Checks (2026-12-08 / 12-09, on the runs above; nothing here was rebuilt from a clean clone):
+
+| item | result |
+|---|---|
+| S ranker inputs, rebuilt for the finals by `regen_inputs6.py` from the kept score archives (the S_g6 pipeline's RAM tables were deleted) | all five byte-identical to the S_g6 pipeline's (`runs/probes/deploy5/finals6p/gates/regen6_s2_f<k>.json`: kept false, equal true; 3.4–3.9 minutes per fold); inside the same build S_g5's five tables were regenerated by S_g5's pinned code and equal S_g5's records (`ed7be6f9…`, `c96e8948…`, `799771d4…`, `c04b1cae…`, `cd6ad9d9…`; gate E5, `runs/probes/deploy5/finals6p/gates/sg6_s2/`) |
+| finals check (`finals_check_g6p.py`) | pass (`runs/probes/deploy5/finals6p/finals_check.json`); network finals' dev deltas vs S_g's: M2 −.0036 / −.0008 / +.0022, C +.0004 / +.0014 / +.0020 (floor −.006) |
+| bundle (`bundle_check_g5.py`, `s6p_checks.py bundle-vs-g5`) | pass: 36 hard links of A′; every block file equal to its source and record (`gl_fwd_best.pt` `47361cef…`); against S_g5's bundle only the `fwd` slot and the four groups differ |
+| notebook | `nb_diff_g5.py` against version 54: 87 modules, only `submission/gl_arm.py` and `submission/v3.py` changed (S_g5's deployment code); local notebook smoke on the RTX 5090 (20 molecules): `smoke_compare.py` and `check_gate_gl.py` pass, the four slots present |
+
+Not rerun: the ML48 fold models and final (GPU), their scoring, the finals (the trees are byte-identical only with the same LightGBM
+thread count, 27; the networks train on the GPU and are not bit for bit, section 11), the derivation and the notebook from clean clones.

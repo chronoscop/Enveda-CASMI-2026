@@ -59,6 +59,12 @@ official metric (`src/casmi/metric/official.py`) is a verbatim copy of the compe
 [`lineage/`](lineage/README.md) records, for each submitted bundle, every run and asset it was built from (configuration,
 producing script, git commit), so each model can be traced back to the sources above.
 
+No new source for S_g6′ (bundle `casmi-v3-s3t17c-nn-g6p`, [reproduce.md section 13](reproduce.md#13-s_g6-ml48-in-the-s-arm-of-s_g5)):
+its new models, the ML48 MLP forward model (five fold models and a final) and the S arm's ranker finals, were trained here from
+scratch on assets of the sources above, like S_g5's (reproduce.md section 12): `train.parquet` through the peak annotations, the
+binned spectra and the CV runs, plus the pool and PubChem assets that the rankers' features read. Every ML48 record has `init` and
+`resume` null, and the bundle's lineage closure ends in the same ten assets as S_g5's.
+
 ## Evaluation-only data (no submission uses it)
 
 | source | version / files | licence | used for |
