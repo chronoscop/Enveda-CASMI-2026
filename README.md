@@ -40,9 +40,15 @@ network ourselves, from scratch. No NIST data and no NIST-trained weights are us
 The public leaderboard scores only about 124 molecules, so differences below about 0.02 are noise. Private scores are not
 known at the time of writing.
 
+![Public leaderboard over the competition](docs/figures/lb_journey.png)
+
+*Public leaderboard score of our main milestones. The bar shows one standard error of the public score (about 124 molecules).*
+
 ## How it works
 
-<!-- figures: pipeline, re-ranker -->
+![Pipeline](docs/figures/pipeline.png)
+
+*Candidates from three sources get evidence from library search, forward models and priors; a four-group ranker stack orders them; final A keeps a separate list for strong library matches, final B re-ranks the top 50 peak by peak.*
 
 [docs/method.md](docs/method.md) has the details and the settings. In short:
 
@@ -74,6 +80,10 @@ saw its structure.
 
 **Re-ranking (final B).** A small transformer, XENC-M, reads the measured peaks next to the spectra that five forward models
 predict for each of the top 50 candidates. It re-orders the candidates that have no training spectra.
+
+![The peak-level re-ranker XENC-M](docs/figures/xenc_m.png)
+
+*XENC-M: the movable candidates of the top 50 are rows, the query's measured peaks are columns, each cell holds the forward models' evidence for that peak; attention runs along both axes.*
 
 **Final B's other changes.**
 
