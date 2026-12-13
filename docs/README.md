@@ -53,8 +53,11 @@ ending in Z and run-folder names are UTC.
 
 - "Kernel version N" is version N of the Kaggle notebook `chronoscop/casmi26-v3-submission`. Submission numbers are Kaggle's.
 - Only the finals' eight private datasets are kept on Kaggle (see the top of reproduce.md).
-- The public repository holds `main` and the tags `final-A` and `final-B`. Branches named in the documents were merged into `main`,
-  and their commits are reachable from it. The exceptions, three unpublished commits of closed experiments, are listed at the top of
-  reproduce.md.
+- **A slot, B slot.** Kaggle lets a team select two final submissions. Final A (S_g5, kernel version 55) is the cautious slot and
+  final B (kernel version 62) the upside slot; records written earlier say "final A / B" for whatever held a slot then (dated where
+  it matters).
+- The public repository holds `main`, the tags `final-A` and `final-B`, and three lineage tags. Branches named in the documents were merged into `main`,
+  and their commits are reachable from it. The exceptions, three commits of closed experiments, are published as the tags `lineage-nmstack`,
+  `lineage-pairlab` and `lineage-c-strict` (top of reproduce.md).
 - Short hexadecimal strings are git commits (7 characters) or the first 8 characters of a SHA256, followed by "…" (or "..."). Some
   SHA256 values are given in full.

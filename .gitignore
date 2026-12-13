@@ -39,6 +39,7 @@ kaggle.json
 /build_fusion*/
 /build_external_public/
 /docs/*
+!/docs/README.md
 !/docs/method.md
 !/docs/reproduce.md
 !/docs/data_sources.md
@@ -48,6 +49,7 @@ kaggle.json
 /scripts/iceberg/
 /scripts/glacier/
 /scripts/probes/*
+!/scripts/probes/README.md
 # the probe code that made the shipped model C and final B's cold C rankers (a record; docs/reproduce.md section 9)
 !/scripts/probes/m2_rank_eval.py
 !/scripts/probes/m2_rank_rescore.py

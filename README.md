@@ -187,7 +187,8 @@ group is held out of the library), B / B_pc / C_gen (an answer reachable only th
 E (timsTOF twins), every comparison paired with a component-bootstrap interval and guarded on the class-1 views. Changes were
 also read on external exams that no submitted model trained on, external set v2 (800 molecules, 486 of them Enveda-180
 timsTOF) and MycoMSBase (161 timsTOF fungal natural products), and the late ones (docs/reproduce.md sections 12–14) were
-registered with their pass lines before their deciding readings. The public leaderboard served as a veto, a pre-registered
+registered with their pass lines before their deciding readings (the few rulings made after a reading are registered and
+marked as such; docs/README.md). The public leaderboard served as a veto, a pre-registered
 floor that a new version had to clear, and never picked a parameter.
 
 ## Setup
@@ -288,7 +289,7 @@ Both notebooks are built by `scripts/build_submission.py`; the commands are in r
 
 - The notebook calls `casmi.submission.v3.run`. On the placeholder test it ranks only 20 molecules, a smoke run; the scoring
   rerun ranks the whole hidden test.
-- Local smoke runs of the XENC-M versions (kernel versions 58–61) extrapolate the full hidden-test run to 4.0–4.25 h on a T4.
+- Local smoke runs of the XENC-M versions (kernel versions 58–62) extrapolate the full hidden-test run to 4.0–4.25 h on a T4.
   Kaggle's limit is 9 h.
 
 ## Repository layout

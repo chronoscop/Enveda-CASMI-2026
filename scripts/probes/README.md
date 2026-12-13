@@ -61,9 +61,9 @@ working vocabulary of the project:
 | `g1all/` | kernel version 62's bundle (`make_g1_bundle.py`: G1-ALL) and its gates | | yes | 14 |
 
 The CV builders and readers of sections 12–14 (S_g to S_g7, and XENC's W, P1 and P2) also import code from a snapshot of commit
-b9cf63d, a commit of the closed NMSTACK experiment that is not published:
+b9cf63d, a commit of the closed NMSTACK experiment, published as the tag `lineage-nmstack`:
 
-- `nmstack/nm_core.py` and `nm_build.py`, which are in no published commit;
+- `nmstack/nm_core.py` and `nm_build.py`, which are in that tag only;
 - `final_pair/cv_build.py`, `final_review/fr_common.py` and `blend_rankers.py`, whose copies in the snapshot equal the files in this
   folder.
 
@@ -103,4 +103,4 @@ versions 59 and 60 they also say where the scripts' SHA256 are recorded:
 - `c22restore/`: kernel version 59's gates;
 - `v60/` and `kappa/`: kernel version 60's gates and its κ reading;
 - `newlib/` and the builders of external set v2;
-- `pairlab/` and `nmstack/`: on unpublished commits, see above.
+- `pairlab/` and `nmstack/`: in the tags `lineage-pairlab` and `lineage-nmstack` only, see above.

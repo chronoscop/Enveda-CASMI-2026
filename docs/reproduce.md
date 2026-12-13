@@ -21,11 +21,12 @@ there, "final A" and "final B" name those submissions and their bundles. The fin
 section 12) and kernel version 62 (final B: section 14, last subsection). Both build on the products of sections 1–11: A′ (section 12)
 is section 10's `casmi-v3-s3t17c-nn` with the popularity alias (kernel version 52).
 
-Code. The public repository holds the branch `main` and two tags: `final-A` (2bd29c3, final A's code) and `final-B` (bd50a87, final
-B's code). Much of the work of sections 12–14 ran on feature branches. Every such branch named here was merged into `main` and is not
+Code. The public repository holds the branch `main`, the two final tags `final-A` (2bd29c3, final A's code) and `final-B` (bd50a87, final
+B's code) and three lineage tags (below). Much of the work of sections 12–14 ran on feature branches. Every such branch named here was merged into `main` and is not
 published on its own, so "branch `<name>` `<commit>`" below names a commit made on that branch; every such commit is reachable from
 `main` (`git worktree add --detach <path> <commit>` in a clone). The exceptions are three commits of closed experiments that were never
-merged and are not published: b9cf63d (NMSTACK), 8832b9f (PAIRLAB) and d2d0cac (C_strict). Section 14 says what each of them supplied.
+merged; they are published as the tags `lineage-nmstack` (b9cf63d, NMSTACK), `lineage-pairlab` (8832b9f, PAIRLAB) and
+`lineage-c-strict` (d2d0cac, C_strict). Section 14 says what each of them supplied.
 
 Contents: [0 Environment](#0-environment) · [1 Data](#1-data) · [2 Assets](#2-assets) · [3 Library search (M1)](#3-library-search-m1)
 · [4 Spectrum-to-fingerprint model (M2)](#4-spectrum-to-fingerprint-model-m2) · [5 Forward models](#5-forward-models)
@@ -1261,10 +1262,10 @@ outputs and the run folders of sections 1–13, this section reads the following
   `runs/probes/sg7/cv/s2_nets_disk/nets`, checked against `runs/probes/sg7/cv/s2/build`), which this page does not cover;
 - PAIRLAB's `runs/probes/pairlab/pairs.parquet` (SHA256 `7664bb0d…`, recorded in the placebo exports' `prep.json`), the donors of
   14.2's placebo export (`--donor-rule pairlab`); its builder `scripts/probes/pairlab/build.py` was committed only on branch `pairlab`
-  (8832b9f), a closed experiment that is not published;
+  (8832b9f, published as the tag `lineage-pairlab`), a closed experiment;
 - the C_strict lists `runs/probes/c_strict/work/batch/res_low` (`x2c.RES_LOW`: `x2_lists.py`, `x2_export.py --part inc_res|sh_res`;
   the S-arm pipelines of sections 12–13 read it too) and `runs/probes/c_strict/work/batch/ranks.parquet` (the C_strict instances'
-  `s_star_new`, `mc.CS_SSTAR`: `m_data.py`), made by the C_strict pipeline of branch `c-strict` (d2d0cac), a closed experiment that is not published;
+  `s_star_new`, `mc.CS_SSTAR`: `m_data.py`), made by the C_strict pipeline of branch `c-strict` (d2d0cac, published as the tag `lineage-c-strict`), a closed experiment;
 - untracked run-folder drivers: `runs/probes/xenc/p2/logs/ext_export.<UTC>.sh` (14.3's export as it ran, batch by batch, then
   `x2_ext_export.py katsum --strict`), `xenc_final_queue.sh` with `equiv.sh` and `local_timing.sh` in the same folder (P2's overlay,
   equivalence and local runs: 14.3b), `runs/probes/xenc/m/read_chain.sh` and `read_chain_cont.sh` (14.8), and
@@ -1293,10 +1294,10 @@ bash $S/p2/w_build.sh                    # (ran as a stamped copy under p2/logs)
 #   /dev/shm/casmi_sg7/models/rankers on 2026-12-09 and gone since: xenc_base.py then reads R16's byte copy
 #   runs/probes/sg8/cv/s3a/models/rankers (gates/trees_copy.json). On 2026-12-11 all 60 arrays equal the oof_sha256 of S_g7's build records.
 #   Fusion code: the snapshot runs/probes/nnrlong/5fold/code_b9cf63d = commit b9cf63d's scripts/ and src/ (277 files). b9cf63d is a
-#   commit of the closed NMSTACK experiment (branch nmstack), never merged and not published: its scripts/ and src/ are popkey f67691d's
+#   commit of the closed NMSTACK experiment (branch nmstack), never merged, published as the tag lineage-nmstack: its scripts/ and src/ are popkey f67691d's
 #   (in main) plus scripts/probes/nmstack/ (21 files). xc.py, gnnlong5f/s2_build.py and s2_read.py, and through them the CV builders
 #   and readers of sections 12-14 (S_g to S_g7, W, P1, P2), read nmstack/nm_core.py (933acf08…) and nmstack/nm_build.py (8307941f…)
-#   from it, pinned by SHA256; those two files are in no published commit. We made the snapshot with:
+#   from it, pinned by SHA256; in the public repository those two files are in that tag only. We made the snapshot with:
 #   mkdir -p <it> && git archive b9cf63d scripts src | tar -x -C <it>.
 #   S_g7 has no section in this file; its arrays and rank tables exist on our machine only (git ignores runs/; the records backup of
 #   2026-12-11 02:27 AZ, the private Kaggle dataset chronoscop/casmi-records-backup, deleted on 2026-12-13, held S_g7's text records
