@@ -1,9 +1,0 @@
-{
-  "final": {
-    "best_iteration": 959,
-    "dev_map25": 0.8117159097916241,
-    "train_rows": 41158375,
-    "dev_rows": 4683596,
-    "minutes": 12.9
-  }
-}

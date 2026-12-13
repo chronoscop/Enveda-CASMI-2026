@@ -1,4 +1,4 @@
-# Competition data
+# Data
 
 Put the three competition files in `data/raw/`:
 
@@ -8,23 +8,14 @@ data/raw/test.parquet
 data/raw/sample_submission.csv
 ```
 
-Either download them from the [competition data page](https://www.kaggle.com/competitions/enveda-CASMI26-molecule-id-mass-spectra/data),
-or run `bash scripts/download_data.sh`. It installs the Kaggle CLI in `.venv-kaggle-tools`,
-prints a browser authorization link when no login is saved, and needs an account that has
-accepted the competition rules.
-`train.parquet` must have SHA256 `9423f90ec08b941a9646b535bf0606183e86ff0c5a297978f5a70693d41bcd98`;
-the row-level ledgers in `data_contracts/` only apply to that file.
+Download them from the [competition data page](https://www.kaggle.com/competitions/enveda-CASMI26-molecule-id-mass-spectra/data),
+or run `bash scripts/download_data.sh`. The script installs the Kaggle CLI in `.venv-kaggle-tools` and prints a login link when
+no login is saved. Your account must have accepted the competition rules.
 
-`test.parquet` is a **format placeholder**: all 1,213 spectra are copies of enveda-180 training
-spectra (verified 2026-10-08). The hidden test set replaces it at the scoring rerun, so use it only
-to check the submission format and runtime, never as an evaluation set.
+`test.parquet` is a format placeholder: its 1,213 spectra are copies of training spectra. Kaggle replaces it with the hidden
+test when it scores a notebook. Use it to check the format and the run time, never to evaluate.
 
-External structure databases go under `data/external/`. The v3 candidate pool uses the COCONUT 2026-10 lite
-snapshot (CC0):
+External databases go in `data/external/` (COCONUT in `coconut/`, PubChem in `pubchem/` and `pubchem_meta/`);
+[docs/reproduce.md](../docs/reproduce.md#1-data) lists the files and where to get them.
 
-```bash
-mkdir -p data/external/coconut && cd data/external/coconut
-curl -L -o coconut_csv_lite-10-2026.zip https://coconut.s3.uni-jena.de/prod/downloads/2026-10/coconut_csv_lite-10-2026.zip
-```
-
-Everything in `data/` except this README is git-ignored.
+Git ignores everything in `data/` except this README.

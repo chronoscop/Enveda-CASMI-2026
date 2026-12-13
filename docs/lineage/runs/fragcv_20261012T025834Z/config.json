@@ -1,9 +1,0 @@
-{
-  "pubchem_run": "runs/pcx_20261011T154602Z",
-  "generated_run": "runs/gen_20261011T224453Z",
-  "m1_run": "runs/m1_20261011T042236Z",
-  "max_queries": 0,
-  "git_commit": "4aa48f2ece003dc48192fdf6cbc542aeeb6b526d",
-  "git_dirty": true,
-  "git_diff_sha256": "b8c69dfc2ac18404"
-}
