@@ -47,7 +47,9 @@ source .venv/bin/activate
 uv pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128   # CUDA 12.8 build
 uv pip install -r requirements.txt
 uv pip install -e . --no-deps
-pytest && pyflakes src scripts tests
+pytest; pyflakes src scripts tests
+# expected: outside /root/Enveda-CASMI-2026 one path-bound test fails (tests/test_s6p_step6.py::test_pins_r18g_list_and_helper_sha);
+# pyflakes reports six unused names in scripts/probes, whose files are kept byte-identical
 ```
 
 Worker processes default to the CPU quota of the container (`casmi.assets.available_cpus()`, cgroup-aware); `CASMI_CPUS=n`
@@ -90,7 +92,7 @@ Our assets: `structures/122c7d310005d68f`, `pool/5af2c82e445b5e69`, `library/b96
 
 ### Catalog pool (optional; not used by the final submissions)
 
-An optional step, evaluated on the CV and in two candidate submissions (A′ and B′, section 10) but not used by the final
+An optional step, evaluated on the CV and in two candidate submissions (called A′ and B′ at the time, section 10; not the A′ of sections 12–14) but not used by the final
 submissions; a rebuild of the finals skips it. It adds candidate structures from the AnalytiCon screening libraries: the pool
 extended by the catalog structures that are in neither PubChem nor the pool (the vendor's SD files, see
 [`data_sources.md`](data_sources.md); the script checks their SHA256). Nothing is retrained: the structures are candidates like any
@@ -797,11 +799,11 @@ TBx-EM (registration `runs/probes/tbx_em/decisions.md`, sections 6, 11, 12; outp
 
 ## 12. Forward families GNN-long, L768 and FF-L24, and the S arm of S_g / S_g5
 
-The A slot submissions S_g (bundle `casmi-v3-s3t17c-nn-gl`, Kaggle submission 59357310, kernel version 54, 2026-12-04; registration
+The A slot submissions S_g (bundle `casmi-v3-s3t17c-nn-gl`, Kaggle submission 59357310, kernel version 54, 2026-12-04, public 0.420; registration
 `runs/probes/gnnlong/registration_5fold.md` and its appendices A–D) and S_g5 (`casmi-v3-s3t17c-nn-g5`, submission 59534261, kernel
-version 55, 2026-12-08; registrations `runs/probes/ffadd/registration.md`, `runs/probes/gnn768/5fold/registration.md` and
+version 55, 2026-12-08, public 0.438, final A; registrations `runs/probes/ffadd/registration.md`, `runs/probes/gnn768/5fold/registration.md` and
 `runs/probes/gnnlong/registration_5fold.md`) are
-A′ (the late-November final A's bundle `casmi-v3-s3t17c-nn` of section 10 with the popularity alias, kernel version 52; every file a hard link) plus one
+A′ (the late-November final A's bundle `casmi-v3-s3t17c-nn` of section 10 with the popularity alias, kernel version 52, submission 59092181, public 0.425; every file a hard link) plus one
 block `gnnlong`: molecules with s* ≥ 0.8 keep A′'s list; the others are ranked by the S arm, A′'s four ranker groups (trees H /
 HC = `hot_base` / `hot_C`, networks NM / NC = `M2` / `C`, seeds 0-2, 0.25 each by query z) retrained on the A′ features with extra
 forward-model columns and scored at test time with the matching forward finals. S_g's columns come from a longer-trained GNN forward
@@ -1007,8 +1009,8 @@ were regenerated, above). Recorded gaps:
 
 ## 13. S_g6′: ML48 in the S arm of S_g5
 
-S_g6′ (bundle `casmi-v3-s3t17c-nn-g6p`, `casmi_bundle.json` SHA256 `e198bcbe…`; registration `runs/probes/tune1206/registration.md`
-section 3 and its appendices) is S_g5 (section 12) with the S arm's MLP forward columns from ML48: the MLP forward model of section 5
+S_g6′ (bundle `casmi-v3-s3t17c-nn-g6p`, `casmi_bundle.json` SHA256 `e198bcbe…`; Kaggle kernel version 56, submission 59611397, public
+0.444, not a final; registration `runs/probes/tune1206/registration.md` section 3 and its appendices) is S_g5 (section 12) with the S arm's MLP forward columns from ML48: the MLP forward model of section 5
 (the recipe of `fwd_20261010T040025Z`) trained for 48 epochs instead of 8, seed 1234, and used at its last epoch. The bundle is A′
 (every file a hard link) plus the block `gnnlong` with four forward slots, `fwd` (the ML48 final in replace mode on `forward`: the S
 arm's six `fwd_*` columns come from it instead of the production MLP), `gfwd`, `gfwd768` and `ffwdl` (S_g5's three files), and the S
@@ -1587,7 +1589,7 @@ version 60 (next subsection: version 59 with KAPPA-TIMS) with the class-1 gate o
 (last subsection). It is documented here because
 versions 60 and 61 are built on it and its code, xenc-deploy e8dd5f0, is in main.
 It is version 58 with the CASMI 2022 reference library restored. The S_g line's bundles (-g5, -g6p) never carried the CASMI 2022 files
-of section 2 ("CASMI 2022 reference spectra"), which final B had used from kernel version 36; they were lost when the B slot moved to
+of section 2 ("CASMI 2022 reference spectra"), which the B slot had used from kernel version 36; they were lost when the B slot moved to
 the S_g line, an oversight rather than a decision (R42). Version 59 changes two inputs of version 58 and nothing else: the bundle
 `casmi-v3-s3t17c-nn-g6p-c22` (S_g6′'s bundle plus the CASMI 2022 library and pool structures, derived by the export script of kernel
 version 36's -c22 bundles; nothing retrained) and the code dataset `chronoscop/casmi-src-xenc-m-c22` (xenc-deploy e8dd5f0). The 15

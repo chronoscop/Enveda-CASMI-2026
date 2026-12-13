@@ -3,7 +3,7 @@
 > **Status, 2026-12-13.** This page describes the base pipeline as it stood when the final pair was kernel version 34 (A) and
 > kernel version 36 (B), in late November 2026. "Final A" and "final B" below name the submissions of that time. The final
 > submissions are now kernel version 55 (A, S_g5, public 0.438) and kernel version 62 (B, public 0.443). Both build on this
-> pipeline. S_g5 adds a second ranking arm with three more forward models. Final B adds a fourth one (ML48), the peak-level
+> pipeline. S_g5 adds a second ranking arm with three new forward models. Final B adds a fourth one (ML48), the peak-level
 > re-ranker XENC-M and the CASMI 2022 library, removes the class-1 gate and extends the source shift, downward only, to the
 > molecules with s* ≥ 0.8. See the [README](../README.md) and
 > [reproduce.md sections 12–14](reproduce.md#12-forward-families-gnn-long-l768-and-ff-l24-and-the-s-arm-of-s_g--s_g5).

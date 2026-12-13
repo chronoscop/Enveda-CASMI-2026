@@ -26,7 +26,7 @@ Both finals are versions of the Kaggle notebook `chronoscop/casmi26-v3-submissio
 
 | final | kernel version | submission | public LB | git tag | construction |
 |---|---:|---:|---:|---|---|
-| A | 55 | 59534261 | 0.438 | `final-A` → 2bd29c3 | **S_g5**. Molecules with library similarity s* ≥ 0.8 keep the list of A′, the base ranker stack. Every other molecule is ranked by the S arm, A′'s rankers retrained with three more forward models (GNN-long, L768, FF-L24). |
+| A | 55 | 59534261 | 0.438 | `final-A` → 2bd29c3 | **S_g5**. Molecules with library similarity s* ≥ 0.8 keep the list of A′, the base ranker stack. Every other molecule is ranked by the S arm, A′'s rankers retrained with three new forward models (GNN-long, L768, FF-L24). |
 | B | 62 | 59777081 | 0.443 | `final-B` → bd50a87 | **S_g6′** (S_g5 with a fourth S-arm forward model, ML48) for every molecule (GATE-OFF). The first 50 rows of each list are re-ranked by the peak-level matcher XENC-M, with more weight on its peak evidence for timsTOF queries (KAPPA-TIMS). The CASMI 2022 reference library is added, and the source shift also applies to the molecules with s* ≥ 0.8 (G1-ALL). |
 
 The public leaderboard scores about 124 molecules. Differences below about 0.02 are within its noise.
@@ -206,7 +206,9 @@ source .venv/bin/activate
 uv pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128   # CUDA 12.8 build
 uv pip install -r requirements.txt
 uv pip install -e . --no-deps
-pytest && pyflakes src scripts tests
+pytest; pyflakes src scripts tests
+# expected: outside /root/Enveda-CASMI-2026 one path-bound test fails (tests/test_s6p_step6.py::test_pins_r18g_list_and_helper_sha);
+# pyflakes reports six unused names in scripts/probes, whose files are kept byte-identical
 ```
 
 The Kaggle CLI goes into its own environment: `scripts/download_data.sh` installs it in `.venv-kaggle-tools`.
