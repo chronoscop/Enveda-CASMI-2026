@@ -207,6 +207,52 @@ def test_build_library_extra_rows(tmp_path):
     assert s0 == s1 and all(c[k] == d[k] for k in c if k != "meta") and c["meta"].equals(d["meta"]) and len(c["meta"]) == 7
 
 
+def test_k_train_is_the_training_rows_keys(tmp_path):
+    """TUNE R42 supplement 1, ruling (A): XENC's K_train (the pin set) = the official keys of the training rows, the library rows before
+    the bundle's extra reference spectra; an extra row's new key never enters it; without extra rows, the old expression bit for bit."""
+    from types import SimpleNamespace
+    from casmi.data.library import Library
+    from casmi.submission.v3 import training_library_keys
+    from casmi.submission.xenc import XencError, XencOverlay, key_table_sha256
+    rng = np.random.default_rng(1)
+    smiles = lambda t, s: t.set_column(t.schema.get_field_index("normalized_smiles"), "normalized_smiles", pa.array(s, pa.string()))  # noqa: E731
+    train = smiles(_train_table(rng, 7, "train"), ["CCO", "CCN", "CCO", "CCC", "XXX", "CCN", "CCO"])        # "XXX": a row without a key
+    extra = smiles(_train_table(rng, 5, "casmi22"), ["c1ccccc1", "CCN", "CC(=O)O", "c1ccccc1", "XXX"])    # two new keys, one shared
+    pq.write_table(train, tmp_path / "train.parquet", row_group_size=3)
+    pq.write_table(extra, tmp_path / "extra.parquet")
+    keys = {"CCO": "LFQSCWFLJHTTHZ", "CCN": "QUSNBJAOOMFDIB", "CCC": "ATUOYWHBWRKTHZ", "c1ccccc1": "UHOVQNZJYSORNB",
+            "CC(=O)O": "QTBSBXVTEAMEQO"}
+    new_keys = {"UHOVQNZJYSORNB", "QTBSBXVTEAMEQO"}
+    silent = lambda *a, **k: None  # noqa: E731
+    build_library(tmp_path / "train.parquet", keys, tmp_path / "with_extra", extra_paths=[tmp_path / "extra.parquet"], log=silent)
+    build_library(tmp_path / "train.parquet", keys, tmp_path / "plain", log=silent)
+    meta_x, meta_0 = Library(tmp_path / "with_extra").meta, Library(tmp_path / "plain").meta
+    assert len(meta_x) == 12 and len(meta_0) == 7
+    # with extra rows: the training rows' keys only, in library order
+    k_x = training_library_keys(meta_x, [tmp_path / "extra.parquet"])
+    assert k_x == meta_x.official_key.iloc[:7].tolist() == meta_0.official_key.tolist()
+    assert not new_keys & {k for k in k_x if isinstance(k, str)} and "QUSNBJAOOMFDIB" in k_x       # a shared key stays pinned
+    assert new_keys <= set(meta_x.official_key.dropna())                                             # (the old expression took them)
+    assert key_table_sha256(k_x) == key_table_sha256(meta_0.official_key.tolist())
+    assert key_table_sha256(meta_x.official_key.tolist()) != key_table_sha256(k_x)
+    # the overlay's check: K_train recorded from the training library; the old expression fails it with extra rows, the new passes
+    sha, n = key_table_sha256(meta_0.official_key.tolist())
+    overlay = SimpleNamespace(spec={"k_train": {"sha256": sha, "n": n}})
+    pins = XencOverlay.check_keys(overlay, k_x)
+    assert pins == {"LFQSCWFLJHTTHZ", "QUSNBJAOOMFDIB", "ATUOYWHBWRKTHZ"} and not pins & new_keys
+    with pytest.raises(XencError, match="K_train of this run"):
+        XencOverlay.check_keys(overlay, meta_x.official_key.tolist())
+    # without extra rows: the old expression bit for bit (same list, same element types, the row without a key included)
+    for extra_paths in ([], ()):
+        k_0 = training_library_keys(meta_0, extra_paths)
+        old = meta_0.official_key.tolist()
+        assert k_0 == old and [type(k) for k in k_0] == [type(k) for k in old] and len(k_0) == 7 and pd.isna(k_0[4])
+        assert XencOverlay.check_keys(overlay, k_0) == XencOverlay.check_keys(overlay, old)
+    # an extra-file list that does not fit the library is refused
+    with pytest.raises(AssertionError, match="extra files"):
+        training_library_keys(meta_x.iloc[:5], [tmp_path / "extra.parquet"])
+
+
 def test_merge_pool():
     pool = pd.DataFrame({"official_key": ["AAA", "BBB", "CCC"], "output_smiles": ["a", "b", "c"], "exact_mass": [100.0, 150.0, 150.0],
                          "formula": ["x", "y", "z"], "heavy_atoms": np.array([5, 6, 7], np.int32)})

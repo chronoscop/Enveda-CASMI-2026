@@ -52,6 +52,8 @@ GL_BLOCK = "gnnlong"
 GL_GATE_KEY = "gate_s_star_at_least"   # registration section 1: molecules with s* >= this take the A' arm's list (required)
 GATE_ARMS = ("a_prime", "s")           # the arm names in the gate's records and files
 REF_ARM = "ref"                        # research only: the reference S arm's lists (gl_gate_arm_ref.csv)
+S_W_ARM = "s_w"                        # with XENC: the S arm's lists before XENC re-ordered them (gl_gate_arm_s_w.csv; arm "s" = after)
+GATE_CLOSED = float("inf")             # the smoke-only "gate closed" threshold (> 1 >= every s*): every molecule on the S arm (+ XENC)
 GATE_PREFIX = "gl_gate"                # the strict runs' files: gl_gate.csv, gl_gate_arm_a_prime.csv, gl_gate_arm_s.csv
 FORWARD_PREFIX = "gfwd"                # the legacy slot's block (forward_feature_names("gfwd"))
 SLOT_MODES = ("replace", "add")
@@ -81,6 +83,17 @@ def gl_gate_threshold(block):
     if math.isnan(threshold):
         raise ValueError(f"gnnlong block {GL_GATE_KEY} {value!r}: NaN is not a threshold")
     return threshold
+
+
+def gate_threshold(bundle_threshold, smoke_gate_closed=False, smoke=0):
+    """The class-1 gate's threshold of a run: the bundle's, except in a smoke run (smoke > 0: the Kaggle commit run on the placeholder test,
+    or an explicit local smoke) with smoke_gate_closed, where the gate is closed (GATE_CLOSED = +inf: every smoke molecule takes the S
+    arm's list, so the smoke's submission lists go through the S arm and XENC; TUNE registration R20 supplement 7, critique N5 / N6). The
+    default is the open gate, and a run that is not a smoke run (the scoring rerun on the hidden test: smoke 0) always keeps the bundle's
+    threshold, whatever smoke_gate_closed says."""
+    if smoke_gate_closed and smoke:
+        return GATE_CLOSED
+    return bundle_threshold
 
 
 def threshold_record(threshold):
@@ -443,7 +456,7 @@ def run_gl_arm(arm, a_record, shift, features, queries, reference, prior, m2_alt
 
 
 def apply_gl_arm(arm, strict, a_lists, a_table, a_dump, shift, queries, reference, prior, m2_alt, score_fn, references, info, timings,
-                 gate, log=print, ref_out=None):
+                 gate, log=print, ref_out=None, xenc=None):
     """v3.run's gnnlong stage on the A path's results (a_lists, a_table = m3_orders' lists and table, a_dump = its candidate dump or
     None). arm None (the switch off, or the arm failed to load): the A path's objects, untouched. Otherwise run_gl_arm, then the class-1
     gate `gate` (a GLGate) inside the same guard: each molecule's list from the A' arm a_lists or the S arm by s* (the record in
@@ -452,18 +465,32 @@ def apply_gl_arm(arm, strict, a_lists, a_table, a_dump, shift, queries, referenc
     slots' (ll, cos) list when it succeeds; on any exception the A path's objects and None, with the source shift's .fixed / .info
     restored, the gate reset, the error printed and recorded in info["fallback"]; strict re-raises. Research only: with the arm's
     reference groups loaded (arm.ref) the reference arm ranks the same S table after the gate; its lists go to gate.arms["ref"] and,
-    with ref_out (a dict), ref_out["lists"] / ref_out["dump"] (its candidate dump when a_dump is not None)."""
+    with ref_out (a dict), ref_out["lists"] / ref_out["dump"] (its candidate dump when a_dump is not None).
+    xenc (casmi.submission.xenc.XencRun, or None): after the S arm ranked the batch and before the gate, XENC re-orders the top K of every
+    S list (its inputs: the S table, the S arm's final / unshifted / veto per row, read from the S arm's dump, which is collected for it
+    even when no candidate dump is written, and the slots' scores); the gate then takes each molecule's list from the A' arm or from the
+    re-ordered S lists (gate.arms["s_w"] keeps the S lists before XENC). XENC has its own guard: outside a strict run it never raises (a
+    failure keeps the S lists, X = W), so it never sends the batch to the A' fallback below."""
     if arm is None:
         return a_lists, a_table, a_dump, None
     a_record = shift.info if shift is not None else None
     a_fixed = shift.fixed if shift is not None else None
     s_dump = {} if a_dump is not None else None
+    x_dump = s_dump if s_dump is not None else ({} if xenc is not None else None)   # XENC reads final / unshifted / veto from it
     try:
         if gate is None:
             raise AssertionError("the S arm runs only with its class-1 gate")
-        s_lists, table, scores = run_gl_arm(arm, a_record, shift, a_table, queries, reference, prior, m2_alt, s_dump, score_fn,
+        s_lists, table, scores = run_gl_arm(arm, a_record, shift, a_table, queries, reference, prior, m2_alt, x_dump, score_fn,
                                             references, info, timings)
+        s_w_lists = None
+        if xenc is not None:
+            t = time.monotonic()
+            s_w_lists = s_lists
+            s_lists = xenc(s_lists, table, x_dump, scores, queries)
+            timings["xenc_seconds"] = round(time.monotonic() - t, 1)
         lists = gate.apply(a_lists, s_lists)
+        if s_w_lists is not None:
+            gate.arms[S_W_ARM] = list(s_w_lists)
         info["gate"] = gate.record()
         if getattr(arm, "ref", None) is not None:   # research only (gl_arms): the reference groups on the same S table
             t = time.monotonic()
