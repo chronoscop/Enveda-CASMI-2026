@@ -1,0 +1,32 @@
+# XENC P1 code after the XENC-U revision (R20 supplement 1; branch xenc, worktree /root/wt-xenc, based on sg8 bad9c24; uncommitted) - 2026-12-09T20:30:05Z
+# the implementer's first version: pins_impl_v1.sha256 (b92c8f06...)
+6e3bda937e8cb95a3c3ab5f2122d15d0f5fd0e1a09b1bb93d4a72c0763f79f2e  scripts/probes/xenc/xc.py
+32a646b16f718df9a7723c50ab535bd590d709ce860a17944def645a570cc2bc  scripts/probes/xenc/xenc_base.py
+0d52c4543a8263fe98bc0f25ea9f33e77368b5f916e0f5e7ce37e9d27618e54a  scripts/probes/xenc/xenc_detail.py
+8d93a348582dd734c9782855910abc7f51062a9fcf6774e60fbc9bbf715210a9  scripts/probes/xenc/xenc_export.py
+d9442a92d0712b5aa7490815a0b06e97798c84c7f5e28bf2c43d42a3a2fb6ff6  scripts/probes/xenc/xenc_feats.py
+ca7f445539880abc612fb6f573f895257c54ee197fe12fc5372f3dd934895daa  scripts/probes/xenc/xenc_pins.py
+d860dec8f6e7cec0189a12516779b151d00888611dd139b4120266e6e75890c6  scripts/probes/xenc/xenc_train.py
+d057c3e0a33809fc096a33d87679b861c726047b0f34411eaa0a0e5a9388734d  scripts/probes/xenc/xenc_t1r.py
+e5f2d8b4954d6ff424b0b8fda502f9aad87b7b0df42dd3604e492847836286b6  scripts/probes/xenc/xenc_pairlab.py
+bbd1962146947b8cc9b53829eb6660123156f6ecd7ebd39da5ac4611a785cdb5  scripts/probes/xenc/read_p1.py
+7367784fb097e57835b59d787c0814b44c372ffd38184e59d83022701dbb0af8  scripts/probes/xenc/oracle_check.py
+4102a72863e496f759e9700ba272829b547684e5e18ee01f50ee4ec9d81bf7e1  scripts/probes/xenc/family_sets.py
+26b3ebaea6f37e29db0da82d8da7c80d633ad043ae70b9cc9d2f0b58e87dd3e4  scripts/probes/xenc/xenc_p1.sh
+7f4fccb609620977b647a1dbdc3c1253b7f58b5cf4c9684cadae8178ac6ee104  tests/test_xenc.py
+# pinned dependencies the code checks, imports unchanged or reads (pin sources, PAIRLAB conventions)
+faf0dc50bc8be94dfe142f8b5f026eabf23729da683cf0afaf68b220460a4ff8  src/casmi/models/forward.py
+92847ceaa7d892494142a00e0402ab2e6bcd40cc40d4b990d5491f5e43b92a71  src/casmi/models/fragforward.py
+bc1a461915719a99841b3289708634d0fac84ab813ee14992a56cce5b97ec61f  scripts/forward_cv.py
+eb705fab51d1038bf2a4eb7edd2a7edf7ec30d3db32fa431b51453e5f8ded188  src/casmi/cv/design.py
+a1eb1f1076d38c8e631a1b3f12a2110d03faa7312bc83207addfb5e6dbeffb62  /root/Enveda-CASMI-2026/scripts/probes/gnnlong5f/s2_read.py
+933acf0806545ad3d384382c5ce7d7b33d945e5690f3f54b96917f08945db943  /root/Enveda-CASMI-2026/runs/probes/nnrlong/5fold/code_b9cf63d/scripts/probes/nmstack/nm_core.py
+8307941f400ffe4e4a8139b67674ab4308d7f7016a679d542b900b031bbc0f41  /root/Enveda-CASMI-2026/runs/probes/nnrlong/5fold/code_b9cf63d/scripts/probes/nmstack/nm_build.py
+e631218170b8232dc73f4d8ac3c41562fb3193a8d664fc17da76f865e7657e6d  /root/Enveda-CASMI-2026/runs/probes/nnrlong/5fold/code_b9cf63d/scripts/probes/final_pair/cv_build.py
+30d72c5bf072d1b3028dd3b90678ecd2d2d3d7a4bfe64b63dbbf08271302c388  /root/Enveda-CASMI-2026/runs/probes/nnrlong/5fold/code_b9cf63d/scripts/probes/blend_rankers.py
+8418841732aee8e25711328fddac98b7eb9b29df428982e2d6997367a63e3472  /root/Enveda-CASMI-2026/runs/probes/xenc/assets_forward.json
+3c61946fe363cc9627a399417f96361ab5d1fd9c7c183ee1751fb73f903e8238  /root/Enveda-CASMI-2026/scripts/probes/pairlab/evaluate.py
+5dd52ad08856ce444cce46bd9c6180dba71ec3d16c8913e3f6a1671081f6b7ea  /root/Enveda-CASMI-2026/scripts/probes/err_swap/swap.py
+7664bb0d505da89eb552dbf527c08fb6d7b2024e7290ac61839f06671cd5399d  /root/Enveda-CASMI-2026/runs/probes/pairlab/pairs.parquet
+0b258ac1325c7f2bb0df68678b5580db34e803656a74e02f98bcb7a5b0e685da  /root/Enveda-CASMI-2026/runs/refcv_20261012T064806Z/scores.parquet
+94148e19a69072225699bb91a4aecd8fdab998e7d628182e728486638ea7c755  /root/Enveda-CASMI-2026/runs/c1twin_20261012T224858Z/answers.parquet
